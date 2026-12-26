@@ -41,6 +41,7 @@ import com.agyphone.app.data.PrefsStore
 import com.agyphone.app.data.TranscriptLine
 import com.agyphone.app.data.VoiceOption
 import com.agyphone.app.ui.IncomingCallActivity
+import com.agyphone.app.ui.IncomingCallOverlay
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -158,6 +159,7 @@ class BridgeConnectionService : Service() {
     private lateinit var callAudio: CallAudioManager
     private lateinit var audioRecorder: AudioRecorderHelper
     private lateinit var notificationManager: NotificationManager
+    private lateinit var incomingCallOverlay: IncomingCallOverlay
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -211,6 +213,7 @@ class BridgeConnectionService : Service() {
         callAudio = CallAudioManager(this)
         audioRecorder = AudioRecorderHelper()
         notificationManager = getSystemService(NotificationManager::class.java)
+        incomingCallOverlay = IncomingCallOverlay(this)
         connectivityManager = getSystemService(ConnectivityManager::class.java)
 
         startAsForeground("Подключение к ПК...")
@@ -377,6 +380,7 @@ class BridgeConnectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        incomingCallOverlay.dismiss()
         unregisterNetworkCallback()
         PendingPollReceiver.cancel(this)
         mainHandler.removeCallbacksAndMessages(null)
@@ -1219,6 +1223,41 @@ class BridgeConnectionService : Service() {
         callAudio.startRinging()
         showIncomingCallNotification(callId, reason, actor, effectiveChain)
 
+        // When unlocked on Android 14–16, fullScreenIntent becomes a heads-up notification.
+        // If SYSTEM_ALERT_WINDOW is granted, render our real full-screen call overlay immediately.
+        val km = getSystemService(android.app.KeyguardManager::class.java)
+        val pm = getSystemService(PowerManager::class.java)
+        val useOverlay = incomingCallOverlay.canShow() && km?.isKeyguardLocked != true && pm?.isInteractive != false
+        if (useOverlay) {
+            incomingCallOverlay.show(
+                callId = callId,
+                actor = actor,
+                chainLabel = effectiveChain,
+                reason = reason,
+                onAccept = {
+                    acceptIncomingCallInternal(callId)
+                    try {
+                        startActivity(
+                            Intent(this, MainActivity::class.java).apply {
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                )
+                                putExtra("open_call", true)
+                                putExtra("callId", callId)
+                            }
+                        )
+                    } catch (_: Exception) {
+                    }
+                },
+                onDecline = {
+                    declineIncomingCallInternal(callId)
+                }
+            )
+            return
+        }
+
         try {
             val actIntent = Intent(this, IncomingCallActivity::class.java).apply {
                 addFlags(
@@ -1266,6 +1305,7 @@ class BridgeConnectionService : Service() {
     }
 
     private fun acceptIncomingCallInternal(callId: String) {
+        incomingCallOverlay.dismiss()
         notificationManager.cancel(NOTIF_ID_INCOMING_CALL)
         callAudio.stopRinging()
         releaseWakeLock()
@@ -1336,6 +1376,7 @@ class BridgeConnectionService : Service() {
     }
 
     private fun declineIncomingCallInternal(callId: String) {
+        incomingCallOverlay.dismiss()
         cancelAcceptTimeout()
         pendingAcceptCallId = null
         notificationManager.cancel(NOTIF_ID_INCOMING_CALL)
@@ -1567,6 +1608,7 @@ class BridgeConnectionService : Service() {
 
     private fun endCallInternal(notifyServer: Boolean) {
         val callId = BridgeRepository.activeCall.value.callId
+        incomingCallOverlay.dismiss()
         cancelAcceptTimeout()
         pendingAcceptCallId = null
         cancelScheduledListen()
@@ -1671,9 +1713,11 @@ class BridgeConnectionService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setSilent(true) // Audio/vibration solely owned by CallAudioManager (no double ringtone!)
+                .setVibrate(longArrayOf(0)) // Do NOT use setSilent(true): it suppresses heads-up peeks on Android 14–16
+                .setOnlyAlertOnce(false)
                 .setOngoing(true)
                 .setAutoCancel(false)
+                .setContentIntent(fullScreenIntent)
                 .setFullScreenIntent(fullScreenIntent, true)
                 .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, declinePending, acceptPending))
                 .build()
@@ -1686,8 +1730,10 @@ class BridgeConnectionService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setSilent(true)
+                .setVibrate(longArrayOf(0))
+                .setOnlyAlertOnce(false)
                 .setOngoing(true)
+                .setContentIntent(fullScreenIntent)
                 .setFullScreenIntent(fullScreenIntent, true)
                 .addAction(R.drawable.ic_phone_notif, "Отклонить", declinePending)
                 .addAction(R.drawable.ic_phone_notif, "Принять", acceptPending)

@@ -4,6 +4,14 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.5] - 2026-12-26
+
+### Fixed
+- **Full-Screen Incoming Call Overlay on Unlocked Android 14–16 (`IncomingCallOverlay.kt`, `AgyPhone 2.2.5`, `versionCode=19`):** Added a lightweight native `TYPE_APPLICATION_OVERLAY` full-screen incoming call UI (matching `AGY` / `AGYstorm` themes, pulsing halo, `Accept / Decline`) shown automatically when `SYSTEM_ALERT_WINDOW` is granted and the screen is unlocked (bypassing Android 14–16 BAL blocks on background `startActivity()`).
+- **Heads-Up Call Banner & Tap Action (`BridgeConnectionService.kt`, `AgyPhoneApp.kt`):** Bumped `CHANNEL_CALLS` to `agy_bridge_incoming_calls_v3`, removed `.setSilent(true)` (which suppressed heads-up call peeking on Pixel Android 16; replaced with `.setVibrate(longArrayOf(0))` while keeping channel sound `null` for `CallAudioManager`), and added `.setContentIntent(fullScreenIntent)`.
+
+---
+
 ## [2.2.4] - 2026-12-26
 
 ### Added

@@ -12,8 +12,9 @@ class AgyPhoneApp : Application() {
     companion object {
         const val CHANNEL_SERVICE = "agy_bridge_service"
         const val CHANNEL_MESSAGES = "agy_bridge_messages_v2"
-        // New channel ID so upgrading from v1.2.1 applies silent + bypassDnd immediately
-        const val CHANNEL_CALLS = "agy_bridge_incoming_calls_v2"
+        // v3 channel ID so Pixel/Android 14-16 picks up fresh HIGH-importance heads-up behavior.
+        // Sound remains null on the channel because CallAudioManager exclusively plays the ringtone.
+        const val CHANNEL_CALLS = "agy_bridge_incoming_calls_v3"
     }
 
     override fun onCreate() {
@@ -25,9 +26,10 @@ class AgyPhoneApp : Application() {
     private fun createNotificationChannels() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
 
-        // Clean up legacy loud call channel from v1.2.1 if present
+        // Clean up legacy call channels if present
         try {
             nm.deleteNotificationChannel("agy_bridge_incoming_calls")
+            nm.deleteNotificationChannel("agy_bridge_incoming_calls_v2")
             nm.deleteNotificationChannel("agy_bridge_messages")
         } catch (_: Exception) {
         }

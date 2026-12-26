@@ -20,8 +20,8 @@ android {
         applicationId = "com.agyphone.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "2.2.4"
+        versionCode = 19
+        versionName = "2.2.5"
     }
 
     signingConfigs {
