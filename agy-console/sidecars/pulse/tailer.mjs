@@ -61,6 +61,7 @@ function createConvEntry(path) {
       edits: 0,
       cmds: 0,
       reads: 0,
+      waits: 0,
       errors: 0,
       tokens: 0,
       tokPerSec: 0,
@@ -98,9 +99,9 @@ function appendEvents(entry, events, patches) {
   // Pair newly pushed tool events back into pendingTools sequentially.
   const toolEvs = events.filter((e) =>
     e.kind === 'write' || e.kind === 'edit' || e.kind === 'cmd' ||
-    e.kind === 'read' || e.kind === 'subagent' || e.kind === 'swarm' || e.kind === 'tool'
+    e.kind === 'read' || e.kind === 'wait' || e.kind === 'subagent' || e.kind === 'swarm' || e.kind === 'tool'
   );
-  const unassigned = entry.ctx.pendingTools.filter((p) => p.seq === null && p.kind !== 'swarm_wait' && p.kind !== 'focus');
+  const unassigned = entry.ctx.pendingTools.filter((p) => p.seq === null && p.kind !== 'focus');
 
   let tIdx = 0;
   for (const ev of events) {
@@ -314,11 +315,15 @@ export function readConversation(convId, fullPath, compactPath, { sinceSeq = 0, 
   const lastTouch = Math.max(entry.mtime || 0, entry.ctx.lastStepAt || 0);
   if (
     effectiveState !== 'waiting' &&
+    effectiveState !== 'waiting_task' &&
     effectiveState !== 'error' &&
     effectiveState !== 'quota' &&
     lastTouch > 0 &&
     now - lastTouch > IDLE_TIMEOUT_MS
   ) {
+    effectiveState = 'waiting';
+  }
+  if (effectiveState === 'waiting_task' && lastTouch > 0 && now - lastTouch > 600_000) {
     effectiveState = 'waiting';
   }
 
@@ -351,6 +356,7 @@ export function readConversation(convId, fullPath, compactPath, { sinceSeq = 0, 
       edits: entry.ctx.edits,
       cmds: entry.ctx.cmds,
       reads: entry.ctx.reads,
+      waits: entry.ctx.waits || 0,
       errors: entry.ctx.errors,
       tokens: entry.ctx.tokens,
       tokPerSec: effectiveState === 'waiting' ? 0 : entry.ctx.tokPerSec,
@@ -374,6 +380,7 @@ function emptyStats() {
     edits: 0,
     cmds: 0,
     reads: 0,
+    waits: 0,
     errors: 0,
     tokens: 0,
     tokPerSec: 0,

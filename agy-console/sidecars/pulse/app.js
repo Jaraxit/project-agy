@@ -490,6 +490,15 @@
     if (state.filter === 'cmd') {
       return ev.kind === 'cmd' || ev.kind === 'error';
     }
+    if (state.filter === 'think') {
+      return ev.kind === 'think' || ev.kind === 'error';
+    }
+    if (state.filter === 'read') {
+      return ev.kind === 'read' || ev.kind === 'error';
+    }
+    if (state.filter === 'wait') {
+      return ev.kind === 'wait' || ev.kind === 'error';
+    }
     return true;
   }
 
@@ -745,13 +754,36 @@
     } else if (ev.kind === 'think') {
       const row = document.createElement('div');
       row.className = 'ev-row ev-think';
+      const tag = document.createElement('span');
+      tag.className = 'ev-kind think';
+      tag.textContent = 'THK';
       const g = document.createElement('span');
       g.className = 'glyph';
       g.textContent = '◌';
       const t = document.createElement('span');
       t.textContent = ev.text || 'thinking…';
-      row.append(g, t);
+      row.append(tag, g, t);
       view.stream.appendChild(row);
+      if (animate) flashTile(view, 'flash-think');
+    } else if (ev.kind === 'wait') {
+      const row = document.createElement('div');
+      row.className = 'ev-row ev-wait' + (ev.status === 'done' ? ' done' : ev.status === 'error' ? ' fail' : '');
+      row.dataset.cmdSeq = String(ev.seq);
+      const tag = document.createElement('span');
+      tag.className = 'ev-kind wait';
+      tag.textContent = (ev.waitType === 'timer' || ev.waitType === 'cron') ? 'TMR' : 'WAIT';
+      const g = document.createElement('span');
+      g.className = 'glyph';
+      g.textContent = '◷';
+      const t = document.createElement('span');
+      t.textContent = ev.text || ev.label || 'waiting…';
+      const st = document.createElement('span');
+      st.className = 'ev-wait-state';
+      st.textContent = ev.status === 'done' ? 'DONE' : (ev.status === 'error' ? 'ERR' : 'WAIT');
+      row.append(tag, g, t, st);
+      view.stream.appendChild(row);
+      view.cmdNodes.set(ev.seq, { block: row, exitEl: st, outEl: null, isWait: true });
+      if (animate) flashTile(view, 'flash-wait');
     } else if (ev.kind === 'focus') {
       const row = document.createElement('div');
       row.className = 'ev-row ev-focus';
@@ -810,6 +842,19 @@
   function applyPatch(view, p) {
     const node = view.cmdNodes.get(p.seq);
     if (!node) return;
+    if (node.isWait) {
+      node.block.classList.remove('done', 'fail');
+      if (p.status === 'error' || p.failed) {
+        node.block.classList.add('fail');
+        node.exitEl.textContent = 'ERR';
+      } else if (p.status === 'done') {
+        node.block.classList.add('done');
+        node.exitEl.textContent = 'DONE';
+      } else {
+        node.exitEl.textContent = 'WAIT';
+      }
+      return;
+    }
     node.block.classList.remove('ok', 'fail');
     node.exitEl.classList.remove('run', 'ok', 'fail');
     if (p.status === 'error' || p.failed) {
@@ -1886,7 +1931,7 @@
       const s = statsMap.get(w.id);
       s.lastAt = Date.now();
       const roll = Math.random();
-      if (roll < 0.65) {
+      if (roll < 0.36) {
         const added = w.lines.filter((l) => l.k === '+').length;
         const removed = w.lines.filter((l) => l.k === '-').length;
         s.add += added; s.del += removed; s.seq++;
@@ -1901,7 +1946,31 @@
           added, removed,
           lines: w.lines,
         }], [], removed > 0 ? 'editing' : 'writing');
-      } else if (roll < 0.85) {
+      } else if (roll < 0.56) {
+        const seq = ++s.seq;
+        s.thoughts = [{ ts: s.lastAt, text: `reading ${w.file}` }];
+        pushSnapshot(w.id, [{
+          seq, kind: 'read', shortFile: w.file, file: w.file, range: 'L1-140',
+        }], [], 'reading');
+      } else if (roll < 0.72) {
+        const seq = ++s.seq;
+        const waitSamples = [
+          ['render', 'waiting: ffmpeg render (1080p gif)…'],
+          ['timer', 'timer 30s — check CI build status'],
+          ['download', 'waiting: downloading android-33 image…'],
+          ['task', 'waiting: gradle assembleRelease…'],
+        ];
+        const [waitType, text] = waitSamples[seq % waitSamples.length];
+        s.thoughts = [{ ts: s.lastAt, text }];
+        pushSnapshot(w.id, [{
+          seq, kind: 'wait', waitType, text, status: 'waiting',
+        }], [], 'waiting_task');
+        const tw = setTimeout(() => {
+          if (!state.demo) return;
+          pushSnapshot(w.id, [], [{ seq, status: 'done' }], state.mode === 'active' ? 'waiting' : 'thinking');
+        }, 1800 + Math.random() * 900);
+        state.demoTimers.push(tw);
+      } else if (roll < 0.86) {
         const seq = ++s.seq;
         s.thoughts = [{ ts: s.lastAt, text: `running ${w.cmd}` }];
         pushSnapshot(w.id, [{
@@ -1916,7 +1985,7 @@
         state.demoTimers.push(t2);
       } else {
         const seq = ++s.seq;
-        const thText = `optimizing ${w.file.split('/').pop()} hot path…`;
+        const thText = `analyzing ${w.file.split('/').pop()} dependencies & edge cases…`;
         s.thoughts = [{ ts: s.lastAt, text: thText }];
         pushSnapshot(w.id, [{
           seq, kind: 'think', text: thText,

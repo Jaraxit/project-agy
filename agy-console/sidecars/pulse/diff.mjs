@@ -12,6 +12,8 @@ const MAX_PREVIEW_LINES = 3;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const SUBAGENT_ID_RE = /conversation(?:_?id|Id)["']?\s*[:=]\s*["']?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 const EXIT_CODE_RE = /Command exited with code\s+(-?\d+)/i;
+const WAIT_CMD_RE = /\b(ffmpeg|gradle|gradlew|sdkmanager|pip\s+install|npm\s+install|yarn\s+install|pnpm\s+install|cargo\s+build|docker\s+build|curl|wget|download|render|compile|sleep|start-sleep|wait-process|gh\s+run\s+watch|emulator)\b/i;
+const BG_TASK_RE = /running as a background task/i;
 const QUOTA_RE = /RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit/i;
 
 const STRUCTURED_ARG_KEYS = new Set(['Edits', 'ReplacementChunks', 'edits', 'replacementChunks']);
@@ -509,9 +511,12 @@ export function processStep(step, ctx) {
       } else if (name === 'run_command') {
         const cmd = String(args.CommandLine ?? args.commandLine ?? '');
         const summary = String(args.toolSummary ?? '');
+        const isWaitCmd = WAIT_CMD_RE.test(cmd) || WAIT_CMD_RE.test(summary);
         ctx.cmds += 1;
-        nextState = 'cmd';
+        nextState = isWaitCmd ? 'waiting_task' : 'cmd';
         pending.kind = 'cmd';
+        pending.isWaitCmd = isWaitCmd;
+        pending.summary = summary || cmd;
         events.push({
           kind: 'cmd',
           ts,
@@ -520,6 +525,40 @@ export function processStep(step, ctx) {
           status: 'running',
           exitCode: null,
           preview: [],
+          isWaitCmd,
+        });
+        ctx.pendingTools.push(pending);
+      } else if (name === 'schedule') {
+        const dur = args.DurationSeconds ?? args.durationSeconds;
+        const cron = args.CronExpression ?? args.cronExpression;
+        const prompt = clampLine(String(args.Prompt ?? args.prompt ?? '').replace(/\s+/g, ' ').trim(), 100);
+        const waitType = cron ? 'cron' : 'timer';
+        const label = cron ? `cron ${cron}` : `timer ${dur ? dur + 's' : ''}`.trim();
+        ctx.waits = (ctx.waits || 0) + 1;
+        nextState = 'waiting_task';
+        pending.kind = 'wait';
+        events.push({
+          kind: 'wait',
+          ts,
+          waitType,
+          label,
+          text: prompt ? `${label} — ${prompt}` : label,
+          status: 'waiting',
+        });
+        ctx.pendingTools.push(pending);
+      } else if (name === 'manage_task') {
+        const act = String(args.Action ?? args.action ?? 'status').toLowerCase();
+        const tid = String(args.TaskId ?? args.taskId ?? '').split('/').pop() || '';
+        ctx.waits = (ctx.waits || 0) + 1;
+        nextState = 'waiting_task';
+        pending.kind = 'wait';
+        events.push({
+          kind: 'wait',
+          ts,
+          waitType: 'task',
+          label: `task ${act}`,
+          text: tid ? `task ${act} (${tid})` : `background task ${act}`,
+          status: 'waiting',
         });
         ctx.pendingTools.push(pending);
       } else if (name === 'read_file' || name === 'view_file') {
@@ -566,7 +605,17 @@ export function processStep(step, ctx) {
         });
         ctx.pendingTools.push(pending);
       } else if (name === 'swarm_wait') {
+        ctx.waits = (ctx.waits || 0) + 1;
+        nextState = 'waiting_task';
         pending.kind = 'swarm_wait';
+        events.push({
+          kind: 'wait',
+          ts,
+          waitType: 'swarm',
+          label: 'swarm_wait',
+          text: 'waiting for @mentions…',
+          status: 'waiting',
+        });
         ctx.pendingTools.push(pending);
       } else if (name === 'update_focus') {
         const focus = clampLine(String(args.focus ?? ''), 90);
@@ -608,19 +657,42 @@ export function processStep(step, ctx) {
 
     if (pending.kind === 'swarm_wait' && !isErr && !ctx.pendingTools.length) {
       ctx.state = 'waiting';
+      if (pending.seq !== null) {
+        patches.push({ seq: pending.seq, status: 'done' });
+      }
     }
 
-    if (pending.kind === 'cmd' && pending.seq !== null) {
-      const parsed = extractCommandPreview(content);
-      const patch = {
-        seq: pending.seq,
-        status: isErr || parsed.failed ? 'error' : 'done',
-        exitCode: parsed.exitCode,
-        preview: parsed.preview,
-        failed: isErr || parsed.failed,
-      };
-      patches.push(patch);
-      if (isErr || parsed.failed) ctx.errors += 1;
+    if (pending.kind === 'wait' && pending.seq !== null) {
+      patches.push({ seq: pending.seq, status: isErr ? 'error' : 'done', failed: isErr });
+      if (isErr) ctx.errors += 1;
+    }
+
+    if (pending.kind === 'cmd') {
+      if (BG_TASK_RE.test(content)) {
+        const sum = clampLine(String(pending.summary || 'background task').replace(/\s+/g, ' ').trim(), 110);
+        ctx.waits = (ctx.waits || 0) + 1;
+        ctx.state = 'waiting_task';
+        events.push({
+          kind: 'wait',
+          ts,
+          waitType: pending.isWaitCmd ? 'render' : 'task',
+          label: pending.isWaitCmd ? 'background' : 'async task',
+          text: `waiting: ${sum}`,
+          status: 'waiting',
+        });
+      }
+      if (pending.seq !== null) {
+        const parsed = extractCommandPreview(content);
+        const patch = {
+          seq: pending.seq,
+          status: isErr || parsed.failed ? 'error' : (BG_TASK_RE.test(content) ? 'running' : 'done'),
+          exitCode: parsed.exitCode,
+          preview: parsed.preview,
+          failed: isErr || parsed.failed,
+        };
+        patches.push(patch);
+        if (isErr || parsed.failed) ctx.errors += 1;
+      }
     } else if ((pending.kind === 'write' || pending.kind === 'edit') && pending.seq !== null) {
       patches.push({
         seq: pending.seq,

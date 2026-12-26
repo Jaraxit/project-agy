@@ -13,7 +13,8 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
   - Automatic background check on PC connect (works over LAN, VPN, and Cloudflare Tunnel), compact update banner in `ChatScreen.kt`, **Updates** card in `SettingsScreen.kt` (RU/EN), download progress bar, `SHA-256` verification, and one-shot unknown-app-sources permission resume (no cancel loop).
   - Release build script now generates `apk_meta.json` alongside `AgyPhone.apk`.
 - **Renamed `Pulse Console` → `AgyConsole`** (`agy-console/` folder, sidecar display titles, installer docs, and `README.md`).
-- **Dedicated Showcase Sections in `README.md`:** Added standalone bilingual sections with isolated sandbox PNG + animated GIF demos for **`AgyPhone`**, **`AgyQuickTask`**, **`AgyDive`**, and **`AgyConsole`** (real built-in `DEMO` Swarm mode), and removed remaining Edge voice mentions from the main `README.md` (preserving historical entries here in `CHANGELOG.md`).
+- **Upgraded `AgyConsole` Event Colors & `ACT` Mode:** Added distinct colors and filter chips (`ALL | ±DIFF | $CMD | THK | RD | WAIT`) for **model thoughts (`THK` violet)**, **file reads (`RD` cyan)**, and **waits/timers/renders/downloads (`WAIT`/`TMR` electric blue)** via new `waiting_task` state (stays visible in `ACT` mode).
+- **Real-UI Demos in `README.md`:** Replaced mockups with **100% real `AgyPhone.apk` v2.2.1** captures from an isolated Android 33 emulator (Incoming Call, Chat + live Update `2.2.2` banner, Settings with 9 voices), **100% real `agydive.overlay.renderer` pixels** over the real Control Center, and upgraded real **`AgyConsole`** `DEMO 12×` captures. Removed remaining Edge voice mentions from main `README.md`.
 
 ---
 
