@@ -4,6 +4,13 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.3] - 2026-12-26
+
+### Fixed
+- **Incoming Call Crash on Android 14 / 15 / 16 (Pixel 10 Pro):** Removed invalid `ActivityOptions.setPendingIntentBackgroundActivityStartMode(MODE_BACKGROUND_ACTIVITY_START_ALLOWED)` from `PendingIntent.getActivity(...)` and `startActivity(...)` in `BridgeConnectionService.kt` (which crashed immediately after ringtone playback began on API 34–36). Added a safe fallback `NotificationCompat` builder without `CallStyle`/`setColorized`.
+
+---
+
 ## [2.2.2] - 2026-12-26
 
 ### Fixed

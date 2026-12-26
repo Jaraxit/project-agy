@@ -1192,14 +1192,7 @@ class BridgeConnectionService : Service() {
                 putExtra("actor", actor.wireId)
                 putExtra("chainLabel", effectiveChain)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val opts = ActivityOptions.makeBasic()
-                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                    .toBundle()
-                startActivity(actIntent, opts)
-            } else {
-                startActivity(actIntent)
-            }
+            startActivity(actIntent)
         } catch (_: Exception) {
         }
     }
@@ -1594,25 +1587,12 @@ class BridgeConnectionService : Service() {
             putExtra("actor", actor.wireId)
             putExtra("chainLabel", chainLabel)
         }
-        val fullScreenIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val opts = ActivityOptions.makeBasic()
-                .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                .toBundle()
-            PendingIntent.getActivity(
-                this,
-                200,
-                fsIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                opts
-            )
-        } else {
-            PendingIntent.getActivity(
-                this,
-                200,
-                fsIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-        }
+        val fullScreenIntent = PendingIntent.getActivity(
+            this,
+            200,
+            fsIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
         val acceptPending = PendingIntent.getBroadcast(
             this,
@@ -1641,23 +1621,43 @@ class BridgeConnectionService : Service() {
             .build()
         val accent = Color.parseColor(String.format("#%06X", 0xFFFFFF and actor.colorHex.toInt()))
 
-        val notif = NotificationCompat.Builder(this, AgyPhoneApp.CHANNEL_CALLS)
-            .setSmallIcon(R.drawable.ic_phone_notif)
-            .setColor(accent)
-            .setColorized(true)
-            .setContentTitle("$callerLabel звонит")
-            .setContentText(reason)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setSilent(true) // Audio/vibration solely owned by CallAudioManager (no double ringtone!)
-            .setOngoing(true)
-            .setAutoCancel(false)
-            .setFullScreenIntent(fullScreenIntent, true)
-            .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, declinePending, acceptPending))
-            .build()
+        val notif = try {
+            NotificationCompat.Builder(this, AgyPhoneApp.CHANNEL_CALLS)
+                .setSmallIcon(R.drawable.ic_phone_notif)
+                .setColor(accent)
+                .setColorized(true)
+                .setContentTitle("$callerLabel звонит")
+                .setContentText(reason)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSilent(true) // Audio/vibration solely owned by CallAudioManager (no double ringtone!)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setFullScreenIntent(fullScreenIntent, true)
+                .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, declinePending, acceptPending))
+                .build()
+        } catch (_: Exception) {
+            NotificationCompat.Builder(this, AgyPhoneApp.CHANNEL_CALLS)
+                .setSmallIcon(R.drawable.ic_phone_notif)
+                .setColor(accent)
+                .setContentTitle("$callerLabel звонит")
+                .setContentText(reason)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSilent(true)
+                .setOngoing(true)
+                .setFullScreenIntent(fullScreenIntent, true)
+                .addAction(R.drawable.ic_phone_notif, "Отклонить", declinePending)
+                .addAction(R.drawable.ic_phone_notif, "Принять", acceptPending)
+                .build()
+        }
 
-        notificationManager.notify(NOTIF_ID_INCOMING_CALL, notif)
+        try {
+            notificationManager.notify(NOTIF_ID_INCOMING_CALL, notif)
+        } catch (_: Exception) {
+        }
     }
 
     private fun showMessageNotification(msg: ChatMessage) {
