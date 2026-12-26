@@ -3,19 +3,35 @@
 > **Unofficial open-source project.** Not affiliated with or endorsed by Google or OpenAI.  
 > **Неофициальный open-source проект.** Не связан с Google или OpenAI.
 
-**Jump to / Перейти:** [AgyPhone](#agyphone) · [AgyQuickTask](#agyquicktask) · [AgyDive](#agydive) · [AgyConsole](#agyconsole) · [AGY vs AGYstorm](#agy-vs-agystorm) · [35 MCP Tools](#mcp-tools) · [Quick Start](#quick-start) · [Third-Party Licenses](#third-party-licenses--commercial-use) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
+**Jump to / Перейти:** [AgyHub](#agyhub) · [AgyPhone](#agyphone) · [AgyQuickTask](#agyquicktask) · [AgyDive](#agydive) · [AgyConsole](#agyconsole) · [AGY vs AGYstorm](#agy-vs-agystorm) · [35 MCP Tools](#mcp-tools) · [Quick Start](#quick-start) · [Third-Party Licenses](#third-party-licenses--commercial-use) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
 **Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a silent PC task mode (**`AgyQuickTask`**), a visual computer-use agent (**`AgyDive`**), a bidirectional Android phone bridge (**`AgyPhone 2.2.4`**), the **`AgyHub`** modular web console (`http://127.0.0.1:8765/`), an optional real-time diff/swarm console (**`AgyConsole`**), and a **35-tool MCP server** for **`Antigravity`** inside one Windows codebase.
 
 **Project AGYstorm** is the built-in lightweight **CPU-only / Low-spec** edition (`--edition agystorm`, target profile: *Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*).
 
 <p align="center">
-  <img src="docs/assets/control-center-en.png" alt="Project AGY Control Center (EN)" width="49%" />
-  <img src="docs/assets/control-center-ru.png" alt="Project AGY Control Center (RU)" width="49%" />
+  <img src="docs/assets/agyhub-en.png" alt="AgyHub (EN)" width="49%" />
+  <img src="docs/assets/agyhub-ru.png" alt="AgyHub (RU)" width="49%" />
 </p>
 
 > *All screenshots and animated GIF demos below are rendered inside isolated sandbox environments with zero real personal data.*  
 > *Все скриншоты и GIF-демонстрации ниже сняты в изолированных песочных окружениях без реальных пользовательских данных.*
+
+---
+
+<a name="agyhub"></a>
+## AgyHub
+
+<p align="center">
+  <img src="docs/assets/agyhub-modules.png" alt="AgyHub Modules & 35 MCP Tools" width="88%" />
+</p>
+
+**EN:** Unified modular web console running locally at **`http://127.0.0.1:8765/`** (formerly `Control Center`).
+- **Live Hub Overview:** 4-card KPI strip (`AgyPhone`, `Modules 4/4`, `MCP Tools 35/35`, `Queue · Timers`), active mode cards (`Antigravity` / `AgyQuickTask` / `AgyDive`), chat with clear-history icon, live activity feed, toast notifications, and **RU / EN** switcher.
+- **Modular Subsystems & Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, or any of the **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`) live with search and `All ON / All OFF` — persisted in `data/config.json`, enforced immediately by the MCP gate, and synced in real time to **`AgyPhone`**.
+- **Themes & Remote Access:** obsidian-black & red `#E61C1D` (**AGY**) or purple `#7A14FF` (**AGYstorm**), reduced-effects mode, on-demand speech model downloader, and 1-click **Cloudflare Tunnel**.
+
+**RU:** Единая модульная веб-панель **`http://127.0.0.1:8765/`** (бывший `Control Center`): KPI-полоса состояния, карточки режимов, чат с кнопкой очистки истории, живой фид активности, язык **RU / EN**, переключение **4 подсистем** (`AgyDive`, `AgyPhone`, `AgyQuickTask`, `AgyConsole`) и каждого из **35 MCP-инструментов** с поиском и мгновенной синхронизацией с **`AgyPhone`**, плюс загрузка моделей речи и **Cloudflare Tunnel** в 1 клик.
 
 ---
 
@@ -128,7 +144,7 @@ Both editions run from the **same unified `agy/` codebase** (`Start Project AGY.
 | Offline TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** RU/EN (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
 | Model routing | `gemini-helium-low` → fallback `gemini-helium-xhigh` | **`gemini-helium-low` only** (`xhigh` completely disabled) |
 | Overlay & capture | Red `#E61C1D`, `60 FPS`, `800×450` / `1280×720` dense | Purple `#7A14FF`, `20 FPS`, `640×360` turbo / `960px` dense, no blur |
-| Shared mobile app | **AgyPhone 2.2.3** (`code 17`, in-app updates, RU/EN) | **AgyPhone 2.2.3** (same APK) |
+| Shared mobile app | **AgyPhone 2.2.4** (`code 18`, modular sync, clear icon, in-app updates, RU/EN) | **AgyPhone 2.2.4** (same APK) |
 
 ---
 
@@ -194,7 +210,7 @@ Why Project AGY turns **Antigravity** into a full desktop co-pilot — every sin
 | Folder | Description |
 |---|---|
 | `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`). |
-| `android/` | Unified **AgyPhone 2.2.3** (`versionCode=17`) Kotlin / Jetpack Compose client. |
+| `android/` | Unified **AgyPhone 2.2.4** (`versionCode=18`) Kotlin / Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
 
@@ -214,7 +230,7 @@ Why Project AGY turns **Antigravity** into a full desktop co-pilot — every sin
 3. Install Python dependencies inside `agy/`:
    - Full edition: `pip install -r requirements.txt` (includes `torch`, `omegaconf`, `scipy` for Silero TTS v5)
    - Lite edition: `pip install -r requirements-storm.txt` (CPU-only, no `torch`, no CUDA)
-4. Download speech models on demand from **`http://127.0.0.1:8765/` → Settings → Speech Models** (`all_core` / `all_en`, keeping release zips ~13.5 MB).
+4. Download speech models on demand from **`AgyHub` (`http://127.0.0.1:8765/`) → Settings → Speech Models** (`all_core` / `all_en`, keeping release zips ~13.6 MB).
 5. Launch via `Start Project AGY.vbs` or `Start Project AGYstorm.vbs` (`--edition agystorm`). For remote access outside home Wi-Fi, click **Start Cloudflare Tunnel** in the **Phone** tab.
 6. Register `mcp/project_agy_mcp.py` in `%USERPROFILE%\.gemini\config\mcp_config.json` and restart Antigravity so all 35 MCP tools load.
 7. *(Optional)* Build `AgyPhone` locally with JDK 17/21 + Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
