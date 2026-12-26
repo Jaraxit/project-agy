@@ -1,41 +1,51 @@
 # Project AGY & Project AGYstorm
 
-> **Unofficial open-source project.** Not affiliated with or endorsed by Google or OpenAI.  
-> **Неофициальный open-source проект.** Не связан с Google или OpenAI.
-
-**Jump to / Перейти:** [AgyHub](#agyhub) · [AgyPhone](#agyphone) · [AgyQuickTask](#agyquicktask) · [AgyDive](#agydive) · [AgyConsole](#agyconsole) · [AGY vs AGYstorm](#agy-vs-agystorm) · [35 MCP Tools](#mcp-tools) · [Quick Start](#quick-start) · [Third-Party Licenses](#third-party-licenses--commercial-use) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
-
-**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a silent PC task mode (**`AgyQuickTask`**), a visual computer-use agent (**`AgyDive`**), a bidirectional Android phone bridge (**`AgyPhone 2.2.5`**), the **`AgyHub`** modular web console (`http://127.0.0.1:8765/`), an optional real-time diff/swarm console (**`AgyConsole`**), and a **35-tool MCP server** for **`Antigravity`** inside one Windows codebase.
-
-**Project AGYstorm** is the built-in lightweight **CPU-only / Low-spec** edition (`--edition agystorm`, target profile: *Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*).
-
 <p align="center">
-  <img src="docs/assets/agyhub-en.png" alt="AgyHub (EN)" width="49%" />
-  <img src="docs/assets/agyhub-ru.png" alt="AgyHub (RU)" width="49%" />
+  <strong><a href="#english">English</a></strong>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <strong><a href="#russian">Русский</a></strong>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="LICENSE">MIT License</a>
 </p>
-
-> *All screenshots and animated GIF demos below are rendered inside isolated sandbox environments with zero real personal data.*  
-> *Все скриншоты и GIF-демонстрации ниже сняты в изолированных песочных окружениях без реальных пользовательских данных.*
 
 ---
 
-<a name="agyhub"></a>
+<a name="english"></a>
+# English
+
+> **Unofficial open-source project.** Not affiliated with or endorsed by Google or OpenAI.
+
+**Jump to:** [AgyHub](#en-agyhub) · [AgyPhone](#en-agyphone) · [AgyQuickTask](#en-agyquicktask) · [AgyDive](#en-agydive) · [AgyConsole](#en-agyconsole) · [AGY vs AGYstorm](#en-compare) · [35 MCP Tools](#en-mcp) · [Repository Layout](#en-layout) · [Quick Start](#en-quickstart) · [Licenses](#en-licenses)
+
+**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a silent PC task mode (**`AgyQuickTask`**), a visual computer-use agent (**`AgyDive`**), a bidirectional Android phone bridge (**`AgyPhone 2.2.5`**), the **`AgyHub`** modular web console (`http://127.0.0.1:8765/`), an optional real-time diff and swarm console (**`AgyConsole`**), and a **35-tool MCP server** for **`Antigravity`** inside one Windows codebase.
+
+**Project AGYstorm** is the built-in lightweight **CPU-only low-spec** edition (`--edition agystorm`, target profile: *Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*).
+
+<p align="center">
+  <img src="docs/assets/agyhub-en.png" alt="AgyHub English Overview" width="88%" />
+</p>
+
+> *All screenshots and animated GIF demos are captured inside isolated sandbox environments with zero real personal data.*
+
+---
+
+<a name="en-agyhub"></a>
 ## AgyHub
 
 <p align="center">
-  <img src="docs/assets/agyhub-modules.png" alt="AgyHub Modules & 35 MCP Tools" width="88%" />
+  <img src="docs/assets/agyhub-modules.png" alt="AgyHub Modules and 35 MCP Tools" width="88%" />
 </p>
 
-**EN:** Unified modular web console running locally at **`http://127.0.0.1:8765/`** (formerly `Control Center`).
-- **Live Hub Overview:** 4-card KPI strip (`AgyPhone`, `Modules 4/4`, `MCP Tools 35/35`, `Queue · Timers`), active mode cards (`Antigravity` / `AgyQuickTask` / `AgyDive`), chat with clear-history icon, live activity feed, toast notifications, and **RU / EN** switcher.
-- **Modular Subsystems & Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, or any of the **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`) live with search and `All ON / All OFF` — persisted in `data/config.json`, enforced immediately by the MCP gate, and synced in real time to **`AgyPhone`**.
-- **Themes & Remote Access:** obsidian-black & red `#E61C1D` (**AGY**) or purple `#7A14FF` (**AGYstorm**), reduced-effects mode, on-demand speech model downloader, and 1-click **Cloudflare Tunnel**.
-
-**RU:** Единая модульная веб-панель **`http://127.0.0.1:8765/`** (бывший `Control Center`): KPI-полоса состояния, карточки режимов, чат с кнопкой очистки истории, живой фид активности, язык **RU / EN**, переключение **4 подсистем** (`AgyDive`, `AgyPhone`, `AgyQuickTask`, `AgyConsole`) и каждого из **35 MCP-инструментов** с поиском и мгновенной синхронизацией с **`AgyPhone`**, плюс загрузка моделей речи и **Cloudflare Tunnel** в 1 клик.
+Unified modular web console running locally at **`http://127.0.0.1:8765/`** (formerly `Control Center`).
+- **Live Hub Overview:** 4-card KPI strip (`AgyPhone`, `Modules 4/4`, `MCP Tools 35/35`, `Queue · Timers`), active mode cards (`Antigravity`, `AgyQuickTask`, `AgyDive`), chat with clear-history button, live activity feed, toast notifications, and language switcher.
+- **Modular Subsystems and Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, or any of the **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`) live with search and `All ON` / `All OFF` buttons. Settings persist in `data/config.json`, apply immediately in the MCP gate, and sync in real time to **`AgyPhone`**.
+- **Themes and Remote Access:** obsidian-black and red `#E61C1D` (**AGY**) or purple `#7A14FF` (**AGYstorm**), reduced-effects mode, on-demand speech model downloader, and 1-click **Cloudflare Tunnel**.
 
 ---
 
-<a name="agyphone"></a>
+<a name="en-agyphone"></a>
 ## AgyPhone
 
 <p align="center">
@@ -49,168 +59,163 @@
   <img src="docs/assets/icon-storm.png" alt="AGYstorm Icon" width="60" />
 </p>
 
-**EN:** Unified Kotlin / Jetpack Compose Android companion (**`AgyPhone 2.2.5`**, `versionCode=19`) shared by both **AGY** and **AGYstorm**.
-- **Modular sync with `AgyHub`:** disabling **`AgyDive`**, **`AgyQuickTask`**, or **`AgyPhone`** in **`AgyHub → Modules`** hides the corresponding mode buttons/messages in real time and pauses incoming calls when `AgyPhone` is off.
-- **1-tap Clear History icon:** top-bar `DeleteSweep` icon clears chat messages and call records on both phone and PC (with RU/EN confirmation dialog).
-- **Full-screen incoming AI calls** on Android 12–16 (fixed Android 14–16 crash, `Accept / Decline`, lock-screen wakeup) + guaranteed urgent chat message on declined/missed calls.
-- **3 clean modes** (`Antigravity`, `AgyQuickTask`, `AgyDive`), **RU / EN** UI switcher, **9 offline voices** (RU/EN, female & male), and custom assistant name sync.
-- **1-click in-app APK updater** (`GET /api/apk/info` + `FileProvider` + `SHA-256` verification) — works over LAN, VPN, or **Cloudflare Tunnel**.
-- **Themes & Icons:** `AGY` (`#E61C1D`) or `AGYstorm` (`#7A14FF`), 3 launcher icons (`Default`, `Fancy`, `AGYstorm`).
-
-**RU:** Единый Android-клиент (**`AgyPhone 2.2.5`**, `code 19`) для **AGY** и **AGYstorm**: модульная синхронизация с **`AgyHub`**, иконка очистки чатов и звонков, полноэкранные входящие ИИ-звонки (в т. ч. оверлей на разблокированном Android 14–16 при включённом «Поверх других приложений», авто-сообщение при сбросе/пропуске), 3 режима (`Antigravity` / `AgyQuickTask` / `AgyDive`), язык **RU / EN**, 9 оффлайн-голосов, доступ вне дома через **Cloudflare Tunnel** и встроенная проверка/установка обновлений APK с проверкой `SHA-256`.
+Unified Kotlin and Jetpack Compose Android companion (**`AgyPhone 2.2.5`**, `versionCode=19`) shared by both **AGY** and **AGYstorm**.
+- **Modular sync with `AgyHub`:** disabling **`AgyDive`**, **`AgyQuickTask`**, or **`AgyPhone`** in **`AgyHub → Modules`** hides the matching mode buttons and messages in real time and pauses incoming calls when `AgyPhone` is off.
+- **1-tap Clear History icon:** top-bar `DeleteSweep` icon clears chat messages and call records on both phone and PC after confirmation.
+- **Full-screen incoming AI calls:** native `TYPE_APPLICATION_OVERLAY` full-screen incoming call screen on unlocked Android 14–16 (once **Display over other apps** is unlocked via *App Info → ⋮ → Allow restricted settings*), `CallStyle` heads-up banner without silent suppression, lock-screen wakeup via `fullScreenIntent`, and an automatic urgent chat message on declined or missed calls.
+- **3 modes, 2 languages, 9 offline voices:** `Antigravity`, `AgyQuickTask`, and `AgyDive`, English and Russian UI switcher, 9 female and male offline voices, and live custom assistant name sync.
+- **1-click in-app APK updater:** checks `GET /api/apk/info`, downloads via `FileProvider`, verifies `SHA-256`, and works over LAN, VPN, or **Cloudflare Tunnel**.
+- **Themes and Icons:** `AGY` (`#E61C1D`) or `AGYstorm` (`#7A14FF`) with 3 launcher icons (`Default`, `Fancy`, `AGYstorm`).
 
 <details>
-<summary>Static preview / Статичный скриншот</summary>
+<summary>Static preview</summary>
 <p align="center"><img src="docs/assets/demo-agyphone.png" alt="AgyPhone Preview" width="82%" /></p>
 </details>
 
 ---
 
-<a name="agyquicktask"></a>
+<a name="en-agyquicktask"></a>
 ## AgyQuickTask
 
 <p align="center">
   <img src="docs/assets/demo-agyquicktask.gif" alt="AgyQuickTask Animated Demo" width="88%" />
 </p>
 
-**EN:** Fast local voice assistant & zero-speaker quiet PC task mode (formerly `Nevada Silent`; **`Nevada`** is now only the default customizable wake name).
-- **Hot-renameable identity:** change the assistant name on the fly — updates Russian case/declension wake-word matching, Whisper `hotwords`, tray, badges, and resets the ACP session immediately.
+Fast local voice assistant and zero-speaker quiet PC task mode (formerly `Nevada Silent`; **`Nevada`** is now only the default customizable wake name).
+- **Hot-renameable identity:** change the assistant name on the fly — updates wake-word declension matching, Whisper `hotwords`, tray labels, badges, and resets the ACP session immediately.
 - **Fast wake reaction (`~340 ms`):** `wake_end_silence_ms = 340.0` with full `950 ms` pause tolerance once listening.
-- **Silent PC pipeline:** executes PowerShell/Win32 actions, media control, window placement, and timers with **0 dB speaker output**, delegating visual steps cleanly to **`AgyDive`** (`PHONE → AGYQUICKTASK → AGYDIVE`).
-- **9 offline voices:** `Silero TTS v5` (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + `Piper` (`ru_RU-irina-medium`, `ru_RU-dmitri-medium`, `en_US-amy-medium`, `en_US-ryan-medium`) with automatic English routing and gender-neutral phrasing.
-
-**RU:** Быстрый голосовой ассистент и тихий режим задач на ПК (бывший `Nevada Silent`; **`Nevada`** — теперь только имя по умолчанию). Поддерживает смену имени на лету (со сбросом ACP-сессии), быстрый отклик на wake word (`~340 мс`), выполнение поручений без звука на колонках, делегирование визуальных шагов в **`AgyDive`** и **9 оффлайн-голосов** (RU/EN, женские и мужские).
+- **Silent PC pipeline:** executes PowerShell and Win32 actions, media control, window placement, and timers with **0 dB speaker output**, delegating visual steps cleanly to **`AgyDive`** (`PHONE → AGYQUICKTASK → AGYDIVE`).
+- **9 offline voices:** `Silero TTS v5` (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) plus `Piper` (`ru_RU-irina-medium`, `ru_RU-dmitri-medium`, `en_US-amy-medium`, `en_US-ryan-medium`) with automatic English routing and gender-neutral phrasing.
 
 <details>
-<summary>Static preview / Статичный скриншот</summary>
+<summary>Static preview</summary>
 <p align="center"><img src="docs/assets/demo-agyquicktask.png" alt="AgyQuickTask Preview" width="82%" /></p>
 </details>
 
 ---
 
-<a name="agydive"></a>
+<a name="en-agydive"></a>
 ## AgyDive
 
 <p align="center">
   <img src="docs/assets/demo-agydive.gif" alt="AgyDive Animated Demo" width="88%" />
 </p>
 
-**EN:** Visual desktop Computer Use agent inspired by OpenAI Skydive, integrated directly into the same process with a transparent click-through overlay.
+Visual desktop Computer Use agent inspired by OpenAI Skydive, integrated directly into the same process with a transparent click-through overlay.
 - **Hidden when idle:** zero permanent overlay clutter — appears only while executing visual tasks (or silently during Antigravity QA via the **`tester`** MCP tool).
-- **Rich visual feedback:** themed cursor (`#E61C1D` red in AGY, `#7A14FF` purple in AGYstorm), click ripples, thought bubbles, compact floating HUD with live actor chain & step latency, plus MP4/GIF session timelapses.
-- **`WATCH` mode:** stays active across multi-stage tasks, games, and loading screens without prematurely exiting.
-- **Fast model routing:** defaults to `gemini-helium-low` (`Low`-only with zero `xhigh` in **AGYstorm**; optional `xhigh` escalation in full **AGY**).
-
-**RU:** Визуальный агент Computer Use (аналог OpenAI Skydive) с прозрачным оверлеем, который полностью скрыт в простое. Показывает курсор, подсветку кликов, мысли и компактный HUD (`#E61C1D` красный в AGY / `#7A14FF` фиолетовый и строго `Low` в AGYstorm), поддерживает режим **`WATCH`** для многоэтапных задач, запись таймлапсов и тихое тестирование интерфейса через MCP-инструмент **`tester`**.
+- **Rich visual feedback:** themed cursor (`#E61C1D` red in AGY, `#7A14FF` purple in AGYstorm), click ripples, thought bubbles, compact floating HUD with live actor chain and step latency, plus MP4 and GIF session timelapses.
+- **`WATCH` mode:** stays active across multi-stage tasks, games, and loading screens without exiting prematurely.
+- **Fast model routing:** defaults to `gemini-helium-low` (`Low`-only with zero `xhigh` in **AGYstorm**, optional `xhigh` escalation in full **AGY**).
 
 <details>
-<summary>Static preview / Статичный скриншот</summary>
+<summary>Static preview</summary>
 <p align="center"><img src="docs/assets/demo-agydive.png" alt="AgyDive Preview" width="82%" /></p>
 </details>
 
 ---
 
-<a name="agyconsole"></a>
+<a name="en-agyconsole"></a>
 ## AgyConsole
 
 <p align="center">
-  <img src="docs/assets/demo-agyconsole.gif" alt="AgyConsole Animated Demo (Built-in Swarm DEMO Mode)" width="90%" />
+  <img src="docs/assets/demo-agyconsole.gif" alt="AgyConsole Animated Demo" width="90%" />
 </p>
 
-**EN:** Optional read-only sidecar terminal UI plugin for **Antigravity** (formerly `Pulse Console`) streaming live code diffs, shell commands, and multi-agent activity.
-- **Live typewriter diff & command stream:** `+ / -` tinted code changes, exit codes, `L/s` and estimated `t/s` telemetry, and a real-time velocity sparkline.
+Optional read-only sidecar terminal UI plugin for **Antigravity** (formerly `Pulse Console`) streaming live code diffs, shell commands, model thoughts, file reads, waits, and multi-agent activity.
+- **Color-coded live streams:** filterable by `ALL`, `±DIFF`, `$CMD`, `THK` (violet thoughts), `RD` (cyan file reads), and `WAIT` (electric-blue timers, renders, and downloads staying visible in `ACT` mode).
+- **Velocity telemetry:** live `+` and `-` diffs, exit codes, `L/s` and estimated `t/s` throughput, and a real-time sparkline.
 - **Up to 12-pane Swarm matrix:** `AUTO`, `ACT`, `SOLO`, `12×`, and `ALL` layouts with a scrolling **SWARM BOARD** `@mention` ticker.
-- **Themes & standalone mode:** cycle CRT terminal themes (`PHOS`, `AMBR`, `CYBR`, `HOST`), optional scanlines/SFX, and built-in **`DEMO`** mode (shown above — zero real logs). Run in the Antigravity side pane or on a second monitor via `node standalone.mjs --port 7799`.
-
-**RU:** Опциональный read-only UI-плагин (Sidecar) для **Antigravity** (бывший `Pulse Console`). В реальном времени показывает живой построчный diff (`+ / -`), команды терминала, спарклайн скорости (`L/s`, `t/s`), матрицу до **12 мини-консолей** для `/swarm` с бегущей строкой доски роя, CRT-темы и встроенный режим **`DEMO`**. Открывается в боковой панели IDE или на втором мониторе (`node standalone.mjs --port 7799`).
+- **Themes and standalone mode:** CRT palettes (`PHOS`, `AMBR`, `CYBR`, `HOST`), optional scanlines and SFX, and built-in **`DEMO`** mode (shown above with zero real logs). Runs in the IDE side pane or on a second monitor via `node standalone.mjs --port 7799`.
 
 <details>
-<summary>Static preview / Статичный скриншот</summary>
+<summary>Static preview</summary>
 <p align="center"><img src="docs/assets/demo-agyconsole.png" alt="AgyConsole Preview" width="85%" /></p>
 </details>
 
 ---
 
-<a name="agy-vs-agystorm"></a>
+<a name="en-compare"></a>
 ## AGY vs AGYstorm
 
 Both editions run from the **same unified `agy/` codebase** (`Start Project AGY.vbs` vs `Start Project AGYstorm.vbs --edition agystorm`).
 
 | Feature | Project AGY | Project AGYstorm |
 |---|---|---|
-| Target hardware | Modern PC / RTX GPU (CUDA) | Weak PC / old GPU (i5-2500K, GTX 560 1 GB, CPU-only) |
-| STT engine | `GigaAM v3 int8` wake + `Whisper large-v3` (`cuda/float16`) rescue & commands | `GigaAM v3 int8` ONNX only (`0 MB VRAM`, `3` CPU threads) |
-| Denoiser / VAD | `Silero VAD` + `GTCRN` denoiser | `Silero VAD` (`0.6 MB`), denoiser off by default |
-| Offline TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** RU/EN (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
-| Model routing | `gemini-helium-low` → fallback `gemini-helium-xhigh` | **`gemini-helium-low` only** (`xhigh` completely disabled) |
-| Overlay & capture | Red `#E61C1D`, `60 FPS`, `800×450` / `1280×720` dense | Purple `#7A14FF`, `20 FPS`, `640×360` turbo / `960px` dense, no blur |
-| Shared mobile app | **AgyPhone 2.2.5** (`code 19`, modular sync, clear icon, in-app updates, RU/EN) | **AgyPhone 2.2.5** (same APK) |
+| Target hardware | Modern PC with RTX GPU (CUDA) | Weak PC or old GPU (i5-2500K, GTX 560 1 GB, CPU-only) |
+| STT engine | `GigaAM v3 int8` wake + `Whisper large-v3` (`cuda`, `float16`) rescue and commands | `GigaAM v3 int8` ONNX only (`0 MB VRAM`, `3` CPU threads) |
+| Denoiser and VAD | `Silero VAD` + `GTCRN` denoiser | `Silero VAD` (`0.6 MB`), denoiser off by default |
+| Offline TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
+| Model routing | `gemini-helium-low` with fallback `gemini-helium-xhigh` | **`gemini-helium-low` only** (`xhigh` completely disabled) |
+| Overlay and capture | Red `#E61C1D`, `60 FPS`, `800×450` or `1280×720` dense | Purple `#7A14FF`, `20 FPS`, `640×360` turbo or `960px` dense, no blur |
+| Shared mobile app | **AgyPhone 2.2.5** (`code 19`, modular sync, clear button, in-app updates) | **AgyPhone 2.2.5** (same APK) |
 
 ---
 
-<a name="mcp-tools"></a>
+<a name="en-mcp"></a>
 ## All 35 MCP Tools (`agy/mcp/project_agy_mcp.py`)
 
-Why Project AGY turns **Antigravity** into a full desktop co-pilot — every single MCP tool exposed to the agent (all 35 documented individually):
+Every single MCP tool exposed to the agent (toggleable individually inside **`AgyHub → Modules`**):
 
 ### Calls, Phone & User Communication (7)
-| Tool | Who uses it | What it does (EN / RU) |
+| Tool | Who uses it | Description |
 |---|---|---|
-| `phone_status` | Antigravity | Check whether `AgyPhone` is online, queued tasks, and active calls. / Проверка статуса телефона, очереди и звонка. |
-| `phone_message` | Antigravity | Send a short status, link, code, or report to `AgyPhone` chat. / Отправить короткий статус или отчёт в чат телефона. |
-| `phone_ask` | Antigravity | Ask a non-urgent question with notification-shade reply. / Несрочный вопрос с ответом из шторки уведомлений. |
-| `phone_call` | Antigravity | Initiate a real full-screen AI voice call (non-blocking `continue_conversation=true`, queues if offline). / Реальный входящий ИИ-звонок (с очередью если оффлайн). |
-| `phone_schedule_call` | Antigravity | Schedule a phone call after N seconds/minutes. / Запланировать звонок через заданное время. |
-| `phone_background_task` | Antigravity | Run a task in background and call the user when done. / Выполнить задачу в фоне и позвонить по завершении. |
-| `phone_history` | Antigravity | Read recent chat messages and voice call transcripts. / Прочитать историю сообщений и расшифровок звонков. |
+| `phone_status` | Antigravity | Check whether `AgyPhone` is online, queued tasks, and active calls. |
+| `phone_message` | Antigravity | Send a short status, link, code, or report to `AgyPhone` chat. |
+| `phone_ask` | Antigravity | Ask a non-urgent question with notification-shade reply. |
+| `phone_call` | Antigravity | Initiate a real full-screen AI voice call (non-blocking `continue_conversation=true`, queues if offline). |
+| `phone_schedule_call` | Antigravity | Schedule a phone call after a delay in seconds or minutes. |
+| `phone_background_task` | Antigravity | Run a task in the background and call the user when finished. |
+| `phone_history` | Antigravity | Read recent chat messages and voice call transcripts. |
 
 ### Direct PC Control & UAC Elevation (10)
-| Tool | Who uses it | What it does (EN / RU) |
+| Tool | Who uses it | Description |
 |---|---|---|
-| `pc_play_youtube` | Antigravity / QuickTask | Search and play a video or track on YouTube. / Поиск и воспроизведение видео/музыки на YouTube. |
-| `pc_media_control` | Antigravity / QuickTask | System volume, per-app mixer, mute, play/pause/next/prev. / Громкость, микшер приложений и медиа-кнопки. |
-| `pc_window_control` | Antigravity / QuickTask | List, focus, minimize, maximize, restore, close, move/resize windows. / Управление окнами Windows. |
-| `pc_screenshot` | Antigravity / AgyDive | Capture desktop screenshot (PNG + cursor position). / Реальный снимок экрана Windows. |
-| `pc_mouse` | Antigravity / AgyDive | Move, click, double/triple click, drag, scroll. / Точное управление мышью (вкл. `WM_LBUTTONDBLCLK`). |
-| `pc_keyboard` | Antigravity / AgyDive | Unicode typing (RU/EN/UA), hotkeys, key holds. / Ввод текста в любой раскладке и горячие клавиши. |
-| `pc_clipboard` | Antigravity / QuickTask | Get, set, or clear Windows clipboard (UTF-8). / Чтение, запись и очистка буфера обмена. |
-| `pc_app` | Antigravity / QuickTask | Open apps/files/URLs, list processes, terminate PID. / Запуск программ/ссылок и управление процессами. |
-| `pc_shell` | Antigravity / QuickTask | Run PowerShell in the user's desktop session. / Выполнение PowerShell в сессии рабочего стола. |
-| `pc_run_admin` | Antigravity | Run an elevated command through the official Windows UAC prompt (never bypasses UAC). / Команды от админа через штатный UAC. |
+| `pc_play_youtube` | Antigravity, QuickTask | Search and play a video or track on YouTube. |
+| `pc_media_control` | Antigravity, QuickTask | System volume, per-app mixer, mute, and media transport keys. |
+| `pc_window_control` | Antigravity, QuickTask | List, focus, minimize, maximize, restore, close, move, and resize windows. |
+| `pc_screenshot` | Antigravity, AgyDive | Capture a desktop screenshot (PNG plus cursor position). |
+| `pc_mouse` | Antigravity, AgyDive | Move, click, double-click, triple-click, drag, and scroll. |
+| `pc_keyboard` | Antigravity, AgyDive | Unicode typing (any keyboard layout), hotkeys, and key holds. |
+| `pc_clipboard` | Antigravity, QuickTask | Get, set, or clear the Windows clipboard in UTF-8. |
+| `pc_app` | Antigravity, QuickTask | Open apps, files, or URLs, list processes, and terminate a PID. |
+| `pc_shell` | Antigravity, QuickTask | Run PowerShell in the interactive desktop session. |
+| `pc_run_admin` | Antigravity | Run an elevated command through the official Windows UAC prompt (never bypasses UAC). |
 
 ### Orchestration, QA & Pacing (7)
-| Tool | Who uses it | What it does (EN / RU) |
+| Tool | Who uses it | Description |
 |---|---|---|
-| `agy_status` | Antigravity | Full health snapshot: identity chain, voice, `AgyDive`, bridge, timers. / Полный статус всех подсистем. |
-| `agy_switch_mode` | Antigravity | Switch active mode (`antigravity` / `agyquicktask` / `agydive`) and silent state. / Переключение активного режима и тишины. |
-| `nevada_command` | Antigravity | Delegate a quick system/voice task to `AgyQuickTask` (supports `silent=true`). / Делегирование быстрых задач в `AgyQuickTask`. |
-| `agydive_task` | Antigravity | Delegate visual desktop automation (`auto` or `guide`) to `AgyDive`. / Визуальная автоматизация экрана через `AgyDive`. |
-| `agy_timer` | Antigravity / QuickTask | Set a timer with optional callback phone call on completion. / Таймер с уведомлением или звонком. |
-| `tester` | Antigravity | Silent `AgyDive` QA mode for testing live GUIs/settings during dev (`run`, `start`, `screenshot`, `answer`, `stop`). / Тихое живое тестирование UI при разработке. |
-| `check-limit` | Antigravity | Official `agy usage --json` pacing (`quality >=10%`, `economy 5–9.9%`, `minimal <5%`, per-action watch at `<=15%`). / Контроль 5-часового и недельного лимита. |
+| `agy_status` | Antigravity | Full health snapshot: identity chain, voice, `AgyDive`, bridge, and timers. |
+| `agy_switch_mode` | Antigravity | Switch active mode (`antigravity`, `agyquicktask`, or `agydive`) and silent state. |
+| `nevada_command` | Antigravity | Delegate a quick system or voice task to `AgyQuickTask` (supports `silent=true`). |
+| `agydive_task` | Antigravity | Delegate visual desktop automation (`auto` or `guide`) to `AgyDive`. |
+| `agy_timer` | Antigravity, QuickTask | Set a timer with optional callback phone call on completion. |
+| `tester` | Antigravity | Silent `AgyDive` QA mode for testing live GUIs and settings during development (`run`, `start`, `screenshot`, `answer`, `stop`). |
+| `check-limit` | Antigravity | Official `agy usage --json` pacing (`quality >=10%`, `economy 5–9.9%`, `minimal <5%`, per-action check at `<=15%`). |
 
-### Power Tools: UIA, OCR, Diagnostics, Memory & Rollback (11 NEW)
-| Tool | Who uses it | What it does (EN / RU) |
+### Power Tools: UIA, OCR, Diagnostics, Memory & Rollback (11)
+| Tool | Who uses it | Description |
 |---|---|---|
-| `ui_tree` | AgyDive / tester / Antigravity | Inspect exact Windows UI Automation tree (names, types, Toggle/Value state, center coords) — **0 vision tokens**. / Точное дерево кнопок и полей Windows UIA. |
-| `ui_action` | AgyDive / tester / Antigravity | Exact UIA `click` / `toggle` / `set_value` / `focus` by name or `AutomationId` (Win32 click fallback). / Точное нажатие/переключение/ввод вместо слепых координат. |
-| `screen_wait_change` | AgyDive / QuickTask | Locally block until screen/region pixels change (builds, renders, dialogs, game quests) — **0 LLM polling tokens**. / Бесплатное ожидание изменений на экране. |
-| `pc_ocr` | AgyDive / QuickTask / Antigravity | Built-in Windows WinRT OCR (`ru` + `en-GB`) returning text + line bounding boxes — **0 LLM tokens**. / Локальный OCR экрана и ошибок без нейросети. |
-| `service_ctl` | Antigravity / QuickTask | Detached launch outside Job Objects (`start_detached`), `stop`, `status`, `wait_health`, `tail_log`. / Надёжный запуск фоновых серверов, health-check и хвост логов. |
-| `system_diag` | Antigravity / QuickTask | One-shot PC diagnostics: CPU%, RAM, GPU/VRAM, disk free GB, top RAM processes, and listening TCP ports. / Диагностика железа, дисков, процессов и портов. |
-| `active_context` | Antigravity / QuickTask / AgyDive | Structured context: active window title/PID/rect, clipboard kind/preview, and 5 newest `Downloads` files. / Активное окно, буфер обмена и свежие загрузки. |
-| `pc_toast` | Antigravity / QuickTask | Silent native Windows 10/11 Toast notification (`0 dB`, no call/speaker spam). / Тихое системное уведомление Windows. |
-| `voice_speak` | Antigravity | Speak a short phrase via chosen offline voice (`Silero v5` / `Piper`) — **used sparingly, only when requested or essential**. / Озвучка короткой фразы (только по необходимости). |
-| `shared_memory` | All 3 agents | Persistent UTF-8 JSON memory (`set` / `get` / `search` / `list` / `delete`) shared by `Antigravity`, `AgyQuickTask`, and `AgyDive`. / Общая память фактов и предпочтений. |
-| `pc_checkpoint` | AgyDive / QuickTask / Antigravity | Save/restore clipboard text, visible window positions, and backup copies of config files before risky edits. / Точка отката окон, буфера и конфигов. |
+| `ui_tree` | AgyDive, tester, Antigravity | Inspect the exact Windows UI Automation tree (names, types, toggle and value states, center coordinates) with **0 vision tokens**. |
+| `ui_action` | AgyDive, tester, Antigravity | Exact UIA `click`, `toggle`, `set_value`, or `focus` by name or `AutomationId` with Win32 click fallback. |
+| `screen_wait_change` | AgyDive, QuickTask | Locally block until screen or region pixels change (builds, renders, dialogs, games) with **0 LLM polling tokens**. |
+| `pc_ocr` | AgyDive, QuickTask, Antigravity | Built-in Windows WinRT OCR (`ru` and `en-GB`) returning text and line bounding boxes with **0 LLM tokens**. |
+| `service_ctl` | Antigravity, QuickTask | Detached launch outside Job Objects (`start_detached`), `stop`, `status`, `wait_health`, and `tail_log`. |
+| `system_diag` | Antigravity, QuickTask | One-shot PC diagnostics: CPU%, RAM, GPU and VRAM, free disk space, top RAM processes, and listening TCP ports. |
+| `active_context` | Antigravity, QuickTask, AgyDive | Structured context: active window title, PID and rect, clipboard preview, and 5 newest files in `Downloads`. |
+| `pc_toast` | Antigravity, QuickTask | Silent native Windows 10 or 11 Toast notification (`0 dB`, no call or speaker interruption). |
+| `voice_speak` | Antigravity | Speak a short phrase via the selected offline voice (`Silero v5` or `Piper`) — used sparingly when requested or essential. |
+| `shared_memory` | All 3 agents | Persistent UTF-8 JSON memory (`set`, `get`, `search`, `list`, `delete`) shared by `Antigravity`, `AgyQuickTask`, and `AgyDive`. |
+| `pc_checkpoint` | AgyDive, QuickTask, Antigravity | Save and restore clipboard text, visible window positions, and config file backups before risky edits. |
 
 ---
 
+<a name="en-layout"></a>
 ## Repository Layout
+
 | Folder | Description |
 |---|---|
 | `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`). |
-| `android/` | Unified **AgyPhone 2.2.5** (`versionCode=19`) Kotlin / Jetpack Compose client. |
+| `android/` | Unified **AgyPhone 2.2.5** (`versionCode=19`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
 
@@ -218,10 +223,10 @@ Why Project AGY turns **Antigravity** into a full desktop co-pilot — every sin
 
 ---
 
-<a name="quick-start"></a>
-## Quick Start / Быстрый старт
+<a name="en-quickstart"></a>
+## Quick Start
 
-1. Windows 10/11 (64-bit), Python `3.11–3.15`, Git.
+1. Windows 10 or 11 (64-bit), Python `3.11–3.15`, Git.
 2. Install the official Antigravity CLI (`agy.exe`) and sign in:
    ```powershell
    powershell -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"
@@ -230,23 +235,268 @@ Why Project AGY turns **Antigravity** into a full desktop co-pilot — every sin
 3. Install Python dependencies inside `agy/`:
    - Full edition: `pip install -r requirements.txt` (includes `torch`, `omegaconf`, `scipy` for Silero TTS v5)
    - Lite edition: `pip install -r requirements-storm.txt` (CPU-only, no `torch`, no CUDA)
-4. Download speech models on demand from **`AgyHub` (`http://127.0.0.1:8765/`) → Settings → Speech Models** (`all_core` / `all_en`, keeping release zips ~13.6 MB).
-5. Launch via `Start Project AGY.vbs` or `Start Project AGYstorm.vbs` (`--edition agystorm`). For remote access outside home Wi-Fi, click **Start Cloudflare Tunnel** in the **Phone** tab.
+4. Download speech models on demand from **`AgyHub` (`http://127.0.0.1:8765/`) → Settings → Speech Models** (`all_core` or `all_en`, keeping release archives around `13.6 MB`).
+5. Launch via `Start Project AGY.vbs` or `Start Project AGYstorm.vbs` (`--edition agystorm`). For remote access outside home Wi-Fi, enable **Cloudflare Tunnel** inside the **Phone** tab.
 6. Register `mcp/project_agy_mcp.py` in `%USERPROFILE%\.gemini\config\mcp_config.json` and restart Antigravity so all 35 MCP tools load.
-7. *(Optional)* Build `AgyPhone` locally with JDK 17/21 + Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
+7. *(Optional)* Build `AgyPhone` locally with JDK 17 or 21 and Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
 
 ---
 
-<a name="third-party-licenses--commercial-use"></a>
+<a name="en-licenses"></a>
 ## Third-Party Licenses & Commercial Use
 
-This repository's own source code (`agy/`, `android/`, `agy-console/`) is licensed under the **[MIT License](LICENSE)**.  
-External models, CLIs, and services carry their own separate licenses and Terms of Service:
+This repository's own source code (`agy/`, `android/`, `agy-console/`) is licensed under the **[MIT License](LICENSE)**. External models, CLIs, and services carry their own separate licenses and Terms of Service:
 
-| Component | License / Terms | Commercial Use Note |
+| Component | License | Commercial Use Note |
 |---|---|---|
-| **Project AGY / AGYstorm / AgyPhone / AgyConsole source** | MIT | Permitted (own code). |
+| **Project AGY, AGYstorm, AgyPhone, AgyConsole source** | MIT | Permitted (own code). |
 | **`GigaAM v3`** (STT) | MIT | Permitted. |
 | **`Google Antigravity` (`agy.exe`, ACP, MCP)** | Google Antigravity Terms | Permitted only with the **user's own account** over official interfaces (`agy acp --stdio`, `agy -p`, MCP). Do **not** redistribute `agy.exe`, extract OAuth tokens, proxy quotas, or resell accounts. |
-| **`Silero TTS v5_ru`** (`v5_ru.pt`) | **CC BY-NC 4.0** | **Non-commercial only.** Do not bundle in paid/commercial products without a separate license from Silero. |
-| **`Piper ru_RU-irina-medium`** | Engine: MIT / Model card: **`Unknown`** (RHVoice-derived) | Ambiguous for commercial use; consider permissive voices (`ru_RU-dmitri-medium` CC0, `ru_RU-natasha-medium` CC BY 4.0) or Windows SAPI. |
+| **`Silero TTS v5_ru`** (`v5_ru.pt`) | **CC BY-NC 4.0** | **Non-commercial only.** Do not bundle in paid or commercial products without a separate license from Silero. |
+| **`Piper ru_RU-irina-medium`** | Engine: MIT, Model card: **`Unknown`** (RHVoice-derived) | Ambiguous for commercial use; consider permissive voices (`ru_RU-dmitri-medium` CC0, `ru_RU-natasha-medium` CC BY 4.0) or Windows SAPI. |
+
+---
+---
+
+<a name="russian"></a>
+# Русский
+
+> **Неофициальный open-source проект.** Не связан с Google или OpenAI и не поддерживается ими.
+
+**Перейти:** [AgyHub](#ru-agyhub) · [AgyPhone](#ru-agyphone) · [AgyQuickTask](#ru-agyquicktask) · [AgyDive](#ru-agydive) · [AgyConsole](#ru-agyconsole) · [AGY и AGYstorm](#ru-compare) · [35 MCP-инструментов](#ru-mcp) · [Структура репозитория](#ru-layout) · [Быстрый старт](#ru-quickstart) · [Лицензии](#ru-licenses)
+
+**Project AGY** объединяет в одной кодовой базе для Windows настраиваемого локального голосового ассистента (имя по умолчанию **`Nevada`**), тихий режим задач на ПК (**`AgyQuickTask`**), визуального агента управления экраном (**`AgyDive`**), двусторонний Android-мост (**`AgyPhone 2.2.5`**), модульную веб-панель **`AgyHub`** (`http://127.0.0.1:8765/`), опциональную консоль диффов и роя (**`AgyConsole`**) и **MCP-сервер на 35 инструментов** для **`Antigravity`**.
+
+**Project AGYstorm** — встроенная облегчённая **CPU-версия для слабых ПК** (`--edition agystorm`, целевой профиль: *Intel Core i5-2500K, GTX 560 1 ГБ, 12 ГБ DDR3, Windows 10*).
+
+<p align="center">
+  <img src="docs/assets/agyhub-ru.png" alt="AgyHub на русском" width="88%" />
+</p>
+
+> *Все скриншоты и GIF-демонстрации сняты в изолированных песочных окружениях без реальных пользовательских данных.*
+
+---
+
+<a name="ru-agyhub"></a>
+## AgyHub
+
+<p align="center">
+  <img src="docs/assets/agyhub-modules.png" alt="Вкладка Модули и 35 MCP-инструментов в AgyHub" width="88%" />
+</p>
+
+Единая модульная веб-панель управления на **`http://127.0.0.1:8765/`** (бывший `Control Center`).
+- **Живой обзор:** 4 KPI-карточки (`AgyPhone`, `Модули 4/4`, `MCP-инструменты 35/35`, `Очередь · Таймеры`), карточки активных режимов (`Antigravity`, `AgyQuickTask`, `AgyDive`), чат с кнопкой очистки истории, лента активности, toast-уведомления и переключатель языка.
+- **Модульность и отключение MCP:** выключай **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`** или любой из **35 MCP-инструментов** (`PHONE`, `PC`, `CORE`, `POWER`) в реальном времени с поиском и кнопками `Все вкл` и `Все выкл`. Настройки сохраняются в `data/config.json`, сразу применяются MCP-фильтром и синхронизируются с **`AgyPhone`**.
+- **Темы и внешний доступ:** чёрно-красная `#E61C1D` (**AGY**) или фиолетовая `#7A14FF` (**AGYstorm**), облегчённая графика, докачка моделей речи по требованию и **Cloudflare Tunnel** в один клик.
+
+---
+
+<a name="ru-agyphone"></a>
+## AgyPhone
+
+<p align="center">
+  <img src="docs/assets/demo-agyphone.gif" alt="Анимированная демонстрация AgyPhone" width="88%" />
+</p>
+<p align="center">
+  <img src="docs/assets/icon-default.png" alt="Обычная иконка" width="60" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/icon-fancy.png" alt="Иконка Fancy" width="60" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/icon-storm.png" alt="Иконка AGYstorm" width="60" />
+</p>
+
+Единый Android-клиент на Kotlin и Jetpack Compose (**`AgyPhone 2.2.5`**, `versionCode=19`) для **AGY** и **AGYstorm**.
+- **Синхронизация модулей с `AgyHub`:** выключение **`AgyDive`**, **`AgyQuickTask`** или **`AgyPhone`** во вкладке **`AgyHub → Модули`** мгновенно скрывает нужные кнопки и сообщения на телефоне, а при выключении `AgyPhone` ставит входящие звонки на паузу.
+- **Кнопка очистки истории:** иконка корзины в верхней панели очищает все чаты и записи звонков на телефоне и ПК с подтверждением.
+- **Полноэкранные входящие ИИ-звонки:** нативный полноэкранный оверлей `TYPE_APPLICATION_OVERLAY` поверх разблокированного Android 14–16 (после включения «Поверх других приложений» через *О приложении → ⋮ → Разрешить ограниченные настройки*), уведомление `CallStyle` с heads-up баннером, пробуждение заблокированного экрана через `fullScreenIntent` и обязательное срочное сообщение в чат при сбросе или пропуске вызова.
+- **3 режима, 2 языка и 9 оффлайн-голосов:** `Antigravity`, `AgyQuickTask` и `AgyDive`, русский и английский интерфейс, 9 женских и мужских оффлайн-голосов и синхронизация пользовательского имени ассистента.
+- **Обновление APK прямо из приложения:** проверка `GET /api/apk/info`, загрузка через `FileProvider`, проверка `SHA-256` и работа через локальную сеть, VPN или **Cloudflare Tunnel**.
+- **Темы и иконки:** `AGY` (`#E61C1D`) или `AGYstorm` (`#7A14FF`) и 3 иконки приложения (`Default`, `Fancy`, `AGYstorm`).
+
+<details>
+<summary>Статичный скриншот</summary>
+<p align="center"><img src="docs/assets/demo-agyphone.png" alt="Скриншот AgyPhone" width="82%" /></p>
+</details>
+
+---
+
+<a name="ru-agyquicktask"></a>
+## AgyQuickTask
+
+<p align="center">
+  <img src="docs/assets/demo-agyquicktask.gif" alt="Анимированная демонстрация AgyQuickTask" width="88%" />
+</p>
+
+Быстрый локальный голосовой ассистент и тихий режим задач на ПК без звука на колонках (бывший `Nevada Silent`; **`Nevada`** — теперь только настраиваемое имя по умолчанию).
+- **Смена имени на лету:** при изменении имени автоматически обновляются падежи для распознавания wake word, `hotwords` Whisper, меню трея, бейджи и сбрасывается ACP-сессия.
+- **Быстрый отклик (`~340 мс`):** параметр `wake_end_silence_ms = 340.0` при полном окне паузы `950 мс` для самих команд.
+- **Тихий конвейер:** выполняет PowerShell- и Win32-команды, управление медиа, окнами и таймерами с **нулевой громкостью колонок**, а визуальные шаги передаёт в **`AgyDive`** (`PHONE → AGYQUICKTASK → AGYDIVE`).
+- **9 оффлайн-голосов:** `Silero TTS v5` (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) и `Piper` (`ru_RU-irina-medium`, `ru_RU-dmitri-medium`, `en_US-amy-medium`, `en_US-ryan-medium`) с автоматической маршрутизацией английского текста и гендерно-нейтральными фразами.
+
+<details>
+<summary>Статичный скриншот</summary>
+<p align="center"><img src="docs/assets/demo-agyquicktask.png" alt="Скриншот AgyQuickTask" width="82%" /></p>
+</details>
+
+---
+
+<a name="ru-agydive"></a>
+## AgyDive
+
+<p align="center">
+  <img src="docs/assets/demo-agydive.gif" alt="Анимированная демонстрация AgyDive" width="88%" />
+</p>
+
+Визуальный агент Computer Use (аналог OpenAI Skydive), встроенный в тот же процесс с прозрачным оверлеем, не перехватывающим клики.
+- **Скрыт в простое:** не захламляет экран постоянно — появляется только во время визуальной задачи или тихого тестирования интерфейса через MCP-инструмент **`tester`**.
+- **Наглядная обратная связь:** тематический курсор (`#E61C1D` красный в AGY, `#7A14FF` фиолетовый в AGYstorm), подсветка кликов, мысли, компактный HUD с цепочкой агентов и временем шага, плюс запись MP4- и GIF-таймлапсов.
+- **Режим `WATCH`:** не отключается раньше времени при многоэтапных задачах, загрузках и игровых квестах.
+- **Быстрая маршрутизация моделей:** по умолчанию `gemini-helium-low` (строго `Low` без `xhigh` в **AGYstorm** и эскалация на `xhigh` при необходимости в полной версии **AGY**).
+
+<details>
+<summary>Статичный скриншот</summary>
+<p align="center"><img src="docs/assets/demo-agydive.png" alt="Скриншот AgyDive" width="82%" /></p>
+</details>
+
+---
+
+<a name="ru-agyconsole"></a>
+## AgyConsole
+
+<p align="center">
+  <img src="docs/assets/demo-agyconsole.gif" alt="Анимированная демонстрация AgyConsole" width="90%" />
+</p>
+
+Опциональный read-only плагин-терминал (Sidecar) для **Antigravity** (бывший `Pulse Console`), показывающий в реальном времени диффы кода, команды, мысли модели, чтение файлов, ожидания и работу роя.
+- **Цветовые потоки и фильтры:** `ALL`, `±DIFF`, `$CMD`, `THK` (фиолетовые мысли), `RD` (голубое чтение файлов) и `WAIT` (синие таймеры, рендеры и загрузки, остающиеся видимыми в режиме `ACT`).
+- **Телеметрия скорости:** построчные `+` и `-` диффы, коды возврата, `L/s`, оценка `t/s` и живой спарклайн скорости.
+- **Матрица роя до 12 консолей:** раскладки `AUTO`, `ACT`, `SOLO`, `12×` и `ALL` с бегущей строкой **SWARM BOARD** (`@mention`).
+- **Темы и автономный режим:** CRT-палитры (`PHOS`, `AMBR`, `CYBR`, `HOST`), опциональные scanlines и SFX, встроенный режим **`DEMO`** (на GIF выше, без реальных логов). Работает в боковой панели IDE или на втором мониторе через `node standalone.mjs --port 7799`.
+
+<details>
+<summary>Статичный скриншот</summary>
+<p align="center"><img src="docs/assets/demo-agyconsole.png" alt="Скриншот AgyConsole" width="85%" /></p>
+</details>
+
+---
+
+<a name="ru-compare"></a>
+## AGY и AGYstorm
+
+Обе версии работают из **единой кодовой базы `agy/`** (`Start Project AGY.vbs` против `Start Project AGYstorm.vbs --edition agystorm`).
+
+| Характеристика | Project AGY | Project AGYstorm |
+|---|---|---|
+| Целевое железо | Современный ПК с RTX GPU (CUDA) | Слабый ПК или старая видеокарта (i5-2500K, GTX 560 1 ГБ, CPU) |
+| Движок STT | `GigaAM v3 int8` (wake) + `Whisper large-v3` (`cuda`, `float16`) для команд и спасения | Только `GigaAM v3 int8` ONNX (`0 МБ VRAM`, `3` потока CPU) |
+| Шумоподавление и VAD | `Silero VAD` + шумоподавитель `GTCRN` | `Silero VAD` (`0.6 МБ`), шумоподавление выключено |
+| Оффлайн-TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 кГц` CPU (`~84 мс` прогретой) |
+| Маршрутизация моделей | `gemini-helium-low` с резервом `gemini-helium-xhigh` | **Только `gemini-helium-low`** (`xhigh` полностью отключён) |
+| Оверлей и захват | Красный `#E61C1D`, `60 FPS`, `800×450` или `1280×720` | Фиолетовый `#7A14FF`, `20 FPS`, `640×360` или `960px`, без размытия |
+| Общее приложение | **AgyPhone 2.2.5** (`code 19`, модули, очистка, авто-обновление) | **AgyPhone 2.2.5** (тот же самый APK) |
+
+---
+
+<a name="ru-mcp"></a>
+## Все 35 MCP-инструментов (`agy/mcp/project_agy_mcp.py`)
+
+Каждый инструмент доступен агенту и отключается по отдельности во вкладке **`AgyHub → Модули`**:
+
+### Звонки, телефон и связь с пользователем (7)
+| Инструмент | Кто использует | Описание |
+|---|---|---|
+| `phone_status` | Antigravity | Проверка подключения `AgyPhone`, очереди задач и активного звонка. |
+| `phone_message` | Antigravity | Отправка короткого статуса, ссылки, кода или отчёта в чат телефона. |
+| `phone_ask` | Antigravity | Несрочный вопрос с быстрым ответом прямо из шторки уведомлений. |
+| `phone_call` | Antigravity | Реальный полноэкранный ИИ-звонок (`continue_conversation=true`, ставится в очередь если оффлайн). |
+| `phone_schedule_call` | Antigravity | Планирование звонка через заданное количество секунд или минут. |
+| `phone_background_task` | Antigravity | Запуск задачи в фоне с автоматическим звонком по завершении. |
+| `phone_history` | Antigravity | Чтение истории переписки и расшифровок голосовых звонков. |
+
+### Прямое управление ПК и UAC (10)
+| Инструмент | Кто использует | Описание |
+|---|---|---|
+| `pc_play_youtube` | Antigravity, QuickTask | Поиск и запуск видео или трека на YouTube. |
+| `pc_media_control` | Antigravity, QuickTask | Системная громкость, микшер по приложениям, беззвучный режим и медиа-клавиши. |
+| `pc_window_control` | Antigravity, QuickTask | Список окон, фокус, сворачивание, разворачивание, восстановление, закрытие и перемещение. |
+| `pc_screenshot` | Antigravity, AgyDive | Реальный снимок экрана Windows (PNG и координаты курсора). |
+| `pc_mouse` | Antigravity, AgyDive | Перемещение, клики, двойные и тройные клики, перетаскивание и прокрутка. |
+| `pc_keyboard` | Antigravity, AgyDive | Юникод-ввод в любой раскладке, горячие клавиши и удержание кнопок. |
+| `pc_clipboard` | Antigravity, QuickTask | Чтение, запись и очистка буфера обмена Windows в UTF-8. |
+| `pc_app` | Antigravity, QuickTask | Запуск программ, файлов и ссылок, список процессов и завершение по PID. |
+| `pc_shell` | Antigravity, QuickTask | Выполнение команд PowerShell в сессии рабочего стола. |
+| `pc_run_admin` | Antigravity | Выполнение команды от имени администратора через штатный запрос Windows UAC (без обхода UAC). |
+
+### Оркестрация, тестирование и контроль лимитов (7)
+| Инструмент | Кто использует | Описание |
+|---|---|---|
+| `agy_status` | Antigravity | Полная сводка состояния: цепочка ролей, голос, `AgyDive`, сервер и таймеры. |
+| `agy_switch_mode` | Antigravity | Переключение режима (`antigravity`, `agyquicktask`, `agydive`) и тихого статуса. |
+| `nevada_command` | Antigravity | Делегирование быстрой системной или голосовой задачи в `AgyQuickTask` (поддерживает `silent=true`). |
+| `agydive_task` | Antigravity | Делегирование визуальной автоматизации экрана (`auto` или `guide`) в `AgyDive`. |
+| `agy_timer` | Antigravity, QuickTask | Таймер с уведомлением или звонком по окончании. |
+| `tester` | Antigravity | Тихий режим `AgyDive` для проверки живого интерфейса и настроек во время разработки (`run`, `start`, `screenshot`, `answer`, `stop`). |
+| `check-limit` | Antigravity | Официальная проверка `agy usage --json` (`quality >=10%`, `economy 5–9.9%`, `minimal <5%`, контроль после каждого действия при `<=15%`). |
+
+### Расширенные инструменты: UIA, OCR, диагностика, память и откат (11)
+| Инструмент | Кто использует | Описание |
+|---|---|---|
+| `ui_tree` | AgyDive, tester, Antigravity | Точное дерево элементов Windows UI Automation (названия, типы, состояния, координаты центров) без затрат vision-токенов. |
+| `ui_action` | AgyDive, tester, Antigravity | Точные действия UIA (`click`, `toggle`, `set_value`, `focus`) по имени или `AutomationId` с резервом на клик Win32. |
+| `screen_wait_change` | AgyDive, QuickTask | Локальное ожидание изменения пикселей экрана или области (сборки, рендеры, диалоги, игры) без опроса модели. |
+| `pc_ocr` | AgyDive, QuickTask, Antigravity | Встроенный Windows WinRT OCR (`ru` и `en-GB`), возвращающий текст и рамки строк локально без нейросети. |
+| `service_ctl` | Antigravity, QuickTask | Отвязанный запуск фоновых серверов (`start_detached`), `stop`, `status`, `wait_health` и `tail_log`. |
+| `system_diag` | Antigravity, QuickTask | Быстрая сводка ПК: CPU%, RAM, GPU и VRAM, свободное место, топ процессов и открытые TCP-порты. |
+| `active_context` | Antigravity, QuickTask, AgyDive | Структурированный контекст: активное окно, PID и позиция, превью буфера обмена и 5 последних файлов из `Downloads`. |
+| `pc_toast` | Antigravity, QuickTask | Тихое системное Toast-уведомление Windows 10 и 11 (`0 дБ`, без звонка и озвучки). |
+| `voice_speak` | Antigravity | Короткая озвучка выбранным оффлайн-голосом (`Silero v5` или `Piper`) — используется только когда это действительно нужно. |
+| `shared_memory` | Все 3 агента | Общая постоянная память в UTF-8 JSON (`set`, `get`, `search`, `list`, `delete`) для `Antigravity`, `AgyQuickTask` и `AgyDive`. |
+| `pc_checkpoint` | AgyDive, QuickTask, Antigravity | Точка отката текста буфера обмена, расположения окон и резервных копий конфигов перед рискованными правками. |
+
+---
+
+<a name="ru-layout"></a>
+## Структура репозитория
+
+| Папка | Описание |
+|---|---|
+| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`). |
+| `android/` | Единый клиент **AgyPhone 2.2.5** (`versionCode=19`) на Kotlin и Jetpack Compose. |
+| `agy-console/` | Опциональный sidecar-плагин **AgyConsole** (бывший `Pulse Console`). |
+| `docs/assets/` | Изолированные скриншоты, анимированные GIF-демонстрации и превью иконок. |
+
+> **Примечание:** веса моделей (`models/`), рабочие данные (`data/`), ключи подписи (`*.jks`, `keystore.properties`), готовые APK и архивы релизов исключены из Git. Подписанные бинарники `AgyPhone.apk` прикреплены в [GitHub Releases](../../releases).
+
+---
+
+<a name="ru-quickstart"></a>
+## Быстрый старт
+
+1. Windows 10 или 11 (64-bit), Python `3.11–3.15`, Git.
+2. Установи официальный CLI Antigravity (`agy.exe`) и выполни вход:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"
+   agy login
+   ```
+3. Установи зависимости Python внутри папки `agy/`:
+   - Полная версия: `pip install -r requirements.txt` (включает `torch`, `omegaconf`, `scipy` для Silero TTS v5)
+   - Облегчённая версия: `pip install -r requirements-storm.txt` (только CPU, без `torch` и CUDA)
+4. Докачай нужные модели речи прямо в **`AgyHub` (`http://127.0.0.1:8765/`) → Настройки → Модели речи** (`all_core` или `all_en`, благодаря чему архивы весят около `13.6 МБ`).
+5. Запусти `Start Project AGY.vbs` или `Start Project AGYstorm.vbs` (`--edition agystorm`). Для доступа вне домашнего Wi-Fi включи **Cloudflare Tunnel** во вкладке **Телефон**.
+6. Подключи `mcp/project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json` и перезапусти Antigravity, чтобы загрузились все 35 MCP-инструментов.
+7. *(Необязательно)* Собери `AgyPhone` локально с JDK 17 или 21 и Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
+
+---
+
+<a name="ru-licenses"></a>
+## Лицензии и коммерческое использование
+
+Собственный исходный код репозитория (`agy/`, `android/`, `agy-console/`) распространяется по **[MIT License](LICENSE)**. Внешние модели, CLI и сервисы имеют собственные лицензии и условия использования:
+
+| Компонент | Лицензия | Коммерческое использование |
+|---|---|---|
+| **Исходный код Project AGY, AGYstorm, AgyPhone, AgyConsole** | MIT | Разрешено (собственный код). |
+| **`GigaAM v3`** (STT) | MIT | Разрешено. |
+| **`Google Antigravity` (`agy.exe`, ACP, MCP)** | Условия Google Antigravity | Только через **собственный аккаунт пользователя** и официальные интерфейсы (`agy acp --stdio`, `agy -p`, MCP). Нельзя перераспределять `agy.exe`, извлекать OAuth-токены, проксировать квоты или перепродавать аккаунты. |
+| **`Silero TTS v5_ru`** (`v5_ru.pt`) | **CC BY-NC 4.0** | **Только некоммерческое.** Нельзя встраивать в платные продукты без отдельной лицензии Silero. |
+| **`Piper ru_RU-irina-medium`** | Движок: MIT, карточка модели: **`Unknown`** (производная RHVoice) | Неоднозначный статус для коммерции; лучше выбрать свободные голоса (`ru_RU-dmitri-medium` CC0, `ru_RU-natasha-medium` CC BY 4.0) или Windows SAPI. |
