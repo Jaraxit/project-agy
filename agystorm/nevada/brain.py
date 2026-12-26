@@ -140,7 +140,7 @@ class NevadaController:
             fallback_model = str(
                 _cfg_get(self.config, "fallbackModel", "")
                 or _cfg_get(self.config, "escalationModel", "")
-                or "gemini-helium-xhigh"
+                or ""
             )
         chat_model = str(_cfg_get(self.config, "chatModel", "gemini-helium-low"))
         if disable_xhigh and "xhigh" in chat_model.lower():
@@ -282,7 +282,7 @@ class NevadaController:
                 fallback_model = str(
                     _cfg_get(self.config, "fallbackModel", "")
                     or _cfg_get(self.config, "escalationModel", "")
-                    or "gemini-helium-xhigh"
+                    or ""
                 )
             self.commentator = ScreenCommentator(
                 agy_path=_cfg_get(self.config, "agyPath", None),

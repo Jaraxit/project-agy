@@ -94,8 +94,8 @@ class DiveConfig:
     """Configuration for the unified Project AGY AgyDive controller."""
 
     model: str = "gemini-helium-low"
-    fallback_model: str = "gemini-helium-xhigh"
-    escalation_model: str = "gemini-helium-xhigh"
+    fallback_model: str = ""
+    escalation_model: str = ""
     mode: str = "auto"
     max_steps: int = 16
     agy_path: str = field(default_factory=find_default_agy_path)
@@ -238,7 +238,7 @@ class AgyDiveController:
             primary = str(getattr(config, "voiceModel", getattr(config, "voice_model", "gemini-helium-low")) or "gemini-helium-low")
             if disable_xhigh and "xhigh" in primary.lower():
                 primary = "gemini-helium-low"
-            fb_raw = str(getattr(config, "fallbackModel", getattr(config, "fallback_model", "gemini-helium-xhigh")) or "")
+            fb_raw = str(getattr(config, "fallbackModel", getattr(config, "fallback_model", "")) or "")
             if disable_xhigh:
                 fb_model = ""
             else:
