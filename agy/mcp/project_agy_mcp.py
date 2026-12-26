@@ -275,23 +275,30 @@ def _check_tool_allowed(tool_name: str) -> Optional[Dict[str, Any]]:
     """Live stat-cached check against data/config.json (modules + disabledMcpTools)."""
     global _MOD_CACHE
     cfg_path = Path(os.environ.get("PROJECT_AGY_CONFIG") or (PROJECT_ROOT / "data" / "config.json"))
+    cfg_key = str(cfg_path)
     try:
         mt = cfg_path.stat().st_mtime_ns if cfg_path.exists() else -1
     except OSError:
         mt = -1
-    if mt != _MOD_CACHE[0]:
+    cache_key = (cfg_key, mt)
+    if cache_key != _MOD_CACHE[0]:
         mods: dict[str, bool] = {}
         dis: set[str] = set()
+        loaded_ok = True
         if mt >= 0:
             try:
                 raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-                if isinstance(raw.get("modules"), dict):
-                    mods = {k: bool(v) for k, v in raw["modules"].items()}
-                if isinstance(raw.get("disabledMcpTools"), list):
-                    dis = {str(x).strip() for x in raw["disabledMcpTools"] if str(x).strip()}
+                if not isinstance(raw, dict):
+                    loaded_ok = False
+                else:
+                    if isinstance(raw.get("modules"), dict):
+                        mods = {k: bool(v) for k, v in raw["modules"].items()}
+                    if isinstance(raw.get("disabledMcpTools"), list):
+                        dis = {str(x).strip() for x in raw["disabledMcpTools"] if str(x).strip()}
             except Exception:
-                pass
-        _MOD_CACHE = (mt, mods, dis)
+                loaded_ok = False
+        if loaded_ok:
+            _MOD_CACHE = (cache_key, mods, dis)
     _, mods, dis = _MOD_CACHE
     req_mod = _tool_module(tool_name)
     is_tool_off = tool_name in dis
@@ -388,7 +395,11 @@ def _pc_call(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             return pc.app_control(str(payload.get("action") or "open"), str(payload.get("target") or ""), str(payload.get("args") or ""))
         if action == "shell":
             return pc.run_shell(str(payload.get("command") or ""), int(payload.get("timeout_seconds") or 30))
-        raise
+        return {
+            "ok": False,
+            "offline": True,
+            "error": f"BridgeServer offline; tool action '{action}' requires the running Project AGY server.",
+        }
 
 
 def _dump(obj: Any) -> str:
@@ -411,7 +422,7 @@ def _load_dynamic_instructions() -> str:
 
 mcp = MCPServer(
     name="project-agy",
-    version="2.2.9.1",
+    version="2.3.0",
     instructions=_load_dynamic_instructions(),
 )
 
@@ -823,7 +834,7 @@ def tester(
     include_image_b64: bool = False,
 ) -> str:
     act = str(action or "run").strip().lower()
-    req_timeout = 240.0 if act == "run" else 35.0
+    req_timeout = 240.0 if (act == "run" or (act == "start" and bool(goal) and wait)) else 35.0
     data = _bridge_request(
         "/api/tester",
         "POST",
@@ -1112,7 +1123,7 @@ def _build_admin_ps_scripts(
         "try { [Console]::OutputEncoding = $utf8 } catch {}\r\n"
         "try {\r\n"
         f"    $p = Start-Process -FilePath {_ps_quote(real_ps)} "
-        f"-ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',{_ps_quote(str(wrapper_path))}) "
+        f"-ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('\"' + {_ps_quote(str(wrapper_path))} + '\"')) "
         "-Verb RunAs -PassThru -Wait\r\n"
         "    if ($null -eq $p) {\r\n"
         f"        [System.IO.File]::WriteAllText({_ps_quote(str(status_path))}, 'cancelled', $utf8)\r\n"
@@ -1180,6 +1191,7 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
             "timeout": clamped,
             "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
         }
+        timed_out = False
         proc = subprocess.run(
             [real_ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(launcher_path)],
             **kwargs,
@@ -1211,6 +1223,7 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
             "reason": reason,
         }
     except subprocess.TimeoutExpired:
+        timed_out = True
         return {
             "ok": False,
             "timedOut": True,
@@ -1224,12 +1237,13 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
             "error": str(exc),
         }
     finally:
-        for p in all_tmp:
-            try:
-                if p.exists():
-                    p.unlink()
-            except OSError:
-                pass
+        if not locals().get("timed_out", False):
+            for p in all_tmp:
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
 
 
 @mcp.tool(

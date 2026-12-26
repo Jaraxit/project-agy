@@ -440,8 +440,8 @@ class TestConfigAndEvents(unittest.TestCase):
         self.assertEqual(default_cfg.escalate_after_errors, 2)
         self.assertGreaterEqual(default_cfg.escalation_timeout_s, 60.0)
         self.assertEqual(default_cfg.max_steps, 16)
-        self.assertEqual(default_cfg.session_rotate_turns, 30)
-        self.assertEqual(default_cfg.session_max_images, 12)
+        self.assertEqual(default_cfg.session_rotate_turns, 24)
+        self.assertEqual(default_cfg.session_max_images, 10)
         self.assertIsNone(default_cfg.stt_model)
         self.assertEqual(cfg.dense_profile(), (1280, 68))
         sd = cfg.safe_dict()
@@ -617,8 +617,8 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             spaced.mkdir()
             self.assertEqual(_split_launch_command(str(spaced)), (str(spaced), ""))
         self.assertEqual(
-            _split_launch_command(r'explorer C:\Users\<USER>\Desktop'),
-            ("explorer.exe", r"C:\Users\<USER>\Desktop"),
+            _split_launch_command(r'explorer C:\Users\testuser\Desktop'),
+            ("explorer.exe", r"C:\Users\testuser\Desktop"),
         )
         self.assertEqual(
             _split_launch_command("explorer shell:Desktop"),
@@ -629,8 +629,8 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             (r"C:\Program Files\App\app.exe", "--flag 1"),
         )
         self.assertEqual(
-            _split_launch_command(r"C:\Users\<USER>\Desktop\My Folder"),
-            (r"C:\Users\<USER>\Desktop\My Folder", ""),
+            _split_launch_command(r"C:\Users\testuser\Desktop\My Folder"),
+            (r"C:\Users\testuser\Desktop\My Folder", ""),
         )
         self.assertEqual(_split_launch_command("notepad.exe | foo.txt"), ("notepad.exe", "foo.txt"))
         self.assertEqual(_split_launch_command("ms-settings:"), ("ms-settings:", ""))

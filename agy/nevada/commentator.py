@@ -276,6 +276,14 @@ class ScreenCommentator:
 
         if not force and (not self.enabled or self._abort_event.is_set()):
             return self._skip("disabled")
+        # Re-check silence, active TTS, and AgyDive busy right after the LLM call!
+        if not force:
+            if self._is_silent_fn and self._is_silent_fn():
+                return self._skip("silent")
+            if self._is_tts_busy_fn and self._is_tts_busy_fn():
+                return self._skip("tts_busy")
+            if self._is_agydive_busy_fn and self._is_agydive_busy_fn():
+                return self._skip("agydive_busy")
 
         try:
             acp = self._ensure_acp()
@@ -312,6 +320,14 @@ class ScreenCommentator:
 
         if not force and (not self.enabled or self._abort_event.is_set()):
             return self._skip("disabled")
+        # Re-check silence, active TTS, and AgyDive busy right after the LLM call!
+        if not force:
+            if self._is_silent_fn and self._is_silent_fn():
+                return self._skip("silent")
+            if self._is_tts_busy_fn and self._is_tts_busy_fn():
+                return self._skip("tts_busy")
+            if self._is_agydive_busy_fn and self._is_agydive_busy_fn():
+                return self._skip("agydive_busy")
 
         with self._lock:
             self._recent_remarks.append(remark)

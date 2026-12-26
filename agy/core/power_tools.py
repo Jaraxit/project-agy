@@ -322,7 +322,9 @@ def pc_ocr(region: Optional[Sequence[int]] = None, language: str = "auto") -> Di
         if x1 > x0 and y1 > y0:
             bbox = (x0, y0, x1, y1)
             off_x, off_y = x0, y0
-    tmp_path = Path(tempfile.mkstemp(prefix="agy_ocr_", suffix=".png")[1])
+    fd, tmp_raw = tempfile.mkstemp(prefix="agy_ocr_", suffix=".png")
+    os.close(fd)
+    tmp_path = Path(tmp_raw)
     try:
         ImageGrab.grab(bbox=bbox, all_screens=False).save(str(tmp_path), "PNG")
         p_lit = _ps_lit(str(tmp_path))
@@ -341,44 +343,50 @@ function Await($op, $type) {{
     $t.Wait() | Out-Null
     return $t.Result
 }}
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync({p_lit})) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$langReq = {lang_lit}
-$engine = $null
-if ($langReq -and $langReq -ne 'auto') {{
-    $l = [Windows.Globalization.Language]::new($langReq)
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($l)
-}}
-if (-not $engine) {{
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-}}
-if (-not $engine) {{
-    $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
-    if ($langs.Count -gt 0) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }}
-}}
-if (-not $engine) {{
-    @{{ ok=$false; error='No Windows OCR language pack installed' }} | ConvertTo-Json -Compress; exit 0
-}}
-$res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-$lines = New-Object System.Collections.Generic.List[object]
-foreach ($ln in $res.Lines) {{
-    $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
-    foreach ($w in $ln.Words) {{
-        $b = $w.BoundingRect
-        if ($b.X -lt $minX) {{ $minX = $b.X }}
-        if ($b.Y -lt $minY) {{ $minY = $b.Y }}
-        if (($b.X+$b.Width) -gt $maxX) {{ $maxX = $b.X+$b.Width }}
-        if (($b.Y+$b.Height) -gt $maxY) {{ $maxY = $b.Y+$b.Height }}
+$stream = $null
+$decoder = $null
+try {{
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync({p_lit})) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $langReq = {lang_lit}
+    $engine = $null
+    if ($langReq -and $langReq -ne 'auto') {{
+        $l = [Windows.Globalization.Language]::new($langReq)
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($l)
     }}
-    $lines.Add(@{{
-        text = $ln.Text
-        rect = @([int]($minX + {off_x}), [int]($minY + {off_y}), [int]($maxX + {off_x}), [int]($maxY + {off_y}))
-    }})
+    if (-not $engine) {{
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    }}
+    if (-not $engine) {{
+        $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+        if ($langs.Count -gt 0) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }}
+    }}
+    if (-not $engine) {{
+        @{{ ok=$false; error='No Windows OCR language pack installed' }} | ConvertTo-Json -Compress; exit 0
+    }}
+    $res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+    $lines = New-Object System.Collections.Generic.List[object]
+    foreach ($ln in $res.Lines) {{
+        if ($ln.Words.Count -eq 0) {{ continue }}
+        $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
+        foreach ($w in $ln.Words) {{
+            $b = $w.BoundingRect
+            if ($b.X -lt $minX) {{ $minX = $b.X }}
+            if ($b.Y -lt $minY) {{ $minY = $b.Y }}
+            if (($b.X+$b.Width) -gt $maxX) {{ $maxX = $b.X+$b.Width }}
+            if (($b.Y+$b.Height) -gt $maxY) {{ $maxY = $b.Y+$b.Height }}
+        }}
+        $lines.Add(@{{
+            text = $ln.Text
+            rect = @([int]($minX + {off_x}), [int]($minY + {off_y}), [int]($maxX + {off_x}), [int]($maxY + {off_y}))
+        }})
+    }}
+    @{{ ok=$true; language=$engine.RecognizerLanguage.LanguageTag; text=$res.Text; lineCount=$lines.Count; lines=$lines }} | ConvertTo-Json -Depth 4 -Compress
+}} finally {{
+    if ($stream) {{ $stream.Dispose() }}
 }}
-$stream.Dispose()
-@{{ ok=$true; language=$engine.RecognizerLanguage.LanguageTag; text=$res.Text; lineCount=$lines.Count; lines=$lines }} | ConvertTo-Json -Depth 4 -Compress
 """
         res = _run_ps_json(script, timeout=15.0)
         return res if isinstance(res, dict) else {"ok": False, "error": "Invalid OCR output"}
@@ -808,8 +816,18 @@ class CheckpointManager:
         self._lock = threading.RLock()
 
     def _safe_name(self, name: str) -> str:
-        clean = re.sub(r"[^A-Za-z0-9_.\-]", "_", str(name or "").strip())[:60]
-        return clean or f"cp_{int(time.time())}"
+        clean = re.sub(r"[^A-Za-z0-9_.\-]", "_", str(name or "").strip()).strip(".")[:60]
+        if not clean or clean in (".", "..") or ".." in clean:
+            return f"cp_{int(time.time())}"
+        return clean
+
+    def _cp_dir(self, name: str) -> tuple[str, Path]:
+        sn = self._safe_name(name)
+        root_r = self.root_dir.resolve()
+        d = (root_r / sn).resolve()
+        if d.parent != root_r:
+            raise ValueError(f"Unsafe checkpoint name: {name!r}")
+        return sn, d
 
     def _snapshot_windows(self) -> List[Dict[str, Any]]:
         res: List[Dict[str, Any]] = []
@@ -851,15 +869,13 @@ class CheckpointManager:
                 items = sorted([p.name for p in self.root_dir.iterdir() if p.is_dir()])
                 return {"ok": True, "checkpoints": items}
             if act == "delete":
-                sn = self._safe_name(name)
-                d = self.root_dir / sn
+                sn, d = self._cp_dir(name)
                 if d.exists():
                     shutil.rmtree(d)
                     return {"ok": True, "deleted": True, "name": sn}
                 return {"ok": True, "deleted": False, "name": sn}
             if act == "save":
-                sn = self._safe_name(name)
-                d = self.root_dir / sn
+                sn, d = self._cp_dir(name)
                 if d.exists():
                     shutil.rmtree(d)
                 d.mkdir(parents=True, exist_ok=True)
@@ -880,16 +896,18 @@ class CheckpointManager:
                 (d / "checkpoint.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
                 return {"ok": True, "name": sn, "windows": len(meta["windows"]), "files": len(files_meta), "clipboardSaved": meta["clipboard"] is not None}
             if act == "restore":
-                sn = self._safe_name(name)
-                mf = self.root_dir / sn / "checkpoint.json"
+                sn, d = self._cp_dir(name)
+                mf = d / "checkpoint.json"
                 if not mf.exists():
                     return {"ok": False, "error": f"Checkpoint not found: {sn}"}
                 meta = json.loads(mf.read_text(encoding="utf-8"))
                 restored_files = 0
                 for fm in meta.get("files") or []:
-                    bak = self.root_dir / sn / fm["backup"]
-                    if bak.exists():
-                        shutil.copy2(bak, fm["orig"])
+                    bak = (d / str(fm.get("backup") or "")).resolve()
+                    if bak.is_relative_to(d) and bak.is_file():
+                        orig_p = Path(fm["orig"])
+                        orig_p.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(bak, orig_p)
                         restored_files += 1
                 restored_wins = 0
                 user32 = ctypes.windll.user32

@@ -568,11 +568,19 @@ def match_nevada_interrupt(
         return False, ""
     use_default = is_default_assistant_name(assistant_name)
     if extra_aliases is not None or personal_vocab is not None or not use_default:
+        eff_vocab = personal_vocab
+        if eff_vocab is None:
+            try:
+                from .personal_vocab import get_personal_vocab
+
+                eff_vocab = get_personal_vocab()
+            except Exception:
+                eff_vocab = None
         extra_map = {"nevada": list(extra_aliases)} if extra_aliases is not None else None
         det = WakeWordDetector(
             enabled_actors=("nevada",),
             extra_wake_words=extra_map,
-            personal_vocab=personal_vocab,
+            personal_vocab=eff_vocab,
             assistant_name=assistant_name,
         )
     else:
@@ -609,11 +617,19 @@ def count_nevada_repetitions(
         return 0
     use_default = is_default_assistant_name(assistant_name)
     if extra_aliases is not None or personal_vocab is not None or not use_default:
+        eff_vocab = personal_vocab
+        if eff_vocab is None:
+            try:
+                from .personal_vocab import get_personal_vocab
+
+                eff_vocab = get_personal_vocab()
+            except Exception:
+                eff_vocab = None
         extra_map = {"nevada": list(extra_aliases)} if extra_aliases is not None else None
         det = WakeWordDetector(
             enabled_actors=("nevada",),
             extra_wake_words=extra_map,
-            personal_vocab=personal_vocab,
+            personal_vocab=eff_vocab,
             assistant_name=assistant_name,
         )
     else:

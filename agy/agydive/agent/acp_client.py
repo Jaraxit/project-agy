@@ -641,6 +641,9 @@ class AgyAcpClient:
                     if self._eof:
                         tail = " | ".join(self._stderr_tail)
                         raise RuntimeError(f"ACP EOF during prompt ({sanitize_log_text(tail)})")
+                    if self._active_cancelled and not cancelled_sent:
+                        cancelled_sent = True
+                        break
                     if abort_event is not None and abort_event.is_set() and not cancelled_sent:
                         cancelled_sent = True
                         self._active_cancelled = True
@@ -650,9 +653,8 @@ class AgyAcpClient:
                     if rem <= 0:
                         cancelled_sent = True
                         self._active_cancelled = True
-                        self._responses.pop(req_id, None)
-                        self.cancel()
-                        raise TimeoutError(f"ACP prompt timed out after {timeout_s:.1f}s")
+                        timed_out = True
+                        break
                     self._cond.wait(timeout=min(0.05, rem))
 
             if cancelled_sent:
@@ -666,6 +668,8 @@ class AgyAcpClient:
                             break
                         self._cond.wait(timeout=min(0.05, rem))
                     self._responses.pop(req_id, None)
+                if locals().get("timed_out", False):
+                    raise TimeoutError(f"ACP prompt timed out after {timeout_s:.1f}s")
 
             t_end = time.perf_counter()
             with self._lock:

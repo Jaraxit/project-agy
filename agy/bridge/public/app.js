@@ -562,8 +562,9 @@
     div.className = "msg " + (msg.role === "user" ? "user" : "agent");
     const locale = uiLang === "en" ? "en-US" : "ru-RU";
     const time = new Date(msg.ts || Date.now()).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
-    const imgHtml = msg.screenshotBase64
-      ? `<img class="thumb" src="data:image/jpeg;base64,${msg.screenshotBase64}" alt="screen" />`
+    const rawB64 = typeof msg.screenshotBase64 === "string" ? msg.screenshotBase64.replace(/[^A-Za-z0-9+/=]/g, "") : "";
+    const imgHtml = rawB64
+      ? `<img class="thumb" src="data:image/jpeg;base64,${esc(rawB64)}" alt="screen" />`
       : "";
     let attachHtml = "";
     const atts = Array.isArray(msg.attachments) && msg.attachments.length > 0
@@ -759,7 +760,8 @@
     sock.onopen = () => { if (wf) wf.textContent = t("ws_ok"); };
 
     sock.onmessage = (ev) => {
-      const d = JSON.parse(ev.data);
+      let d;
+      try { d = JSON.parse(ev.data); } catch { return; }
       if (d.type === "welcome") {
         document.getElementById("chatBox").innerHTML = "";
         (d.history || []).forEach(appendMessage);
@@ -770,6 +772,8 @@
         if (d.commentator) applyCommentatorToUi(d.commentator);
       } else if (d.type === "commentator_updated") {
         applyCommentatorToUi(d.commentator);
+      } else if (d.type === "prompt_config_updated") {
+        loadPromptConfig();
       } else if (d.type === "agydive_timelapse") {
         renderTimelapsePreview(d);
         pushTimeline("diveStepsList", t("tl_ready"), `${d.steps || 0} · ${d.durationS || 0}s`);
@@ -829,8 +833,10 @@
           document.getElementById("liveScreen").src = `data:image/jpeg;base64,${d.screenshot_b64 || d.screenshotBase64}`;
         }
       } else if (d.type === "incoming_call" || d.type === "call_ringing") {
+        const sameRinging = currentCallId === d.callId && document.getElementById("acceptWebBtn")?.style.display === "inline-flex";
         currentCallId = d.callId;
-        showCallBanner(`${t("call_incoming")} (${(d.actor || "antigravity").toUpperCase()})`, d.reason || d.openingMessage, d.type === "incoming_call", false);
+        const showAccept = d.type === "incoming_call" || (isWebPhoneMode && sameRinging);
+        showCallBanner(`${t("call_incoming")} (${(d.actor || "antigravity").toUpperCase()})`, d.reason || d.openingMessage, showAccept, false);
       } else if (d.type === "call_connected") {
         currentCallId = d.callId;
         showCallBanner(`${t("call_active")} (${(d.actor || "antigravity").toUpperCase()})`, t("call_listen_hint"), false, true);
@@ -840,6 +846,9 @@
         playCallAudio(d);
       } else if (d.type === "call_ended") {
         currentCallId = null;
+        try { audioEl.pause(); audioEl.onended = null; audioEl.onerror = null; } catch {}
+        try { if ("speechSynthesis" in window) speechSynthesis.cancel(); } catch {}
+        try { if (recognition) recognition.stop(); } catch {}
         document.getElementById("callBanner").classList.remove("visible");
       } else if (d.type === "ping") {
         ws.send(JSON.stringify({ type: "pong" }));
@@ -863,7 +872,10 @@
   function playCallAudio(d) {
     currentCallId = d.callId;
     document.getElementById("callBannerSub").textContent = d.text || "";
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       if (ws && ws.readyState === 1) {
         ws.send(JSON.stringify({ type: "call_audio_done", callId: d.callId, utteranceId: d.utteranceId }));
       }
@@ -1304,22 +1316,28 @@
     if (res.ok) renderTunnel(await res.json());
   };
 
+  let _tunnelPollId = null;
+  let _modelsPollId = null;
+
   window.startTunnel = async function () {
     await fetch("/api/tunnel/start" + authQuery(), { method: "POST", headers: authHeaders() });
     loadTunnel();
-    const poll = setInterval(async () => {
+    if (_tunnelPollId) clearInterval(_tunnelPollId);
+    _tunnelPollId = setInterval(async () => {
       const res = await fetch("/api/tunnel" + authQuery(), { headers: authHeaders() });
-      if (!res.ok) { clearInterval(poll); return; }
+      if (!res.ok) { clearInterval(_tunnelPollId); _tunnelPollId = null; return; }
       const st = await res.json();
       renderTunnel(st);
       if (st.running || st.state === "error" || st.state === "stopped") {
-        clearInterval(poll);
+        clearInterval(_tunnelPollId);
+        _tunnelPollId = null;
         if (st.running) refreshQr();
       }
     }, 1500);
   };
 
   window.stopTunnel = async function () {
+    if (_tunnelPollId) { clearInterval(_tunnelPollId); _tunnelPollId = null; }
     await fetch("/api/tunnel/stop" + authQuery(), { method: "POST", headers: authHeaders() });
     loadTunnel();
     refreshQr();
@@ -1354,12 +1372,16 @@
       body: JSON.stringify({ id }),
     });
     if (res.ok) renderModels((await res.json()).status);
-    const poll = setInterval(async () => {
+    if (_modelsPollId) clearInterval(_modelsPollId);
+    _modelsPollId = setInterval(async () => {
       const r = await fetch("/api/models" + authQuery(), { headers: authHeaders() });
-      if (!r.ok) { clearInterval(poll); return; }
+      if (!r.ok) { clearInterval(_modelsPollId); _modelsPollId = null; return; }
       const d = await r.json();
       renderModels(d);
-      if (!(d.items || []).some((x) => x.state === "downloading" || x.state === "extracting")) clearInterval(poll);
+      if (!(d.items || []).some((x) => x.state === "downloading" || x.state === "extracting")) {
+        clearInterval(_modelsPollId);
+        _modelsPollId = null;
+      }
     }, 1200);
   };
 

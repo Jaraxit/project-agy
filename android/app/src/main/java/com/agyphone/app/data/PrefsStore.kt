@@ -29,6 +29,9 @@ class PrefsStore(context: Context) {
         val appLanguage = prefs.getString("app_language", AppSettings.DEFAULT_APP_LANGUAGE)
             ?.trim()?.lowercase()?.let { if (it.startsWith("en")) "en" else "ru" }
             ?: AppSettings.DEFAULT_APP_LANGUAGE
+        val assistantName = prefs.getString("assistant_name", "Nevada")
+            ?.trim()?.ifEmpty { "Nevada" }
+            ?: "Nevada"
 
         return AppSettings(
             serverUrl = primary,
@@ -39,7 +42,8 @@ class PrefsStore(context: Context) {
             voiceName = voice,
             selectedTarget = target,
             appTheme = appTheme,
-            appLanguage = appLanguage
+            appLanguage = appLanguage,
+            assistantName = assistantName
         )
     }
 
@@ -64,6 +68,7 @@ class PrefsStore(context: Context) {
             .putString("selected_target", settings.selectedTarget)
             .putString("app_theme", if (settings.appTheme.equals("agystorm", ignoreCase = true)) "agystorm" else "agy")
             .putString("app_language", if (settings.appLanguage.lowercase().startsWith("en")) "en" else "ru")
+            .putString("assistant_name", settings.assistantName.trim().ifEmpty { "Nevada" })
             .apply()
     }
 

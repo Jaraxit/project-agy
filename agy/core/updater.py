@@ -26,7 +26,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-APP_VERSION = "2.2.9.1"
+APP_VERSION = "2.3.0"
 DEFAULT_REPO = "Jaraxit/project-agy"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -91,7 +91,8 @@ def resolve_github_token(explicit_token: str = "") -> tuple[str, str]:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if proc.returncode == 0:
-                gh_tok = (proc.stdout or "").strip().splitlines()[0].strip() if proc.stdout else ""
+                lines = (proc.stdout or "").strip().splitlines()
+                gh_tok = lines[0].strip() if lines else ""
                 if gh_tok:
                     return gh_tok, "gh_cli"
         except Exception:
@@ -389,23 +390,43 @@ def apply_update(
         payload_root = _locate_payload_root(stage_dir)
         copied = 0
         backed_up = 0
-        for src in payload_root.rglob("*"):
-            if not src.is_file():
-                continue
-            rel = src.relative_to(payload_root)
-            if _is_protected_rel(rel):
-                continue
-            dst = (root / rel).resolve()
-            if not dst.is_relative_to(root):
-                continue
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.exists():
-                bak = backup_dir / rel
-                bak.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(dst, bak)
-                backed_up += 1
-            shutil.copy2(src, dst)
-            copied += 1
+        replaced_records: list[tuple[Path, Path | None]] = []
+        try:
+            for src in payload_root.rglob("*"):
+                if not src.is_file():
+                    continue
+                rel = src.relative_to(payload_root)
+                if _is_protected_rel(rel):
+                    continue
+                dst = (root / rel).resolve()
+                if not dst.is_relative_to(root):
+                    continue
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                bak_path: Path | None = None
+                if dst.exists():
+                    bak = backup_dir / rel
+                    bak.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dst, bak)
+                    bak_path = bak
+                    backed_up += 1
+                shutil.copy2(src, dst)
+                replaced_records.append((dst, bak_path))
+                copied += 1
+        except Exception as exc:
+            # Roll back partially applied files from backup_dir so the install never breaks midway.
+            for dst_r, bak_r in reversed(replaced_records):
+                try:
+                    if bak_r is not None and bak_r.exists():
+                        shutil.copy2(bak_r, dst_r)
+                    elif dst_r.exists():
+                        dst_r.unlink()
+                except Exception:
+                    pass
+            return {
+                "ok": False,
+                "error": f"Обновление отменено и откачено из бэкапа: {exc}",
+                "method": "zip",
+            }
 
     return {
         "ok": True,

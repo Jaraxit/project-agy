@@ -313,7 +313,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.2.9.1"
+    VERSION = "2.3.0"
 
     def __init__(
         self,
@@ -866,9 +866,36 @@ class BridgeServer:
                 return False
         return True
 
+    def _is_same_origin_local(self, headers: Any) -> bool:
+        """Block CSRF / CSWSH from foreign browser origins against direct localhost."""
+        sec_site = str(headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_site == "cross-site":
+            return False
+        origin = str(headers.get("origin") or "").strip().lower()
+        if not origin:
+            # Non-browser clients (MCP urllib, curl, Electron internal health) send no Origin.
+            return True
+        if origin == "null":
+            return False
+        allowed_prefixes = (
+            f"http://127.0.0.1:{self.port}",
+            f"http://localhost:{self.port}",
+            f"http://[::1]:{self.port}",
+            f"https://127.0.0.1:{self.port}",
+            f"https://localhost:{self.port}",
+        )
+        return any(origin == p or origin.startswith(p + "/") for p in allowed_prefixes)
+
     def _is_authorized_request(self, request: Request, *, allow_apk_nonce: bool = False) -> bool:
         client_host = request.client.host if request.client else ""
         if self._is_direct_localhost(client_host, request.headers):
+            # Reject cross-site browser requests (CSRF) even from loopback!
+            if not self._is_same_origin_local(request.headers):
+                return False
+            if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                ctype = str(request.headers.get("content-type") or "").lower()
+                if ctype and "application/json" not in ctype and "multipart/form-data" not in ctype:
+                    return False
             return True
         auth = request.headers.get("authorization", "")
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
@@ -1219,7 +1246,8 @@ class BridgeServer:
             await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
             self.record_message(role="agent", sender="Система", text=f"Не удалось получить ответ от agy: {exc}", actor="antigravity")
         finally:
-            self._set_identity(actor="antigravity", state="idle", task="")
+            if self._active_chat_job is None or self._active_chat_job is job:
+                self._set_identity(actor="antigravity", state="idle", task="")
 
     def _update_conversation_id(self, conv_id: str) -> None:
         if not conv_id:
@@ -1543,11 +1571,25 @@ class BridgeServer:
             ("wakeEnabled", "wake_enabled"),
             ("reducedEffects", "reduced_effects"),
             ("enableDenoiser", "enable_denoiser"),
+            ("lowSpec", "low_spec"),
+            ("disableXhigh", "disable_xhigh"),
+            ("cpuOnly", "cpu_only"),
+            ("enableSileroGate", "enable_silero_gate"),
         ]
         for camel, snake in bool_map:
             val = data.get(camel) if camel in data else data.get(snake)
             if isinstance(val, bool):
                 _cfg_set(self.config, snake, val, camel)
+                changed_keys.add(snake)
+
+        for camel, snake, lo, hi in (
+            ("autoGamingThreshold", "auto_gaming_threshold", 20, 95),
+            ("gigaamThreads", "gigaam_threads", 0, 16),
+            ("whisperBeamSize", "whisper_beam_size", 1, 8),
+        ):
+            raw_i = data.get(camel) if camel in data else data.get(snake)
+            if isinstance(raw_i, (int, float)) and not isinstance(raw_i, bool):
+                _cfg_set(self.config, snake, max(lo, min(hi, int(raw_i))), camel)
                 changed_keys.add(snake)
 
         _cfg_save(self.config)
@@ -1706,7 +1748,7 @@ class BridgeServer:
         return PlainTextResponse("AgyHub UI not found", status_code=404)
 
     async def _route_favicon(self, request: Request) -> Response:
-        theme = str(getattr(self.config, "theme", "agy") or "agy").lower()
+        theme = str(_cfg_get(self.config, "theme", "theme", "agy") or "agy").lower()
         bg = "#7A14FF" if theme == "agystorm" else "#E61C1D"
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -1927,7 +1969,20 @@ class BridgeServer:
         limit, err = _parse_int_query(request.query_params.get("limit"), 50, 1, 200)
         if err:
             return JSONResponse({"error": err}, status_code=400)
-        return JSONResponse(self.storage.get_history(limit=limit or 50))
+        hist = self.storage.get_history(limit=limit or 50)
+        # Keep dashboard voice privacy masking consistent with WS welcome/broadcasts.
+        auth = request.headers.get("authorization", "")
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        is_phone_auth = _safe_eq(bearer, self._pairing_token()) or _safe_eq(request.query_params.get("token", ""), self._pairing_token())
+        if not is_phone_auth and isinstance(hist, dict):
+            msgs = hist.get("messages")
+            calls = hist.get("calls")
+            hist = {
+                **hist,
+                "messages": [_sanitize_message_for_dashboard(m) for m in msgs] if isinstance(msgs, list) else msgs,
+                "calls": [_sanitize_call_for_dashboard(c) for c in calls] if isinstance(calls, list) else calls,
+            }
+        return JSONResponse(hist)
 
     async def _route_events(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -2714,6 +2769,8 @@ class BridgeServer:
         _tn = _act_to_tool.get(act, act)
         if _tn in set(self._disabled_mcp_list()):
             return JSONResponse({"ok": False, "disabled": True, "error": f"MCP tool '{_tn}' выключен в настройках localhost."}, status_code=403)
+        if act in ("shell", "app", "mouse", "keyboard", "clipboard") and not bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)):
+            return JSONResponse({"ok": False, "error": "PC commands disabled (allowPcCommands=false)."}, status_code=403)
         data = await self._json_body(request)
         try:
             if act == "play_youtube":
@@ -2895,7 +2952,12 @@ class BridgeServer:
         remote = ws.client.host if ws.client else ""
 
         await ws.accept()
-        if not (self._is_direct_localhost(remote, ws.headers) and client_type == "dashboard") and not _safe_eq(token, self._pairing_token()):
+        is_local_dash = (
+            self._is_direct_localhost(remote, ws.headers)
+            and self._is_same_origin_local(ws.headers)
+            and client_type == "dashboard"
+        )
+        if not is_local_dash and not _safe_eq(token, self._pairing_token()):
             await ws.send_text(json.dumps({"type": "auth_error", "message": "Неверный токен подключения"}, ensure_ascii=False))
             await ws.close(code=4001, reason="Unauthorized")
             return

@@ -147,6 +147,11 @@ class EnergyVAD:
         self._utterance: list[np.ndarray] = []
         self._smoothed_level: float = 0.0
 
+    def set_end_silence_ms(self, ms: float) -> None:
+        val = max(60.0, float(ms))
+        self.config.end_silence_ms = val
+        self.end_silence_frames = max(1, int(round(val / self.config.frame_ms)))
+
     @property
     def current_threshold(self) -> float:
         adaptive = max(self.config.energy_threshold, self.noise_floor * self.config.noise_multiplier)
@@ -1351,7 +1356,11 @@ class MicStreamer:
             if need_reopen:
                 self._reopen_count += 1
                 self._emit_status(f"mic_reconnecting:{reason}")
-                ok = self._open_stream(reinit_pa=(reason in ("default_device_changed", "callback_stalled", "stream_missing")))
+                try:
+                    ok = self._open_stream(reinit_pa=(reason in ("default_device_changed", "callback_stalled", "stream_missing")))
+                except Exception as exc:
+                    ok = False
+                    log.warning("Mic watchdog reopen failed (%s): %s", reason, exc)
                 if ok:
                     self._emit_status("mic_reconnected")
                 else:

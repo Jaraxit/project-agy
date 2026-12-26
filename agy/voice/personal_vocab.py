@@ -120,9 +120,10 @@ class PersonalVocab:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
-                raw = {}
+                return
         except Exception:
-            raw = {}
+            # Preserve existing in-memory vocab on transient IO/JSON errors instead of wiping it.
+            return
 
         hw: list[str] = []
         seen_hw: set[str] = set()

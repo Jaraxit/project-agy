@@ -585,24 +585,30 @@ class TrayIcon:
                 user32.DestroyIcon(old_hicon)
 
         def wndproc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-            if msg == WM_TRAYICON:
-                if lparam == WM_RBUTTONUP:
-                    self._show_context_menu(user32, hwnd, POINT)
+            try:
+                if msg == WM_TRAYICON:
+                    ev = lparam & 0xFFFF
+                    if ev == WM_RBUTTONUP:
+                        self._show_context_menu(user32, hwnd, POINT)
+                        return 0
+                    if ev == WM_LBUTTONDBLCLK:
+                        self._dispatch("open_control_center")
+                        return 0
+                elif msg == WM_APP_UPDATE:
+                    apply_icon_update(hwnd)
                     return 0
-                if lparam == WM_LBUTTONDBLCLK:
-                    self._dispatch("open_control_center")
+                elif msg == WM_COMMAND:
+                    self._handle_command(wparam & 0xFFFF)
                     return 0
-            elif msg == WM_APP_UPDATE:
-                apply_icon_update(hwnd)
+                elif msg == WM_CLOSE:
+                    user32.DestroyWindow(hwnd)
+                    return 0
+                elif msg == WM_DESTROY:
+                    user32.PostQuitMessage(0)
+                    return 0
+            except Exception:
+                get_logger("tray").exception("Tray wndproc error (msg=%s)", msg)
                 return 0
-            elif msg == WM_COMMAND:
-                self._handle_command(wparam & 0xFFFF)
-                return 0
-            elif msg == WM_CLOSE:
-                user32.DestroyWindow(hwnd)
-                return 0
-            elif msg == WM_DESTROY:
-                user32.PostQuitMessage(0)
                 return 0
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 

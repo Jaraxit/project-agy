@@ -11,7 +11,23 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 from typing import Any
+
+
+def _parse_bool(value: Any, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "да"):
+        return True
+    if text in ("0", "false", "no", "off", "нет"):
+        return False
+    return default
 
 MARKER_START = "<!-- PROJECT_AGY_PROMPT_START -->"
 MARKER_END = "<!-- PROJECT_AGY_PROMPT_END -->"
@@ -152,7 +168,7 @@ def normalize_prompt_modules(raw: Any) -> dict[str, bool]:
     if isinstance(raw, dict):
         for sid in SECTION_IDS:
             if sid in raw:
-                out[sid] = bool(raw[sid])
+                out[sid] = _parse_bool(raw[sid], out[sid])
     return out
 
 
@@ -327,7 +343,7 @@ def load_prompt_from_config(config_path: str | Path | None = None) -> tuple[bool
             except Exception:
                 continue
 
-    enabled = bool(raw.get("promptEnabled", True)) if "promptEnabled" in raw else True
+    enabled = _parse_bool(raw.get("promptEnabled", True), True) if "promptEnabled" in raw else True
     mods = normalize_prompt_modules(raw.get("promptModules"))
     overrides = normalize_section_texts(raw.get("promptSectionTexts"))
     custom = str(raw.get("promptCustomText") or "").strip()
@@ -365,9 +381,10 @@ def sync_to_gemini_md(
     backup_path = ""
     if path.exists():
         existing = path.read_text(encoding="utf-8")
-        if MARKER_START in existing and MARKER_END in existing:
-            s_idx = existing.index(MARKER_START)
-            e_idx = existing.index(MARKER_END, s_idx) + len(MARKER_END)
+        s_idx = existing.find(MARKER_START)
+        e_pos = existing.find(MARKER_END, s_idx + len(MARKER_START)) if s_idx != -1 else -1
+        if s_idx != -1 and e_pos != -1:
+            e_idx = e_pos + len(MARKER_END)
             updated = existing[:s_idx].rstrip() + ("\n\n" if s_idx > 0 and existing[:s_idx].strip() else "")
             updated += block
             tail = existing[e_idx:].lstrip()
@@ -387,7 +404,7 @@ def sync_to_gemini_md(
     else:
         updated = block + "\n"
 
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(updated, encoding="utf-8", newline="\n")
     os.replace(tmp, path)
     return {

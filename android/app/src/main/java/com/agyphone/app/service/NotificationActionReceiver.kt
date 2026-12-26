@@ -20,7 +20,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_ACCEPT_CALL -> {
                 val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
-                BridgeConnectionService.acceptIncomingCall(context, callId)
+                runCatching { BridgeConnectionService.acceptIncomingCall(context, callId) }
                 val openIntent = Intent(context, MainActivity::class.java).apply {
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -30,25 +30,27 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     putExtra("open_call", true)
                     putExtra("callId", callId)
                 }
-                try {
-                    context.startActivity(openIntent)
-                } catch (_: Exception) {
-                }
+                runCatching { context.startActivity(openIntent) }
             }
 
             ACTION_DECLINE_CALL -> {
                 val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
-                BridgeConnectionService.declineIncomingCall(context, callId)
+                runCatching { BridgeConnectionService.declineIncomingCall(context, callId) }
             }
 
             ACTION_DIRECT_REPLY -> {
                 val remoteInput = RemoteInput.getResultsFromIntent(intent)
                 val replyText = remoteInput?.getCharSequence(KEY_TEXT_REPLY)?.toString()?.trim()
                 if (!replyText.isNullOrEmpty()) {
-                    BridgeConnectionService.sendChat(context, replyText, fromVoice = false)
+                    val ok = runCatching {
+                        BridgeConnectionService.sendChat(context, replyText, fromVoice = false)
+                        true
+                    }.getOrDefault(false)
+                    if (ok) {
+                        val nm = context.getSystemService(NotificationManager::class.java)
+                        nm?.cancel(BridgeConnectionService.NOTIF_ID_MESSAGE)
+                    }
                 }
-                val nm = context.getSystemService(NotificationManager::class.java)
-                nm?.cancel(BridgeConnectionService.NOTIF_ID_MESSAGE)
             }
         }
     }

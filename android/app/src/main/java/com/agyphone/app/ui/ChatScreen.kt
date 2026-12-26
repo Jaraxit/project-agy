@@ -755,10 +755,27 @@ private fun buildRawMediaUrl(activeHost: String, path: String): String {
     }
 }
 
+private fun sameOrigin(urlA: String, urlB: String): Boolean {
+    return runCatching {
+        val u1 = java.net.URI(urlA)
+        val u2 = java.net.URI(urlB)
+        val p1 = if (u1.port != -1) u1.port else if (u1.scheme.equals("https", true)) 443 else 80
+        val p2 = if (u2.port != -1) u2.port else if (u2.scheme.equals("https", true)) 443 else 80
+        u1.scheme.equals(u2.scheme, true) && u1.host.equals(u2.host, true) && p1 == p2
+    }.getOrDefault(false)
+}
+
 private fun safeCacheFileName(pathOrUrl: String, fallbackExt: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(pathOrUrl.toByteArray(Charsets.UTF_8))
+        .take(8)
+        .joinToString("") { "%02x".format(it) }
     val rawName = pathOrUrl.substringBefore("?").substringAfterLast("/").trim()
-    val safe = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-    return if (safe.length >= 4 && safe.contains(".")) safe else "media_${pathOrUrl.hashCode().toUInt()}.$fallbackExt"
+    val ext = rawName.substringAfterLast(".", fallbackExt)
+        .replace(Regex("[^A-Za-z0-9]"), "")
+        .take(6)
+        .ifBlank { fallbackExt }
+    return "media_${digest}.$ext"
 }
 
 private fun downloadMediaToCache(
@@ -772,20 +789,41 @@ private fun downloadMediaToCache(
     val dir = File(ctx.cacheDir, subdir).apply { mkdirs() }
     val outFile = File(dir, safeCacheFileName(pathOrUrl, fallbackExt))
     if (outFile.isFile && outFile.length() > 100L) return outFile
+    val base = if (activeHost.startsWith("http", true)) activeHost.trimEnd('/') else "http://${activeHost.trimEnd('/')}"
     val url = buildRawMediaUrl(activeHost, pathOrUrl)
     val reqBuilder = Request.Builder().url(url).get()
-    if (token.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $token")
+    if (token.isNotBlank() && sameOrigin(url, base)) {
+        reqBuilder.addHeader("Authorization", "Bearer $token")
+    }
+    val tmp = File(dir, "${outFile.name}.${java.util.UUID.randomUUID().toString().take(8)}.tmp")
     return runCatching {
         mediaHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
-            val bytes = resp.body?.bytes() ?: return@use null
-            if (bytes.isEmpty()) return@use null
-            val tmp = File(dir, "${outFile.name}.tmp")
-            tmp.writeBytes(bytes)
-            tmp.renameTo(outFile)
+            val stream = resp.body?.byteStream() ?: return@use null
+            var total = 0L
+            stream.use { input ->
+                java.io.FileOutputStream(tmp).use { output ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        total += n
+                    }
+                }
+            }
+            if (total <= 0L) {
+                tmp.delete()
+                return@use null
+            }
+            if (outFile.exists()) outFile.delete()
+            if (!tmp.renameTo(outFile)) {
+                tmp.copyTo(outFile, overwrite = true)
+                tmp.delete()
+            }
             outFile
         }
-    }.getOrNull()
+    }.onFailure { tmp.delete() }.getOrNull()
 }
 
 private fun shareCachedFileExternally(ctx: Context, file: File, mimeType: String) {

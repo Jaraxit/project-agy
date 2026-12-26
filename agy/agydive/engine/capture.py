@@ -518,6 +518,9 @@ class _DxgiDuplicator:
             tdesc = _D3D11_TEXTURE2D_DESC()
             # ID3D11Texture2D::GetDesc = slot 10
             com_vcall(tex, 10, None, [ctypes.POINTER(_D3D11_TEXTURE2D_DESC)], ctypes.byref(tdesc))
+            # Only 32-bit BGRA formats (87=B8G8R8A8_UNORM, 88=B8G8R8X8_UNORM, 91=B8G8R8A8_UNORM_SRGB).
+            if int(tdesc.Format) not in (87, 88, 91):
+                return "error", None, self._left, self._top
             w, h = int(tdesc.Width), int(tdesc.Height)
             if not self._ensure_staging(w, h, int(tdesc.Format)):
                 return "error", None, self._left, self._top
@@ -605,7 +608,12 @@ class _GdiCapturer:
     def _ensure(self, width: int, height: int) -> np.ndarray:
         if not self._hdc_screen:
             self._hdc_screen = user32.GetDC(0)
+            if not self._hdc_screen:
+                raise RuntimeError("GetDC(0) failed")
+        if not self._hdc_mem:
             self._hdc_mem = gdi32.CreateCompatibleDC(self._hdc_screen)
+            if not self._hdc_mem:
+                raise RuntimeError("CreateCompatibleDC failed")
         if self._hdib and self._w == width and self._h == height and self._buf is not None:
             return self._buf
         if self._hdib:

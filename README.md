@@ -41,7 +41,7 @@
 Unified modular web console running locally at **`http://127.0.0.1:8765/`** (formerly `Control Center`).
 - **Live Hub Overview:** 4-card KPI strip (`AgyPhone`, `Modules 4/4`, `MCP Tools 35/35`, `Queue · Timers`), active mode cards (`Antigravity`, `AgyQuickTask`, `AgyDive`), chat with clear-history button, live activity feed, toast notifications, and language switcher.
 - **Modular Subsystems, System Prompt, and Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, any of the **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`), and **7 modular Antigravity system prompt sections** (per-section editable text, custom rules, live preview, and marker-safe `GEMINI.md` sync). Settings persist in `data/config.json`, apply immediately in the MCP gate, and sync in real time to **`AgyPhone`**.
-- **Desktop App, Auto-Updater, and Auto Gaming Mode:** lightweight Electron desktop shell (`desktop-hub/` with Edge/Chrome `--app=` fallback and Desktop shortcut script), GitHub Releases / Git auto-updater (public repos or private Collaborator access via `gh` login or local PAT, preserving `data/` and `models/`), and zero-dependency Win32 **Auto Gaming Mode** (>60% non-AGY CPU load with hysteresis).
+- **Desktop App, Auto-Updater, and Auto Gaming Mode:** lightweight Electron desktop shell (`desktop-hub/` with Edge/Chrome `--app=` fallback and Desktop shortcut script), GitHub Releases / Git auto-updater (public repos or private Collaborator access via `gh` login or local PAT, preserving `data/` and `models/`), and zero-dependency Win32 **Auto Gaming Mode** (>60% non-AGY CPU load with hysteresis). Hardened with localhost CSRF/CSWSH protection, `CheckpointManager` traversal guards, `sameOrigin` Android Bearer auth, and Python 3.12+ compatibility.
 - **Themes and Remote Access:** obsidian-black and red `#E61C1D` (**AGY**) or purple `#7A14FF` (**AGYstorm**), reduced-effects mode, on-demand speech model downloader, and 1-click **Cloudflare Tunnel**.
 
 ---
@@ -216,7 +216,7 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 
 | Folder | Description |
 |---|---|
-| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), including `desktop-hub/` Electron shell and `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.3.0`, including `desktop-hub/` Electron shell and `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Unified **AgyPhone 2.2.8** (`versionCode=22`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |

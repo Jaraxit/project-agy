@@ -283,6 +283,7 @@ class CallManager:
                 pass
             call.current_job = None
 
+        prev_state = call.state
         call.state = "ended"
         await self.broadcast_all(
             {
@@ -305,8 +306,7 @@ class CallManager:
             "endedAt": _now_ms(),
             "transcript": call.transcript,
         }
-        if call.state == "ringing" and status in ("missed", "declined", "replaced", "timeout"):
-            pass
+        _ = prev_state
         self.storage.add_call_summary(entry)
         await self.broadcast_all({"type": "call_history_updated", "call": entry})
         await self.on_presence_changed()

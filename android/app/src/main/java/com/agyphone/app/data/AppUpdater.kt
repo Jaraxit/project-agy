@@ -232,7 +232,11 @@ object AppUpdater {
                     }
 
                     val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (expectedSha.isNotEmpty() && !actualSha.equals(expectedSha, ignoreCase = true)) {
+                    if (expectedSha.isEmpty()) {
+                        tmpFile.delete()
+                        throw IllegalStateException("Missing server SHA-256 checksum")
+                    }
+                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                         tmpFile.delete()
                         throw IllegalStateException("SHA-256 mismatch")
                     }
@@ -302,6 +306,11 @@ object AppUpdater {
         }
         _state.value = _state.value.copy(status = UpdateStatus.READY_TO_INSTALL)
         pendingInstallFile = file
-        context.startActivity(installIntent)
+        runCatching { context.startActivity(installIntent) }.onFailure { err ->
+            _state.value = _state.value.copy(
+                status = UpdateStatus.ERROR,
+                error = err.message ?: "Installer launch failed"
+            )
+        }
     }
 }

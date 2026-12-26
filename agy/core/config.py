@@ -502,7 +502,7 @@ class ProjectAgyConfig:
                     }
                     for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask"):
                         if mk in value:
-                            merged[mk] = bool(value[mk])
+                            merged[mk] = _parse_bool(value[mk], merged[mk])
                     coerced = merged
                 elif key == "disabledMcpTools":
                     if isinstance(value, (list, tuple, set)):

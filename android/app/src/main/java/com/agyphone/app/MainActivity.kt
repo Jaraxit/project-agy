@@ -68,37 +68,52 @@ class MainActivity : ComponentActivity() {
             return@registerForActivityResult
         }
         val toRead = uris.take(maxSlots)
+        val appCtx = applicationContext
         Thread {
             val encodedList = mutableListOf<PendingImage>()
             for (uri in toRead) {
                 val item = runCatching {
-                    val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-                    val orig = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
                     val maxSide = 1280
-                    val scale = minOf(1f, maxSide.toFloat() / maxOf(orig.width, orig.height).coerceAtLeast(1))
-                    val bmp = if (scale < 0.99f) {
-                        Bitmap.createScaledBitmap(
-                            orig,
-                            (orig.width * scale).toInt().coerceAtLeast(1),
-                            (orig.height * scale).toInt().coerceAtLeast(1),
-                            true
+                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    appCtx.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, boundsOpts)
+                    } ?: return@runCatching null
+                    val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+                    var sample = 1
+                    while (maxDim / sample > maxSide * 2) sample *= 2
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val orig = appCtx.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, decodeOpts)
+                    } ?: return@runCatching null
+                    var bmp = orig
+                    try {
+                        val scale = minOf(1f, maxSide.toFloat() / maxOf(orig.width, orig.height).coerceAtLeast(1))
+                        if (scale < 0.99f) {
+                            bmp = Bitmap.createScaledBitmap(
+                                orig,
+                                (orig.width * scale).toInt().coerceAtLeast(1),
+                                (orig.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                        }
+                        val out = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                        val bytes = out.toByteArray()
+                        PendingImage(
+                            id = UUID.randomUUID().toString(),
+                            bytes = bytes,
+                            base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                            mime = "image/jpeg"
                         )
-                    } else orig
-                    val out = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
-                    val bytes = out.toByteArray()
-                    if (bmp !== orig) bmp.recycle()
-                    orig.recycle()
-                    PendingImage(
-                        id = UUID.randomUUID().toString(),
-                        bytes = bytes,
-                        base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
-                        mime = "image/jpeg"
-                    )
+                    } finally {
+                        if (bmp !== orig) bmp.recycle()
+                        orig.recycle()
+                    }
                 }.getOrNull()
                 if (item != null) encodedList.add(item)
             }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (encodedList.isNotEmpty()) {
                     pendingImages = (pendingImages + encodedList).take(6)
                     if (uris.size > maxSlots) {
@@ -375,9 +390,26 @@ class MainActivity : ComponentActivity() {
         val data = intent.data ?: return
         val scheme = data.scheme?.lowercase()
         if ((scheme == "agyphone" || scheme == "projectagy") && data.host?.lowercase() == "pair") {
-            applyPairingUri(data.toString())
+            confirmDeepLinkPairing(data.toString())
             intent.data = null
         }
+    }
+
+    private fun confirmDeepLinkPairing(raw: String) {
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return
+        val url = uri.getQueryParameter("url").orEmpty()
+        val token = uri.getQueryParameter("token").orEmpty()
+        if (url.isBlank() || token.isBlank()) {
+            Toast.makeText(this, stringsForLang(prefsStore.load().appLanguage).invalidQrToast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val normalized = AppSettings.normalizeHost(url)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Project AGY")
+            .setMessage("Привязать AgyPhone к серверу?\n$normalized")
+            .setPositiveButton("Да") { _, _ -> applyPairingUri(raw) }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun applyPairingUri(raw: String) {

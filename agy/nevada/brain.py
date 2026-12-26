@@ -1195,12 +1195,17 @@ class NevadaController:
     def _run_pending_confirm(self, result: dict[str, Any], effective_silent: bool, source: str) -> dict[str, Any]:
         with self._lock:
             script = self._pending_ps
+            expires_at = self._pending_expires_at
             self._pending_ps = None
             self._pending_expires_at = 0.0
             self._pending_reason = ""
         if not script:
             result["ok"] = False
             result["reply"] = "Нет ожидающего подтверждения."
+            return result
+        if expires_at and time.time() >= expires_at:
+            result["ok"] = False
+            result["reply"] = "Время подтверждения истекло — повтори команду."
             return result
         # Bypass safety check only for this explicitly confirmed call (never mutate shared bridge state!).
         if self.bridge is not None:

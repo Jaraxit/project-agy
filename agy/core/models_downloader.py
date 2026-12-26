@@ -145,11 +145,11 @@ class ModelDownloader:
         started: list[str] = []
         for target_id in ids:
             meta = MODEL_CATALOG[target_id]
-            if self._is_installed(meta):
-                continue
             with self._lock:
+                if self._is_installed(meta):
+                    continue
                 cur = self._active.get(target_id)
-                if cur and cur.get("state") == "downloading":
+                if cur and cur.get("state") in ("downloading", "extracting"):
                     continue
                 self._active[target_id] = {"state": "downloading", "progress": 0.0, "error": ""}
             t = threading.Thread(
@@ -170,23 +170,27 @@ class ModelDownloader:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".part")
         req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY/2.2"})
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            total = int(resp.headers.get("Content-Length") or 0)
-            read = 0
-            last_report = 0.0
-            with open(tmp, "wb") as out:
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    read += len(chunk)
-                    now = time.monotonic()
-                    if now - last_report >= 0.25:
-                        last_report = now
-                        prog = (read / total) if total > 0 else 0.5
-                        self._set_job(mid, "downloading", min(0.95, prog))
-        os.replace(tmp, dest)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                total = int(resp.headers.get("Content-Length") or 0)
+                read = 0
+                last_report = 0.0
+                with open(tmp, "wb") as out:
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        read += len(chunk)
+                        now = time.monotonic()
+                        if now - last_report >= 0.25:
+                            last_report = now
+                            prog = (read / total) if total > 0 else 0.5
+                            self._set_job(mid, "downloading", min(0.95, prog))
+            os.replace(tmp, dest)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def _run_download(self, mid: str, meta: dict[str, Any]) -> None:
         try:
@@ -228,9 +232,25 @@ class ModelDownloader:
                     top_dirs = [p for p in ext_dir.iterdir() if p.is_dir()]
                     src_root = top_dirs[0] if len(top_dirs) == 1 else ext_dir
                     dest = self.models_dir / meta["dest_rel"]
-                    if dest.exists():
-                        shutil.rmtree(dest)
-                    shutil.copytree(src_root, dest)
+                    stage_dest = self.models_dir / f".staging_{mid}_{os.getpid()}"
+                    if stage_dest.exists():
+                        shutil.rmtree(stage_dest, ignore_errors=True)
+                    shutil.copytree(src_root, stage_dest)
+                    old_bak = self.models_dir / f".bak_{mid}_{os.getpid()}"
+                    if old_bak.exists():
+                        shutil.rmtree(old_bak, ignore_errors=True)
+                    try:
+                        if dest.exists():
+                            os.replace(dest, old_bak)
+                        os.replace(stage_dest, dest)
+                        if old_bak.exists():
+                            shutil.rmtree(old_bak, ignore_errors=True)
+                    except Exception:
+                        if not dest.exists() and old_bak.exists():
+                            os.replace(old_bak, dest)
+                        if stage_dest.exists():
+                            shutil.rmtree(stage_dest, ignore_errors=True)
+                        raise
                     # Rename GigaAM model if upstream uses model.int8.onnx under any subfolder
                     if mid == "gigaam" and not (dest / "model.int8.onnx").exists():
                         target_onnx = (dest / "model.int8.onnx").resolve()

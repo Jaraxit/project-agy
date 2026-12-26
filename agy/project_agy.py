@@ -1679,6 +1679,7 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.Popen(
             cmd,
             cwd=str(PROJECT_ROOT),
+            close_fds=True,
             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )

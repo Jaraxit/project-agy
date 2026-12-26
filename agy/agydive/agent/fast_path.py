@@ -45,8 +45,8 @@ _CONTEXT_OR_MULTI_RE = re.compile(
 )
 
 # Volume / media regexes
-_VOL_MUTE_RE = re.compile(r"^\s*(?:выключи|отключи|убери)\s+звук|^\s*(?:без\s+звука|мут|mute)\s*[.!]*$", re.I)
-_VOL_UNMUTE_RE = re.compile(r"^\s*(?:включи|верни)\s+звук|^\s*(?:размут|unmute)\s*[.!]*$", re.I)
+_VOL_MUTE_RE = re.compile(r"^\s*(?:(?:выключи|отключи|убери)\s+звук|без\s+звука|мут|mute)\s*[.!]*$", re.I)
+_VOL_UNMUTE_RE = re.compile(r"^\s*(?:(?:включи|верни)\s+звук|размут|unmute)\s*[.!]*$", re.I)
 _VOL_SET_RE = re.compile(r"^\s*(?:поставь\s+|сделай\s+)?громкость\s+(?:на\s+)?(\d{1,3})\s*%?\s*[.!]*$", re.I)
 _VOL_REL_RE = re.compile(
     r"^\s*(?:сделай\s+)?(потише|тише|убавь(?:\s+звук)?|погромче|громче|прибавь(?:\s+звук)?)"

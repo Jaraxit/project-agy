@@ -73,6 +73,10 @@ SYSTEM_PROMPT_RU = (
     "Текст в Paint: DRAG широкую рамку(не CLICK), TYPE фразой без Enter на каждом слове; шрифт/размер меняй до ввода.\n"
     "РИСОВАНИЕ В PAINT: снимай выделение фигуры клавишей KEY esc (или выбором инструмента), НИКОГДА не кликай наугад по пустому месту холста при активной Заливке/Кисти/Фигуре — это случайно зальёт фон! "
     "Не очищай весь холст (ctrl+a + delete) ради мелкой правки; при ошибке делай 1–2 ctrl+z, а не массовый откат.\n"
+    "ТОЧНОСТЬ И СКОРОСТЬ: в редакторах текста/таблицах используй Shift+Left/Right, Ctrl+A, Home/End; "
+    "при выборе цвета/шрифта/меню проверяй открытие панели и результат на следующем скриншоте. "
+    "Не повторяй одно и то же действие, если экран не изменился — смени координаты, используй ZOOM или другой способ.\n"
+    "Если поисковик показал капчу — НЕ обходи её; открой другой поисковик (DuckDuckGo / Bing) или спроси пользователя через ASK.\n"
     "ЗАПУСК ПРИЛОЖЕНИЙ: ВСЕГДА используй LAUNCH (mspaint.exe, notepad.exe, calc.exe, explorer.exe, chrome.exe, taskmgr.exe, ms-settings:) "
     "или FOCUS win / клик по ярлыку/меню Пуск. "
     "ИЗБЕГАЙ подтверждений (да/нет): НЕ вызывай KEY win+r, KEY win+x, KEY ctrl+q, KEY alt+f4, LAUNCH cmd/powershell/pwsh/regedit, "
@@ -929,7 +933,14 @@ class AgyDiveApp:
         extra = (self.config.extra_system_prompt or "").strip()
         if extra:
             parts.append(extra)
-        if self._recent_actions:
+        with self._lock:
+            active_goal = self._active_goal
+            t_hist = list(getattr(self, "_turn_history", ()))
+        if active_goal:
+            parts.append(f"Текущая цель: {active_goal}")
+        if t_hist:
+            parts.append("Недавние шаги (сводка): " + " | ".join(t_hist[-6:]))
+        elif self._recent_actions:
             parts.append("Недавние действия: " + "; ".join(self._recent_actions))
         return "\n".join(parts)
 
@@ -946,6 +957,8 @@ class AgyDiveApp:
         prev_error: str = "",
         steering_note: str = "",
         correction_guard: bool = False,
+        recent_history: list[str] | None = None,
+        loop_warning: str = "",
     ) -> str:
         parts: list[str] = []
         if include_system:
@@ -971,10 +984,14 @@ class AgyDiveApp:
             parts.append(f"Запрос пользователя: {user_prompt}")
         else:
             note = f"Шаг {step_idx + 1} задачи «{user_prompt}»."
-            if prev_action:
+            if recent_history and len(recent_history) > 1:
+                note += " История: " + " | ".join(recent_history[-5:]) + "."
+            elif prev_action:
                 note += f" Выполнено: {prev_action}."
             if prev_error:
                 note += f" Ошибка: {prev_error}."
+            if loop_warning:
+                note += f" {loop_warning}"
             note += " Проверь новый скриншот. Продолжи до цели или выдай DONE."
             parts.append(note)
         return "\n".join(parts)
@@ -1142,6 +1159,17 @@ class AgyDiveApp:
         prev_action_note = ""
         prev_error_note = ""
         pending_steering = ""
+        loop_warning = ""
+        turn_history: deque[str] = deque(maxlen=8)
+        with self._lock:
+            self._turn_history = turn_history
+        last_action_sig = ""
+        same_noop_streak = 0
+        clean_progress_streak = 0
+        steps_since_rotate = 0
+        self._soft_safety_redirects_turn = 0
+        rotate_every = max(4, min(10, int(getattr(self.config, "session_max_images", 12) or 12)))
+        goal_wants_dense = bool(_DENSE_HINT_RE.search(clean))
         total_actions = 0
         escalated_any = False
         final_metrics: AgentTurnMetrics | None = None
@@ -1211,7 +1239,7 @@ class AgyDiveApp:
                         f"(unchanged={unchanged_streak}, errors={error_streak}, empty={empty_retries})",
                     )
 
-                if step_idx >= 11 and unchanged_streak >= 3:
+                if step_idx >= 11 and escalated_mode and unchanged_streak >= (esc_unchanged_thr + 2):
                     ask_act = DslAction(verb="ASK", text="Продолжать выполнение? Скажи «да» или «нет».")
                     self._handle_ask(ask_act, frame=None, reason=ask_act.text)
                     break
@@ -1254,6 +1282,8 @@ class AgyDiveApp:
                     prev_error=prev_error_note,
                     steering_note=pending_steering,
                     correction_guard=is_correction,
+                    recent_history=list(turn_history),
+                    loop_warning=loop_warning,
                 )
                 if pending_steering:
                     clean = f"{clean}. Уточнение: {pending_steering}"
@@ -1311,7 +1341,7 @@ class AgyDiveApp:
                     with self._lock:
                         self._last_actions.append(action)
                     self._trace("DSL", f"step={step_idx + 1} {action.verb} x={action.x} y={action.y} text={action.text!r}")
-                    if self._abort_event.is_set():
+                    if self._abort_event.is_set() or step_state["saw_ask"]:
                         return
                     if action.verb == "SAY":
                         step_state["last_say_for_tts"] = action.text
@@ -1325,6 +1355,7 @@ class AgyDiveApp:
                         return
                     if action.verb == "WAIT":
                         step_state["non_visual_step"] = True
+                        step_state["force_continue"] = True
                     if action.verb == "WATCH":
                         step_state["saw_watch"] = True
                         step_state["watch_ms"] = max(500, int(action.delta or 5000))
@@ -1402,6 +1433,14 @@ class AgyDiveApp:
                     parser.feed(delta)
 
                 if has_provider:
+                    # Allow bounded mid-task rotation so long 20-80 step tasks never accumulate
+                    # dozens of high-res screenshots and crawl from 2.5s -> 19s per step.
+                    allow_rot_now = (step_idx == 0) or (
+                        steps_since_rotate >= rotate_every
+                        and not prev_error_note
+                        and error_streak == 0
+                        and self._pending_confirm is None
+                    )
                     result: BackendTurnResult = self.backend.prompt_stream(  # type: ignore[call-arg]
                         prompt_text,
                         jpeg_bytes=frame.jpeg_bytes,
@@ -1409,9 +1448,14 @@ class AgyDiveApp:
                         on_chunk=_on_chunk,
                         abort_event=self._abort_event,
                         timeout_s=req_timeout_s,
-                        allow_rotate=(step_idx == 0),
+                        allow_rotate=allow_rot_now,
                         system_prompt_provider=self._build_system_prompt_block,
                     )
+                    if getattr(result, "rotated", False):
+                        steps_since_rotate = 0
+                        self._trace("ROTATE", f"mid-task ACP session rotated cleanly at step {step_idx + 1}")
+                    else:
+                        steps_since_rotate += 1
                 else:
                     result = self.backend.prompt_stream(
                         prompt_text,
@@ -1486,6 +1530,24 @@ class AgyDiveApp:
                         self._prev_turn_asked_or_failed = True
                     break
 
+                # Preserve soft safety redirect feedback (e.g. AVOIDED KEY win+r) instead of treating it as empty!
+                step_redirects = int(step_state.get("soft_safety_redirects", 0))
+                if step_redirects > 0:
+                    self._soft_safety_redirects_turn += step_redirects
+                redirected = step_redirects > 0
+                if redirected and step_state["executed_list"]:
+                    if guard is not None and step_state["guard_armed"]:
+                        try:
+                            guard.disarm()
+                        except Exception:
+                            pass
+                    prev_action_note = "; ".join(step_state["executed_list"][-4:])
+                    turn_history.append(f"#{step_idx + 1} {prev_action_note[:100]}")
+                    prev_error_note = ""
+                    loop_warning = ""
+                    step_idx += 1
+                    continue
+
                 # Empty / zero-action output: 1st retry stays on fast helium-low + dense; 2nd retry escalates to helium-xhigh.
                 no_action_output = (
                     not result.raw_text.strip()
@@ -1494,6 +1556,7 @@ class AgyDiveApp:
                         and not step_state["saw_done"]
                         and not step_state["saw_ask"]
                         and not step_state["saw_watch"]
+                        and not redirected
                         and step_state["zoom_target"] is None
                     )
                 )
@@ -1617,11 +1680,14 @@ class AgyDiveApp:
                         settle_s=float(self.config.watch_settle_s),
                         guard=guard,
                     )
-                    if woke and not self._abort_event.is_set() and not self._shutdown_event.is_set():
+                    if woke and (self._steer_event.is_set() or not self._abort_event.is_set()) and not self._shutdown_event.is_set():
+                        if self._steer_event.is_set():
+                            self._abort_event.clear()
                         unchanged_streak = 0
                         empty_retries = 0
                         escalated_mode = False
                         dense_mode = False
+                        loop_warning = ""
                         prev_action_note = "Предыдущий этап завершён; экран обновился — проверь новое задание и продолжай."
                         prev_error_note = ""
                         step_idx += 1
@@ -1634,8 +1700,28 @@ class AgyDiveApp:
                 exec_hist = step_state["executed_list"]
                 prev_action_note = "; ".join(exec_hist[-6:]) if exec_hist else step_state["last_action"]
                 prev_error_note = step_state["last_error"]
+                action_sig = ";".join(exec_hist[-4:])
+                status_tag = "err" if prev_error_note else ("changed" if frame.changed else "no-change")
+                if prev_action_note:
+                    turn_history.append(f"#{step_idx + 1} {prev_action_note[:90]} -> {status_tag}")
+                # Loop detector: warn model immediately if it repeats the exact same no-op action!
+                if action_sig and action_sig == last_action_sig and not frame.changed:
+                    same_noop_streak += 1
+                    loop_warning = (
+                        "ПОВТОР БЕЗ ЭФФЕКТА: ты уже делал это действие и экран не изменился — "
+                        "используй ZOOM, другой элемент или другой способ!"
+                    )
+                else:
+                    same_noop_streak = 0
+                    loop_warning = ""
+                last_action_sig = action_sig
 
                 if step_state["zoom_target"] is not None:
+                    if guard is not None and step_state["guard_armed"]:
+                        try:
+                            guard.disarm()
+                        except Exception:
+                            pass
                     zoom_center = step_state["zoom_target"]
                     step_idx += 1
                     continue
@@ -1658,12 +1744,19 @@ class AgyDiveApp:
                 if not step_state["non_visual_step"]:
                     if frame.changed:
                         unchanged_streak = 0
-                        # Recover back to fast gemini-helium-low as soon as real visual progress resumes!
-                        if escalated_mode and not step_state["last_error"] and not no_action_output:
-                            escalated_mode = False
-                            self._trace("ESC", f"progress resumed -> returning to {self.config.model}")
+                        if not step_state["last_error"] and not no_action_output:
+                            clean_progress_streak += 1
+                            # Recover back to fast gemini-helium-low as soon as real visual progress resumes!
+                            if escalated_mode:
+                                escalated_mode = False
+                                self._trace("ESC", f"progress resumed -> returning to {self.config.model}")
+                            # Decay dense 1280px back to fast scout 800px after 2 clean progressing steps!
+                            if dense_mode and not goal_wants_dense and not is_correction and clean_progress_streak >= 2:
+                                dense_mode = False
+                                self._trace("CAP", "progressing smoothly -> decaying capture back to fast scout profile")
                     else:
                         unchanged_streak += 1
+                        clean_progress_streak = 0
                 step_idx += 1
 
             if not self._abort_event.is_set() and self._pending_confirm is None:
@@ -1686,6 +1779,7 @@ class AgyDiveApp:
                 self._watching = False
                 self._active_goal = ""
                 self._steer_paused = False
+                self._turn_history = deque()
             self._steer_event.clear()
 
     def _watch_for_screen_change(
@@ -1809,7 +1903,7 @@ class AgyDiveApp:
                 )
                 if avoidable_combo and step_state is not None:
                     cnt = int(step_state.get("soft_safety_redirects", 0))
-                    if cnt < 2:
+                    if int(getattr(self, "_soft_safety_redirects_turn", 0)) < 2 and cnt < 2:
                         step_state["soft_safety_redirects"] = cnt + 1
                         hint = (
                             f"AVOIDED KEY {action.text}: это требует разрешения (да/нет). "

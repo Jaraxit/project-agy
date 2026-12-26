@@ -22,10 +22,22 @@ NON_MUTATING_VERBS: frozenset[str] = frozenset(
 
 _KEY_ALIASES: dict[str, str] = {
     "control": "ctrl",
+    "lctrl": "ctrl",
+    "rctrl": "ctrl",
+    "lalt": "alt",
+    "ralt": "alt",
+    "lshift": "shift",
+    "rshift": "shift",
     "del": "delete",
     "cmd": "win",
     "meta": "win",
     "super": "win",
+    "windows": "win",
+    "winleft": "win",
+    "winright": "win",
+    "lwin": "win",
+    "rwin": "win",
+    "menu": "alt",
     "esc": "escape",
 }
 
@@ -46,19 +58,19 @@ DANGEROUS_HOTKEYS: tuple[tuple[frozenset[str], RiskLevel, str], ...] = (
 )
 
 DESTRUCTIVE_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], RiskLevel, str], ...] = (
-    (re.compile(r"\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\brm\s+-rf\b", re.I), "high", "Рекурсивное удаление файлов (rm -rf)"),
+    (re.compile(r"\brm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r)\b", re.I | re.S), "high", "Рекурсивное удаление файлов (rm -rf)"),
     (re.compile(r"\bformat(?:\.com)?\s+[a-z]:", re.I), "high", "Форматирование диска (format)"),
-    (re.compile(r"\bdel\s+/[sfq]", re.I), "high", "Массовое удаление файлов (del /s|/f|/q)"),
+    (re.compile(r"\b(?:del|erase)\s+/[sfq]", re.I), "high", "Массовое удаление файлов (del/erase /s|/f|/q)"),
     (re.compile(r"\b(?:rd|rmdir)\s+/[sq]", re.I), "high", "Рекурсивное удаление папки (rd/rmdir)"),
-    (re.compile(r"remove-item\b.*-recurse", re.I), "high", "Рекурсивное удаление в PowerShell"),
+    (re.compile(r"\b(?:remove-item|ri)\b.*?(?:-recurse|\s-r\b)", re.I | re.S), "high", "Рекурсивное удаление в PowerShell"),
     (re.compile(r"\bdiskpart\b|\bbcdedit\b|\breg\s+delete\b|\bcipher\s+/w\b", re.I), "high", "Опасная системная команда"),
     (re.compile(r"\b(?:drop|truncate)\s+(?:table|database)\b", re.I), "high", "Удаление данных БД (DROP/TRUNCATE)"),
     (re.compile(r"\bshutdown(?:\.exe)?\b|\breboot\b|\brestart-computer\b", re.I), "high", "Выключение или перезагрузка ПК"),
-    (re.compile(r"\b(?:curl|wget|iwr|invoke-webrequest)\b.*\|\s*(?:sh|bash|iex|powershell)", re.I), "high", "Запуск скрипта из сети"),
+    (re.compile(r"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b.*?\|\s*(?:sh|bash|iex|invoke-expression|powershell|pwsh)", re.I | re.S), "high", "Запуск скрипта из сети"),
 )
 
 RISKY_LAUNCH_PATTERNS: tuple[tuple[re.Pattern[str], RiskLevel, str], ...] = (
-    (re.compile(r"\b(?:cmd|powershell|pwsh|regedit|diskpart|shutdown|bcdedit)(?:\.exe)?\b", re.I), "medium", "Запуск системной консоли или редактора"),
+    (re.compile(r"\b(?:cmd|powershell|pwsh|wt|regedit|diskpart|shutdown|bcdedit|msconfig|taskkill|netsh|sc|wmic|cscript|wscript|mshta|rundll32)(?:\.exe)?\b|\.(?:bat|ps1|vbs|cmd)\b", re.I), "medium", "Запуск системной консоли, утилиты или скрипта"),
 )
 
 RISKY_PROMPT_KEYWORDS: tuple[tuple[re.Pattern[str], RiskLevel, str], ...] = (
@@ -216,10 +228,10 @@ class SafetyGate:
         if verb == "KEY":
             tokens = _hotkey_tokens(action.text)
             for combo_tokens, risk, reason in DANGEROUS_HOTKEYS:
-                if tokens == combo_tokens:
+                if (risk == "high" and combo_tokens.issubset(tokens)) or tokens == combo_tokens:
                     return SafetyDecision(allowed=False, needs_confirm=True, risk=risk, reason=reason)
 
-        if verb == "TYPE":
+        if verb in ("TYPE", "LAUNCH"):
             for pattern, risk, reason in DESTRUCTIVE_TEXT_PATTERNS:
                 if pattern.search(action.text):
                     return SafetyDecision(allowed=False, needs_confirm=True, risk=risk, reason=reason)

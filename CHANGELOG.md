@@ -4,6 +4,38 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.3.0] - 2026-12-26
+
+### Added & Improved — `AgyDive` Universal Upgrades
+- **Bounded Mid-Task ACP Session Rotation (`agydive/agent/orchestrator.py`, `agydive/agent/config.py`):** Rotates long continuous/multi-step ACP sessions every `10` screenshots (`session_max_images=10`, `session_rotate_turns=24`, `continuous_max_steps=100`) while carrying forward a compact rolling step ledger + current goal — prevents the 2.5s → 19s latency creep on long 20–100 step tasks (`stalls >10s` cut from `19` to `4`, max stall `20.3s → 11.3s`, late steps `3.0–3.7s`).
+- **Stray Trailing Punctuation Cleanup in `KEY` Combos (`agydive/agent/dsl.py`):** Strips accidental trailing `}` / `]` / `>` / `` ` `` / `;` / `,` from hotkey combos (e.g. `KEY ctrl+b}` → `ctrl+b`).
+- **Adaptive `dense_mode` Auto-Decay:** Drops capture resolution back from `1280×720@q68` to fast `scout` (`800×450@q52`) after 2 consecutive clean progressing steps (unless user explicitly requested text/detail).
+- **Rolling Cross-Step Memory & No-Op Loop Detector:** Maintains an 8-step rolling summary across turns, nudges the model immediately when the exact same action produces no screen change, fixes soft-redirect hints being overwritten by empty-output retries, and tunes `settle_delay_ms=90` / `cursor_glide_ms=55`.
+- **Sharper Universal Prompting:** Keyboard selection/verification guidance for editors and clean search-engine fallback if a search engine shows a CAPTCHA (never bypassing CAPTCHAs).
+
+### Fixed — Comprehensive Multi-Agent Security & Reliability Audit (`core/`, `bridge/`, `agydive/`, `nevada/`, `voice/`, `mcp/`, `desktop-hub/`, `android/`)
+- **Critical Security Fixes:**
+  - Blocked localhost **CSRF** (`bridge/server.py`: `Origin`/`Sec-Fetch-Site` + `Content-Type` validation on loopback mutations) and **CSWSH** on `/ws?client=dashboard`.
+  - Fixed **path traversal** in `CheckpointManager._safe_name()` (`core/power_tools.py`: `.`/`..` could delete parent `data/` directory) + containment checks on `restore()`.
+  - Fixed **Android Bearer token leak** on external URLs (`ChatScreen.kt`: `sameOrigin()` check) and added confirmation dialog before exported `agyphone://pair` / `projectagy://pair` deep links overwrite server/token (`MainActivity.kt`).
+  - Hardened **`desktop-hub/Launch AgyHub Desktop.bat`** (env-var config path, strict integer port validation, quoted URLs) and **`desktop-hub/main.js`** (exact `URL.origin` comparison, integer port check, `2xx` health check, `spawn` error handler).
+  - Hardened **`AgyDive` SafetyGate & DSL** (`safety.py`, `dsl.py`): stops remaining actions in a streamed batch after `ASK`; blocks `lalt+f4`, `ralt+f4`, `winright+r`, `shift+alt+f4`, `irm | iex`, `rm -r -f`, and risky `LAUNCH` targets (`wt.exe`, `msconfig`, `taskkill`, `netsh`, `.bat/.ps1/.vbs`).
+  - Enforced `allowPcCommands=false` on mutating `/api/pc/{action}` endpoints and matched voice-privacy masking on `GET /api/history`.
+- **Stability, Concurrency & Resource Fixes:**
+  - Fixed **`timelapse.py` FFmpeg stderr pipe deadlock** (`-loglevel error`, stderr reader thread, kill/wait zombie cleanup, removed stray `return False` in `finally`).
+  - Fixed **`pc_ocr()` fd leak** and PowerShell stream disposal (`core/power_tools.py`).
+  - Fixed **`ModelDownloader`** concurrent extraction race + atomic swap + `.part` cleanup; **`CloudflareTunnelManager`** `on_url` generation race + unexpected exit clear + `.exe.part` cleanup.
+  - Fixed **`updater.py`** transactional rollback on partial copy failure and empty `gh auth token` `IndexError`.
+  - Fixed **`prompt_builder.py`** string `"false"` coercion, reversed marker crash, and thread-safe temp file naming; **`config.py`** `_parse_bool` for `modules`.
+  - Fixed **`orchestrator.py`** steering discarded during `WATCH`, turn-level soft-redirect cap, `guard.disarm()` before `continue`, `WAIT` forcing continuation, and stale `loop_warning` clearing.
+  - Fixed **`dsl.py`** comma-joined coords with `y < 100` (`CLICK 500,50`), colon without space (`SAY:Привет`), and mid-line `| SAY` delta slicing; **`fast_path.py`** mute regex precedence; **`capture.py`** DXGI BGRA format check and GDI DC guard; **`acp_client.py`** external `cancel()` check and non-nested lock on timeout.
+  - Fixed **`voice/` & `nevada/`**: `EnergyVAD.set_end_silence_ms()` (real 340ms fast-wake!), `tts_unified.py` `is_speaking` race + Russian app-launch language detection, `personal_vocab.py` transient IO wipe protection, `router.py` `"запомни кто-то"`/`"поэтом"` false vocab pollution, `commentator.py` pre-speak guard re-check, `brain.py` expired confirmation re-check, `wake.py` vocab aliases for custom names, `stt_unified.py` watchdog exception guard.
+  - Fixed **`mcp/project_agy_mcp.py`**: `pc_run_admin` quoting with spaces in `%TEMP%` and keeping temp files on UAC timeout, `_check_tool_allowed` cache key & fail-safe on parse error, `_pc_call` offline fallback for 11 power tools, and `tester(action="start", goal=...)` timeout.
+  - Fixed **`bridge/` & `app.js`**: chat cancel identity race, WebPhone Accept button hidden by `call_ringing`, `screenshotBase64` escaping, `JSON.parse` guard, `prompt_config_updated` WS handler, `call_ended` audio/mic cleanup, double-`finish()` guard, `setInterval` poll leak cleanup, missing `_apply_config_patch` fields, `tray.py` `wndproc` guard + `lparam & 0xFFFF`, `events.py` unawaited coroutine cleanup.
+  - Fixed **`android/`**: `AppUpdater` requires SHA-256 + `runCatching(startActivity)`, `MainActivity` downsampled image picker + `finally` recycle, `ChatScreen` streaming MP4 download + full-URL cache hash, `NotificationActionReceiver` FGS `try/catch`, `PrefsStore` persisting `assistantName`.
+
+---
+
 ## [2.2.9.1] - 2026-12-26
 
 ### Fixed

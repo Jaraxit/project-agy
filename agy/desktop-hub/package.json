@@ -1,6 +1,6 @@
 {
   "name": "agyhub-desktop",
-  "version": "2.2.9.1",
+  "version": "2.3.0",
   "description": "Lightweight Electron desktop shell for AgyHub (Project AGY control panel)",
   "main": "main.js",
   "private": true,

@@ -198,6 +198,8 @@ class EventBus:
                             target_loop.call_soon_threadsafe(
                                 lambda _lp=target_loop, _coro=res: _lp.create_task(_coro)  # type: ignore[arg-type]
                             )
+                        elif inspect.iscoroutine(res):
+                            res.close()
             except Exception:
                 self._logger.exception("EventBus subscriber error on topic %s", topic)
 

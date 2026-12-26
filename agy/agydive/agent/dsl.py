@@ -91,7 +91,7 @@ _VERB_ALIASES: dict[str, tuple[str, str | None]] = {
 _ALL_VERB_TOKENS: frozenset[str] = _KNOWN_VERBS | frozenset(_VERB_ALIASES.keys())
 
 _VERB_RE = re.compile(
-    r"^\s*(?:[-*•]\s+|\d+[.)]\s+)?(?:correction:\s*)?([A-Za-z][A-Za-z0-9_-]*)(?:(?::\s+|\s+)(.*)|:)?$",
+    r"^\s*(?:[-*•]\s+|\d+[.)]\s+)?(?:correction:\s*)?([A-Za-z][A-Za-z0-9_-]*)(?:(?::\s*|\s+)(.*))?$",
     re.IGNORECASE,
 )
 _SAY_PREFIX_RE = re.compile(r"^\s*(?:[-*•]\s+)?SAY(?::\s+|\s+)(.*)$", re.IGNORECASE | re.DOTALL)
@@ -107,19 +107,13 @@ _INLINE_PIPE_VERB_RE = re.compile(
 
 
 def _tokenize_coord_args(rest: str) -> list[str]:
-    """Split coordinate/button arguments tolerating `(500, 500)`, `500,500`, and `x=500 y=500`."""
-    cleaned = rest.replace("(", " ").replace(")", " ").replace(";", " ")
+    """Split coordinate/button arguments tolerating `(500, 500)`, `500,50`, and `x=500 y=500`."""
+    cleaned = rest.replace("(", " ").replace(")", " ").replace(";", " ").replace(",", " ")
     out: list[str] = []
     for chunk in cleaned.split():
-        # Split comma-joined integer pairs like "500,500" while keeping lone decimals like "12,5" intact.
-        if "," in chunk and not re.match(r"^[+-]?\d+,\d{1,2}$", chunk):
-            sub_parts = [p for p in chunk.split(",") if p.strip()]
-        else:
-            sub_parts = [chunk.rstrip(",;:")]
-        for sp in sub_parts:
-            tok = _KV_PREFIX_RE.sub("", sp.strip()).rstrip(",;:")
-            if tok:
-                out.append(tok)
+        tok = _KV_PREFIX_RE.sub("", chunk.strip()).rstrip(",;:")
+        if tok:
+            out.append(tok)
     return out
 
 
@@ -167,15 +161,24 @@ def _clamp_coord(val: int, coord_mode: Literal["norm", "pixel"]) -> int:
 
 
 def _normalize_key_combo(combo: str) -> str:
-    cleaned = combo.strip().replace(" ", "")
+    cleaned = combo.strip().strip("`\"'").rstrip("}]>;,").replace(" ", "")
     aliases = {
         "cmd": "win",
         "super": "win",
         "meta": "win",
         "windows": "win",
         "winleft": "win",
-        "winright": "rwin",
+        "winright": "win",
+        "lwin": "win",
+        "rwin": "win",
         "control": "ctrl",
+        "lctrl": "ctrl",
+        "rctrl": "ctrl",
+        "lalt": "alt",
+        "ralt": "alt",
+        "lshift": "shift",
+        "rshift": "shift",
+        "menu": "alt",
         "return": "enter",
         "escape": "esc",
         "back": "backspace",
@@ -692,6 +695,7 @@ class StreamingDSLParser:
                     delta = action.text[self._emitted_say_len :]
                     self._emitted_say_len = len(action.text)
                     self.on_say_delta(delta, action.text)
+                self._emitted_say_len = 0
             self.actions.append(action)
             if self.on_action:
                 self.on_action(action)

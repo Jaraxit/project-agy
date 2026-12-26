@@ -339,6 +339,7 @@ def _encode_mp4(frames: Sequence[Image.Image], width: int, height: int, fps: int
     cmd = [
         ffmpeg_exe,
         "-y",
+        "-loglevel", "error",
         "-f", "rawvideo",
         "-vcodec", "rawvideo",
         "-pix_fmt", "rgb24",
@@ -357,6 +358,9 @@ def _encode_mp4(frames: Sequence[Image.Image], width: int, height: int, fps: int
         "-movflags", "+faststart",
         str(tmp_path),
     ]
+    proc: subprocess.Popen[bytes] | None = None
+    stderr_chunks: list[bytes] = []
+    err_thread: threading.Thread | None = None
     try:
         proc = subprocess.Popen(
             cmd,
@@ -365,14 +369,30 @@ def _encode_mp4(frames: Sequence[Image.Image], width: int, height: int, fps: int
             stderr=subprocess.PIPE,
             creationflags=_CREATE_NO_WINDOW,
         )
+
+        def _drain_stderr() -> None:
+            assert proc is not None and proc.stderr is not None
+            try:
+                while True:
+                    chunk = proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    if sum(len(c) for c in stderr_chunks) < 16384:
+                        stderr_chunks.append(chunk)
+            except Exception:
+                pass
+
+        err_thread = threading.Thread(target=_drain_stderr, name="agydive-ffmpeg-stderr", daemon=True)
+        err_thread.start()
+
         assert proc.stdin is not None
         for im in frames:
             proc.stdin.write(im.tobytes())
         proc.stdin.close()
-        stderr = proc.stderr.read() if proc.stderr is not None else b""
-        if proc.stderr is not None:
-            proc.stderr.close()
-        rc = proc.wait(timeout=15.0)
+        rc = proc.wait(timeout=20.0)
+        if err_thread is not None:
+            err_thread.join(timeout=1.0)
+        stderr = b"".join(stderr_chunks)
         if rc != 0 or not tmp_path.is_file() or tmp_path.stat().st_size == 0:
             _log.warning("ffmpeg timelapse failed (rc=%s): %s", rc, stderr.decode("utf-8", "replace")[:200])
             try:
@@ -384,16 +404,25 @@ def _encode_mp4(frames: Sequence[Image.Image], width: int, height: int, fps: int
         return True
     except Exception as exc:
         _log.warning("ffmpeg timelapse exception: %s", exc)
-        try:
-            if "proc" in locals() and proc.stderr is not None:
-                proc.stderr.close()
-        except Exception:
-            pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
         return False
+    finally:
+        if proc is not None:
+            for stream in (proc.stdin, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
 
 
 def _encode_gif(frames: Sequence[Image.Image], fps: int, out_path: Path) -> bool:

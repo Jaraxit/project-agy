@@ -134,20 +134,23 @@ class CloudflareTunnelManager:
         tmp = dest.with_suffix(".exe.part")
         log.info("Downloading cloudflared to %s ...", dest)
         req = urllib.request.Request(_CF_URL, headers={"User-Agent": "ProjectAGY/2.2"})
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            with open(tmp, "wb") as out:
-                while True:
-                    if cancel_ev.is_set():
-                        raise InterruptedError("Tunnel start cancelled during download")
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-        if cancel_ev.is_set():
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                with open(tmp, "wb") as out:
+                    while True:
+                        if cancel_ev.is_set():
+                            raise InterruptedError("Tunnel start cancelled during download")
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+            if cancel_ev.is_set():
+                raise InterruptedError("Tunnel start cancelled during download")
+            os.replace(tmp, dest)
+            return dest
+        except Exception:
             tmp.unlink(missing_ok=True)
-            raise InterruptedError("Tunnel start cancelled during download")
-        os.replace(tmp, dest)
-        return dest
+            raise
 
     def _worker(self, gen: int, cancel_ev: threading.Event) -> None:
         proc: subprocess.Popen[str] | None = None
@@ -201,39 +204,52 @@ class CloudflareTunnelManager:
                     found_url = m.group(0).rstrip("/")
                     if watchdog is not None:
                         watchdog.cancel()
+                    emit_url = ""
                     with self._lock:
                         if cancel_ev.is_set() or self._run_gen != gen:
                             break
                         self._url = found_url
                         self._last_emitted_url = found_url
                         self._state = "running"
-                    log.info("Cloudflare Tunnel live: %s", found_url)
-                    if self.on_url:
-                        try:
-                            self.on_url(found_url)
-                        except Exception:
-                            pass
+                        emit_url = found_url
+                    log.info("Cloudflare Tunnel live: %s", emit_url)
+                    if self.on_url and not cancel_ev.is_set():
+                        with self._lock:
+                            still_live = (self._run_gen == gen and self._url == emit_url)
+                        if still_live:
+                            try:
+                                self.on_url(emit_url)
+                            except Exception:
+                                pass
 
             if watchdog is not None:
                 watchdog.cancel()
             rc = proc.wait()
             if timed_out.is_set() and not found_url:
                 raise TimeoutError("Timed out waiting for trycloudflare.com URL")
+            clear_cb = False
             with self._lock:
                 if self._run_gen == gen and self._proc is proc:
                     self._proc = None
+                    was_running = self._state == "running"
                     if cancel_ev.is_set():
                         self._state = "stopped"
                         self._url = ""
-                    elif self._state == "running":
+                    elif was_running:
                         self._state = "stopped"
                         self._url = ""
+                        clear_cb = True
                     elif rc != 0:
                         self._state = "error"
                         self._error = f"cloudflared exited with code {rc}"
                     else:
                         self._state = "stopped"
                         self._url = ""
+            if clear_cb and self.on_url:
+                try:
+                    self.on_url("")
+                except Exception:
+                    pass
         except InterruptedError:
             with self._lock:
                 if self._run_gen == gen:

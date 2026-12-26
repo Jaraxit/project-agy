@@ -28,7 +28,8 @@ function readConfig() {
 
 function getHubInfo() {
   const cfg = readConfig();
-  const port = Number(cfg.port) > 0 && Number(cfg.port) <= 65535 ? Number(cfg.port) : 8765;
+  const rawPort = Number(cfg.port);
+  const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 8765;
   const theme = String(cfg.theme || cfg.edition || "agy").toLowerCase() === "agystorm" ? "agystorm" : "agy";
   const accent = theme === "agystorm" ? "#7A14FF" : "#E61C1D";
   return { port, url: `http://127.0.0.1:${port}/`, healthUrl: `http://127.0.0.1:${port}/health`, theme, accent };
@@ -38,7 +39,7 @@ function checkHealth(url, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const req = http.get(url, { timeout: timeoutMs }, (res) => {
       res.resume();
-      resolve(res.statusCode >= 200 && res.statusCode < 500);
+      resolve(res.statusCode >= 200 && res.statusCode < 300);
     });
     req.on("timeout", () => {
       req.destroy();
@@ -56,6 +57,7 @@ function spawnBackendIfAvailable() {
         detached: true,
         stdio: "ignore",
       });
+      child.on("error", () => {});
       child.unref();
       return true;
     }
@@ -182,25 +184,33 @@ async function createMainWindow() {
     },
   });
 
+  const allowedOrigin = new URL(hub.url).origin;
+  const isLocalOrigin = (rawUrl) => {
+    try {
+      return new URL(rawUrl).origin === allowedOrigin;
+    } catch {
+      return false;
+    }
+  };
+  const openSafeExternal = (rawUrl) => {
+    try {
+      const p = new URL(rawUrl).protocol;
+      if (p === "http:" || p === "https:") {
+        shell.openExternal(rawUrl).catch(() => {});
+      }
+    } catch {}
+  };
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(`http://127.0.0.1:${hub.port}`) || url.startsWith(`http://localhost:${hub.port}`)) {
-      return { action: "allow" };
-    }
-    if (url.startsWith("http://") || url.startsWith("https://")) {
-      shell.openExternal(url);
-    }
+    if (isLocalOrigin(url)) return { action: "allow" };
+    openSafeExternal(url);
     return { action: "deny" };
   });
 
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    const isLocal =
-      url.startsWith(`http://127.0.0.1:${hub.port}`) ||
-      url.startsWith(`http://localhost:${hub.port}`) ||
-      url.startsWith("data:");
-    if (!isLocal && (url.startsWith("http://") || url.startsWith("https://"))) {
-      event.preventDefault();
-      shell.openExternal(url);
-    }
+    if (isLocalOrigin(url) || url.startsWith("data:")) return;
+    event.preventDefault();
+    openSafeExternal(url);
   });
 
   mainWindow.webContents.on("before-input-event", (event, input) => {
@@ -252,7 +262,9 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady().then(createMainWindow);
+  app.whenReady().then(createMainWindow).catch(() => {
+    app.quit();
+  });
 
   app.on("before-quit", () => {
     isQuitting = true;

@@ -835,11 +835,15 @@ class UnifiedVoiceEngine:
 
     def _handle_frame(self, frame: np.ndarray) -> None:
         # Fast wake reaction (~340 ms vs ~950 ms) while keeping full pause tolerance for active commands.
-        self.vad.config.end_silence_ms = (
+        target_end_ms = (
             float(self.config.wake_end_silence_ms)
             if self._need_wake_gate()
             else float(self.config.end_silence_ms)
         )
+        if hasattr(self.vad, "set_end_silence_ms"):
+            self.vad.set_end_silence_ms(target_end_ms)
+        else:
+            self.vad.config.end_silence_ms = target_end_ms
         if self._mode == "ptt":
             rms = float(np.sqrt(np.mean(frame * frame))) if frame.size else 0.0
             level = self.vad._update_level(rms)

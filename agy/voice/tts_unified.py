@@ -346,7 +346,7 @@ class UnifiedTTS:
     def _detect_lang_code(text: str) -> str:
         cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
         lat = sum(1 for ch in text if ("a" <= ch.lower() <= "z"))
-        return "en" if lat > cyr * 1.5 and lat >= 3 else "ru"
+        return "en" if (cyr == 0 and lat >= 3) or (lat > cyr * 4 and cyr <= 2 and lat >= 6) else "ru"
 
     # ------------------------------------------------------------------
     # Backend 1: Local offline sherpa_onnx + Piper Dmitri
@@ -707,11 +707,13 @@ class UnifiedTTS:
                 return
             self._active_stream = stream
 
-        self._set_speaking(True)
+        started_speaking = False
         try:
             with AUDIO_IO_LOCK:
                 if self._is_cancelled(gen):
                     return
+                self._set_speaking(True)
+                started_speaking = True
                 stream.start()
             pos = 0
             while pos < audio.size and not self._is_cancelled(gen):
@@ -747,7 +749,7 @@ class UnifiedTTS:
             if stream_registered:
                 register_output_stream_active(-1)
             self._last_tts_end_monotonic = time.monotonic()
-            if self._current_gen() == gen:
+            if started_speaking or self._current_gen() == gen:
                 self._set_speaking(False)
 
     def _worker_loop(self) -> None:
