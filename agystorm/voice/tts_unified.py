@@ -1,10 +1,8 @@
-"""Unified 3-tier TTS engine with voice/rate honoring and sub-5 ms barge-in abort.
+"""Unified 3-tier offline TTS engine with voice/rate honoring and sub-5 ms barge-in abort.
 
 Synthesis chain (`provider="auto"`):
-  1. `local_piper`: Offline `sherpa_onnx` + Piper Dmitri resolved from `<models_dir>`
-     (~30-100 ms, zero network, strips espeak `(en)`/`(ru)` markers, honors `rate` via `speed`!).
-  2. `edge`: `edge_tts` (`ru-RU-SvetlanaNeural`, `ru-RU-DmitryNeural`, `en-US-AndrewNeural`, ...)
-     decoded in memory via pure-ctypes Windows Media Foundation (zero ffmpeg / PyAV).
+  1. `silero`: Offline `Silero TTS v5_ru` (`baya` / `kseniya` / `xenia`, 48 kHz CPU, ~350 ms warm).
+  2. `local_piper`: Offline `sherpa_onnx` + Piper (`ru_RU-irina-medium` / `ru_RU-dmitri-medium`, ~30–100 ms).
   3. `sapi`: Windows SAPI5 (`SpMemoryStream` -> float32 PCM) honoring voice hint and rate.
 
 Playback uses a dedicated chunked `sounddevice.OutputStream` (~20 ms blocks) so `stop()` aborts
@@ -13,7 +11,6 @@ in <5 ms without interfering with active microphone capture.
 
 from __future__ import annotations
 
-import asyncio
 import ctypes
 from collections import deque
 from dataclasses import dataclass
@@ -30,7 +27,6 @@ import numpy as np
 
 from .audio_utils import (
     clean_text_for_speech,
-    decode_mp3_to_pcm_windows,
     discover_local_piper_assets,
     encode_wav_bytes,
     rate_to_speed_factor,
@@ -46,52 +42,17 @@ _ESPEAK_LOCK = threading.Lock()
 _ESPEAK_LIB: Any = None
 
 
-def _run_coro_sync(coro: Any, timeout_s: float) -> Any:
-    """Run an async coroutine safely whether or not an asyncio event loop is active."""
-    try:
-        asyncio.get_running_loop()
-        in_loop = True
-    except RuntimeError:
-        in_loop = False
-
-    if not in_loop:
-        return asyncio.run(asyncio.wait_for(coro, timeout=timeout_s))
-
-    result_box: list[Any] = []
-    error_box: list[BaseException] = []
-
-    def _runner() -> None:
-        try:
-            result_box.append(asyncio.run(asyncio.wait_for(coro, timeout=timeout_s)))
-        except BaseException as exc:
-            error_box.append(exc)
-
-    t = threading.Thread(target=_runner, name="agy-voice-edge-loop", daemon=True)
-    t.start()
-    t.join(timeout=timeout_s + 1.5)
-    if error_box:
-        raise error_box[0]
-    if not result_box:
-        raise TimeoutError(f"edge_tts timed out after {timeout_s:.1f}s")
-    return result_box[0]
-
-
 @dataclass(slots=True)
 class TTSConfig:
     silent: bool = False
-    provider: str = "local_piper"  # "auto" | "silero" | "local_piper" | "edge" | "sapi"
-    voice: str = "ru_RU-irina-medium"
+    provider: str = "silero"  # "auto" | "silero" | "local_piper" | "sapi"
+    voice: str = "baya"
     rate: str = "+0%"
     sapi_voice_hint: str = "Irina"
     volume: float = 0.9
     max_chars: int = 240
     output_device: int | str | None = None
     models_dir: str | None = None
-    edge_timeout_s: float = 4.0
-    edge_retries: int = 2
-    edge_total_budget_s: float = 5.0
-    edge_fail_threshold: int = 2
-    edge_cooldown_s: float = 45.0
 
 
 @dataclass(slots=True)
@@ -120,7 +81,7 @@ class UnifiedTTS:
 
         self._silent: bool = bool(self.config.silent)
         self._provider: str = self._normalize_provider(self.config.provider)
-        self._voice: str = self.config.voice or "ru-RU-SvetlanaNeural"
+        self._voice: str = self.config.voice or "baya"
         self._rate: str = self._normalize_rate(self.config.rate)
 
         self._speaking: bool = False
@@ -129,11 +90,6 @@ class UnifiedTTS:
         self._gen_lock = threading.Lock()
         self._next_utt_id: int = 0
 
-        # Edge TTS circuit breaker (prevents 22s stalls when Microsoft throttles/drops 1006)
-        self._edge_cb_lock = threading.Lock()
-        self._edge_fail_streak: int = 0
-        self._edge_cooldown_until: float = 0.0
-        self._edge_last_error: str = ""
         self._last_provider_used: str = ""
         self._last_play_error: str = ""
 
@@ -172,14 +128,15 @@ class UnifiedTTS:
             "piper": "local_piper",
             "local": "local_piper",
             "local_piper": "local_piper",
-            "edge": "edge",
-            "edge_tts": "edge",
             "sapi": "sapi",
             "sapi5": "sapi",
         }
-        if p not in aliases:
-            raise ValueError(f"Unsupported TTS provider: {provider!r} (expected auto|silero|local_piper|edge|sapi)")
-        return aliases[p]
+        if p in aliases:
+            return aliases[p]
+        # Legacy removed cloud providers fall back cleanly to offline auto routing.
+        if p in ("edge", "edge_tts"):
+            return "auto"
+        raise ValueError(f"Unsupported TTS provider: {provider!r} (expected auto|silero|local_piper|sapi)")
 
     @staticmethod
     def _normalize_rate(rate: str | float | int | None) -> str:
@@ -238,32 +195,6 @@ class UnifiedTTS:
         with self._spoken_lock:
             return [txt for ts, txt in self._recent_spoken if ts >= cutoff]
 
-    def _edge_circuit_open(self) -> tuple[bool, float]:
-        with self._edge_cb_lock:
-            rem = self._edge_cooldown_until - time.monotonic()
-            return (rem > 0.0, max(0.0, rem))
-
-    def _edge_record_success(self) -> None:
-        with self._edge_cb_lock:
-            self._edge_fail_streak = 0
-            self._edge_cooldown_until = 0.0
-            self._edge_last_error = ""
-
-    def _edge_record_failure(self, err: str) -> bool:
-        """Record Edge failure; return True if circuit breaker just opened."""
-        with self._edge_cb_lock:
-            self._edge_fail_streak += 1
-            self._edge_last_error = str(err or "edge_error")
-            thresh = max(1, int(self.config.edge_fail_threshold))
-            if self._edge_fail_streak >= thresh:
-                self._edge_cooldown_until = time.monotonic() + max(5.0, float(self.config.edge_cooldown_s))
-                return True
-            return False
-
-    def reset_edge_circuit(self) -> None:
-        """Clear Edge TTS cooldown so the next call probes Microsoft Edge immediately."""
-        self._edge_record_success()
-
     def set_silent(self, silent: bool) -> None:
         self._silent = bool(silent)
         self.config.silent = self._silent
@@ -287,10 +218,6 @@ class UnifiedTTS:
 
     def status(self) -> dict[str, Any]:
         assets = self._piper_assets or discover_local_piper_assets(self.config.models_dir)
-        cb_open, cb_rem = self._edge_circuit_open()
-        with self._edge_cb_lock:
-            fail_streak = self._edge_fail_streak
-            edge_err = self._edge_last_error
         return {
             "silent": self._silent,
             "provider": self._provider,
@@ -301,12 +228,6 @@ class UnifiedTTS:
             "synthesizing": self._synthesizing,
             "last_provider_used": self._last_provider_used,
             "last_play_error": self._last_play_error,
-            "edge_circuit_open": cb_open,
-            "edge_cooldown_remaining_s": round(cb_rem, 1),
-            "edge_fail_streak": fail_streak,
-            "edge_last_error": edge_err,
-            "edge_timeout_s": self.config.edge_timeout_s,
-            "edge_total_budget_s": self.config.edge_total_budget_s,
             "local_piper_assets": bool(assets),
             "local_piper_loaded": self._piper_engine is not None,
             "local_piper_load_ms": round(self._piper_load_ms, 1),
@@ -495,7 +416,7 @@ class UnifiedTTS:
             raise RuntimeError(self._piper_error or "Local Piper unavailable")
         import sherpa_onnx
 
-        # Honor explicit English voice request (e.g. en-US-AndrewNeural) or English text
+        # Honor explicit English voice request or English text
         lang = "en" if (voice.lower().startswith("en") or self._detect_lang_code(text) == "en") else "ru"
         speed = rate_to_speed_factor(rate, default=1.0)
         raw_parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()] or [text]
@@ -519,7 +440,7 @@ class UnifiedTTS:
                         sentences.append([ord(c) for c in joined])
             if not sentences:
                 return SynthesizedAudio(
-                    np.zeros(0, dtype=np.float32), 22050, "local_piper", 0.0, 0.0, text, "ru_RU-irina-medium", rate
+                    np.zeros(0, dtype=np.float32), 22050, "local_piper", 0.0, 0.0, text, "ru-RU-dmitri-medium", rate
                 )
             gcfg = sherpa_onnx.GenerationConfig()
             gcfg.sid = 0
@@ -530,10 +451,10 @@ class UnifiedTTS:
         samples = np.asarray(audio.samples, dtype=np.float32)
         sr = int(audio.sample_rate)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return SynthesizedAudio(samples, sr, "local_piper", elapsed_ms, 0.0, text, "ru_RU-irina-medium", rate)
+        return SynthesizedAudio(samples, sr, "local_piper", elapsed_ms, 0.0, text, "ru-RU-dmitri-medium", rate)
 
     # ------------------------------------------------------------------
-    # Backend 2: edge_tts + Windows Media Foundation MP3 -> PCM decoder
+    # Backend 2: Offline Silero TTS v5_ru (CPU, 48 kHz)
     # ------------------------------------------------------------------
 
     def _synthesize_silero(self, text: str, *, voice: str, rate: str) -> SynthesizedAudio:
@@ -573,109 +494,6 @@ class UnifiedTTS:
             rate=rate,
         )
 
-    def _resolve_edge_voice(self, text: str, requested_voice: str) -> str:
-        v = (requested_voice or self._voice or "ru-RU-DmitryNeural").strip()
-        low = v.lower()
-        # Clean shorthand aliases -> exact Microsoft neural voices
-        aliases = {
-            "svetlana": "ru-RU-SvetlanaNeural",
-            "ru-ru-svetlananeural": "ru-RU-SvetlanaNeural",
-            "dmitry": "ru-RU-DmitryNeural",
-            "dmitri": "ru-RU-DmitryNeural",
-            "ru-ru-dmitryneural": "ru-RU-DmitryNeural",
-            "ru-ru-dmitri-medium": "ru-RU-DmitryNeural",
-            "andrew": "en-US-AndrewNeural",
-            "en-us-andrewneural": "en-US-AndrewNeural",
-        }
-        resolved = aliases.get(low, v)
-        if self._detect_lang_code(text) == "en" and resolved.lower().startswith("ru-"):
-            return "en-US-AndrewNeural"
-        return resolved
-
-    def _synthesize_edge(
-        self,
-        text: str,
-        *,
-        voice: str,
-        rate: str,
-        cancel_gen: int | None = None,
-    ) -> SynthesizedAudio:
-        import edge_tts
-
-        resolved_voice = self._resolve_edge_voice(text, voice)
-        resolved_rate = self._normalize_rate(rate)
-
-        async def _fetch_mp3() -> bytes:
-            comm = edge_tts.Communicate(text, voice=resolved_voice, rate=resolved_rate)
-            chunks: list[bytes] = []
-            async for msg in comm.stream():
-                if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                    return b""
-                if msg["type"] == "audio":
-                    chunks.append(msg["data"])
-            return b"".join(chunks)
-
-        t0 = time.perf_counter()
-        mp3_bytes = b""
-        last_err: Exception | None = None
-        attempts = max(1, int(self.config.edge_retries))
-        total_budget = max(1.0, float(self.config.edge_total_budget_s))
-        wall_deadline = time.monotonic() + total_budget
-        for attempt in range(attempts):
-            if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                return SynthesizedAudio(
-                    np.zeros(0, dtype=np.float32), 24000, "edge", 0.0, 0.0, text, resolved_voice, resolved_rate
-                )
-            rem = wall_deadline - time.monotonic()
-            if rem <= 0.15:
-                if last_err is None:
-                    last_err = TimeoutError(f"edge_tts total budget exhausted ({total_budget:.1f}s)")
-                break
-            req_timeout = max(0.5, min(float(self.config.edge_timeout_s), rem))
-            try:
-                mp3_bytes = _run_coro_sync(_fetch_mp3(), req_timeout)
-                # Re-check cancellation BEFORE raising empty-audio warning or tripping circuit breaker!
-                if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                    return SynthesizedAudio(
-                        np.zeros(0, dtype=np.float32), 24000, "edge", 0.0, 0.0, text, resolved_voice, resolved_rate
-                    )
-                if mp3_bytes:
-                    break
-                last_err = RuntimeError("edge_tts returned empty audio")
-            except Exception as exc:
-                if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                    return SynthesizedAudio(
-                        np.zeros(0, dtype=np.float32), 24000, "edge", 0.0, 0.0, text, resolved_voice, resolved_rate
-                    )
-                last_err = exc
-                if attempt + 1 < attempts:
-                    backoff_s = min(0.25 * (attempt + 1), max(0.0, wall_deadline - time.monotonic() - 0.5))
-                    log.debug(
-                        "edge_tts attempt %d/%d failed (%s); retrying in %.2fs",
-                        attempt + 1, attempts, exc, backoff_s,
-                    )
-                    deadline = time.monotonic() + backoff_s
-                    while time.monotonic() < deadline:
-                        if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                            return SynthesizedAudio(
-                                np.zeros(0, dtype=np.float32), 24000, "edge", 0.0, 0.0, text, resolved_voice, resolved_rate
-                            )
-                        time.sleep(0.05)
-        if not mp3_bytes:
-            if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                return SynthesizedAudio(
-                    np.zeros(0, dtype=np.float32), 24000, "edge", 0.0, 0.0, text, resolved_voice, resolved_rate
-                )
-            if last_err is not None:
-                raise last_err
-            raise RuntimeError("edge_tts returned empty audio")
-
-        td = time.perf_counter()
-        pcm, sr = decode_mp3_to_pcm_windows(mp3_bytes)
-        decode_ms = (time.perf_counter() - td) * 1000.0
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return SynthesizedAudio(pcm, sr, "edge", elapsed_ms, decode_ms, text, resolved_voice, resolved_rate)
-
     # ------------------------------------------------------------------
     # Backend 3: Windows SAPI5 SpMemoryStream -> PCM
     # ------------------------------------------------------------------
@@ -686,10 +504,10 @@ class UnifiedTTS:
 
         speed = rate_to_speed_factor(rate, default=1.0)
         v_low = (voice or "").lower()
-        is_en = v_low.startswith("en") or "andrew" in v_low or self._detect_lang_code(text) == "en"
+        is_en = v_low.startswith("en") or self._detect_lang_code(text) == "en"
 
-        if "svetlana" in v_low or "irina" in v_low:
-            hint_order = ["irina", "svetlana", "russian"]
+        if "irina" in v_low:
+            hint_order = ["irina", "russian"]
         elif "dmitr" in v_low or "pavel" in v_low:
             hint_order = ["pavel", "dmitr", "irina", "russian"]
         else:
@@ -755,7 +573,7 @@ class UnifiedTTS:
     ) -> SynthesizedAudio:
         """Synthesize text directly to mono float32 PCM honoring voice/rate/provider."""
         cleaned = clean_text_for_speech(text, max_chars=self.config.max_chars)
-        use_voice = (voice or self._voice or "ru-RU-DmitryNeural").strip()
+        use_voice = (voice or self._voice or "baya").strip()
         use_rate = self._normalize_rate(rate if rate is not None else self._rate)
         if not cleaned:
             return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, "none", 0.0, 0.0, "", use_voice, use_rate)
@@ -763,37 +581,23 @@ class UnifiedTTS:
         req = self._normalize_provider(provider or self._provider)
         if req == "silero":
             chain = ["silero", "local_piper", "sapi"]
-        elif req == "edge":
-            # Honor Edge first (with transient retry), falling back to Silero/Piper/SAPI.
-            chain = ["edge", "silero", "sapi", "local_piper"]
         elif req == "auto":
             if use_voice.lower().startswith("silero") or use_voice.lower() in ("baya", "kseniya", "xenia", "aidar", "eugene"):
                 chain = ["silero", "local_piper", "sapi"]
-            elif "svetlana" in use_voice.lower():
-                chain = ["silero", "edge", "sapi", "local_piper"]
             else:
                 chain = ["local_piper", "silero", "sapi"]
         else:
             chain = [req]
 
         errors: list[str] = []
-        edge_cb_open, edge_cb_rem = self._edge_circuit_open()
         for name in chain:
             if cancel_gen is not None and self._is_cancelled(cancel_gen):
                 return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, name, 0.0, 0.0, cleaned, use_voice, use_rate)
-            if name == "edge" and edge_cb_open and len(chain) > 1:
-                log.debug("TTS edge circuit open (%.1fs left); skipping straight to fallback", edge_cb_rem)
-                errors.append(f"edge: cooldown ({edge_cb_rem:.1f}s remaining)")
-                continue
             try:
                 if name == "silero":
                     res = self._synthesize_silero(cleaned, voice=use_voice, rate=use_rate)
                 elif name == "local_piper":
                     res = self._synthesize_piper(cleaned, voice=use_voice, rate=use_rate)
-                elif name == "edge":
-                    res = self._synthesize_edge(cleaned, voice=use_voice, rate=use_rate, cancel_gen=cancel_gen)
-                    if cancel_gen is None or not self._is_cancelled(cancel_gen):
-                        self._edge_record_success()
                 elif name == "sapi":
                     res = self._synthesize_sapi(cleaned, voice=use_voice, rate=use_rate)
                 else:
@@ -806,18 +610,8 @@ class UnifiedTTS:
             except Exception as exc:
                 if cancel_gen is not None and self._is_cancelled(cancel_gen):
                     return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, name, 0.0, 0.0, cleaned, use_voice, use_rate)
-                err_msg = str(exc).strip() or f"{type(exc).__name__} (timeout/no details)"
-                if name == "edge":
-                    opened = self._edge_record_failure(err_msg)
-                    if opened:
-                        log.warning(
-                            "TTS provider edge failed (%s); circuit open for %.0fs -> fast fallback",
-                            err_msg, float(self.config.edge_cooldown_s),
-                        )
-                    else:
-                        log.warning("TTS provider edge failed: %s", err_msg)
-                else:
-                    log.warning("TTS provider %s failed: %s", name, err_msg)
+                err_msg = str(exc).strip() or f"{type(exc).__name__}"
+                log.warning("TTS provider %s failed: %s", name, err_msg)
                 errors.append(f"{name}: {err_msg}")
 
         raise RuntimeError("All TTS providers failed: " + " | ".join(errors))

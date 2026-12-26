@@ -83,7 +83,7 @@ def _test_imports_and_discovery() -> dict[str, Any]:
     add_nvidia_dll_dirs()
     stubbed = stub_pyav_if_missing()
     mods: dict[str, Any] = {}
-    for name in ("numpy", "sounddevice", "ctranslate2", "faster_whisper", "sherpa_onnx", "edge_tts", "win32com"):
+    for name in ("numpy", "sounddevice", "ctranslate2", "faster_whisper", "sherpa_onnx", "torch", "win32com"):
         try:
             m = __import__(name)
             mods[name] = {"ok": True, "version": str(getattr(m, "__version__", "?"))}
@@ -519,24 +519,13 @@ def _test_silero_and_denoiser(clip_samples: np.ndarray | None, clip_sr: int) -> 
 
 
 def _bench_tts(no_network: bool) -> tuple[dict[str, Any], np.ndarray | None, int]:
-    tts = UnifiedTTS(TTSConfig(silent=True, provider="auto", voice="ru-RU-DmitryNeural", rate="+8%"))
+    tts = UnifiedTTS(TTSConfig(silent=True, provider="auto", voice="baya", rate="+0%"))
     silent_gate_ok = tts.speak("Должно быть тихо.") is False
-
-    # Check voice routing logic without network
-    sv_resolved = tts._resolve_edge_voice("Привет, я Невада.", "ru-RU-SvetlanaNeural")
-    dm_resolved = tts._resolve_edge_voice("Привет, я Антигравити.", "ru-RU-DmitryNeural")
-    en_resolved = tts._resolve_edge_voice("Hello world.", "ru-RU-SvetlanaNeural")
-    en_explicit = tts._resolve_edge_voice("Hello world.", "en-US-AndrewNeural")
-    voice_routing_ok = (
-        sv_resolved == "ru-RU-SvetlanaNeural"
-        and dm_resolved == "ru-RU-DmitryNeural"
-        and en_resolved == "en-US-AndrewNeural"
-        and en_explicit == "en-US-AndrewNeural"
-    )
+    legacy_fallback_ok = tts._normalize_provider("edge") == "auto"
 
     out: dict[str, Any] = {
         "silent_gate_ok": silent_gate_ok,
-        "voice_routing_ok": voice_routing_ok,
+        "legacy_fallback_ok": legacy_fallback_ok,
         "providers": {},
     }
     clip_samples: np.ndarray | None = None
@@ -574,7 +563,7 @@ def _bench_tts(no_network: bool) -> tuple[dict[str, Any], np.ndarray | None, int
 
     # 2) Windows SAPI5
     try:
-        sp = tts.synthesize(TEST_PHRASE, voice="ru-RU-SvetlanaNeural", rate="+10%", provider="sapi")
+        sp = tts.synthesize(TEST_PHRASE, voice="baya", rate="+10%", provider="sapi")
         sp_wav, sp_used = tts.synthesize_wav_bytes(SHORT_CONFIRM, provider="sapi")
         out["providers"]["sapi"] = {
             "ok": sp.samples.size > 0 and sp_used == "sapi" and len(sp_wav) > 44,
@@ -587,73 +576,10 @@ def _bench_tts(no_network: bool) -> tuple[dict[str, Any], np.ndarray | None, int
     except Exception as exc:
         out["providers"]["sapi"] = {"ok": False, "error": str(exc)}
 
-    # 3) Edge TTS + Media Foundation decode
-    if no_network:
-        out["providers"]["edge"] = {"skipped": True}
-    else:
-        try:
-            e_sv = tts.synthesize(SHORT_CONFIRM, voice="ru-RU-SvetlanaNeural", rate="+8%", provider="edge")
-            out["providers"]["edge"] = {
-                "ok": e_sv.samples.size > 0 and e_sv.provider in ("edge", "sapi", "local_piper") and (
-                    e_sv.voice == "ru-RU-SvetlanaNeural" if e_sv.provider == "edge" else True
-                ),
-                "provider_used": e_sv.provider,
-                "total_ms": round(e_sv.elapsed_ms, 1),
-                "mf_decode_ms": round(e_sv.decode_ms, 1),
-                "voice_used": e_sv.voice,
-                "rate_used": e_sv.rate,
-                "sample_rate": e_sv.sample_rate,
-            }
-        except Exception as exc:
-            out["providers"]["edge"] = {"ok": False, "error": str(exc)}
-
-    # 4) Edge circuit breaker + wall-clock budget + cancel-doesn't-trip-CB (NO 22s hang!)
-    cb_tts = UnifiedTTS(TTSConfig(
-        silent=True, provider="edge", voice="ru-RU-SvetlanaNeural", rate="+8%",
-        edge_timeout_s=0.8, edge_retries=2, edge_total_budget_s=1.2,
-        edge_fail_threshold=2, edge_cooldown_s=30.0,
-    ))
-    call_count = {"edge": 0}
-    def _fail_edge(*args: Any, **kwargs: Any) -> Any:
-        call_count["edge"] += 1
-        raise RuntimeError("simulated ConnectionClosedBeforeAudio 1006")
-    cb_tts._synthesize_edge = _fail_edge  # type: ignore[method-assign]
-    # Pre-cancelled call must NOT invoke Edge or trip circuit breaker!
-    stale_gen = cb_tts._current_gen()
-    cb_tts.stop()
-    cb_tts.synthesize("Отменённая фраза.", provider="edge", cancel_gen=stale_gen)
-    cancel_clean = call_count["edge"] == 0 and cb_tts.status()["edge_fail_streak"] == 0
-
-    t_fb1 = time.perf_counter()
-    fb1 = cb_tts.synthesize("Проверка отката один.", provider="edge")
-    fb1_ms = (time.perf_counter() - t_fb1) * 1000.0
-    fb2 = cb_tts.synthesize("Проверка отката два.", provider="edge")
-    # 3rd call must skip Edge immediately (circuit open!)
-    t_fb3 = time.perf_counter()
-    fb3 = cb_tts.synthesize("Проверка быстрого отката.", provider="edge")
-    fb3_ms = (time.perf_counter() - t_fb3) * 1000.0
-    cb_ok = (
-        cancel_clean
-        and fb1.provider == "sapi" and fb2.provider == "sapi" and fb3.provider == "sapi"
-        and call_count["edge"] == 2  # skipped on 3rd call!
-        and cb_tts.status()["edge_circuit_open"] is True
-        and fb1_ms < 2500.0 and fb3_ms < 1000.0
-    )
-    out["edge_circuit_breaker"] = {
-        "ok": cb_ok,
-        "cancel_clean": cancel_clean,
-        "edge_calls": call_count["edge"],
-        "fb1_ms": round(fb1_ms, 1),
-        "fb3_fast_ms": round(fb3_ms, 1),
-        "fallback_provider": fb3.provider,
-    }
-    cb_tts.close()
-
     out["stop_ms"] = round(tts.stop(), 3)
     out["ok"] = (
         silent_gate_ok
-        and voice_routing_ok
-        and cb_ok
+        and legacy_fallback_ok
         and out["stop_ms"] < 5.0
         and all(v.get("ok", v.get("skipped", False)) for v in out["providers"].values())
     )
@@ -730,16 +656,14 @@ def _test_engine_api(clip_samples: np.ndarray | None, clip_sr: int) -> dict[str,
             bus_events.append((topic, payload))
 
     eng = UnifiedVoiceEngine(
-        VoiceConfig(stt_engine="smart", tts_provider="edge", silent=True, wake_enabled=True, mic_watchdog_enabled=False),
+        VoiceConfig(stt_engine="smart", tts_provider="silero", silent=True, wake_enabled=True, mic_watchdog_enabled=False),
         event_bus=_FakeBus(),
     )
     smart_eff = eng._effective_command_engine()
     pref_ok = (
-        eng.tts.provider == "edge"
-        and eng.tts.voice == "ru-RU-SvetlanaNeural"
-        and eng.tts.rate == "+8%"
-        and eng.tts.config.edge_retries >= 2
-        and eng.tts.config.edge_total_budget_s <= 6.0
+        eng.tts.provider == "silero"
+        and eng.tts.voice == "baya"
+        and eng.tts.rate == "+0%"
         and eng.is_speaking is False
         and eng.is_tts_busy is False
     )
@@ -761,8 +685,8 @@ def _test_engine_api(clip_samples: np.ndarray | None, clip_sr: int) -> dict[str,
     eng.on_level(lambda lv: seen["level"].append(lv))
     eng.on_interrupt(lambda ms: seen["interrupt"].append(ms))
 
-    eng.set_voice("ru-RU-SvetlanaNeural")
-    eng.set_rate("+8%")
+    eng.set_voice("baya")
+    eng.set_rate("+0%")
     eng.set_tts_provider("local_piper")
     eng.set_stt_engine("gigaam")
     eng.pause_wake(True)
@@ -849,7 +773,7 @@ def _test_engine_api(clip_samples: np.ndarray | None, clip_sr: int) -> dict[str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Project AGY unified voice engine self-test")
-    parser.add_argument("--no-network", action="store_true", help="Skip online edge_tts check")
+    parser.add_argument("--no-network", action="store_true", help="Skip network checks")
     parser.add_argument("--skip-whisper", action="store_true", help="Skip Whisper CUDA benchmark")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     args = parser.parse_args(argv)

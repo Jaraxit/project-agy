@@ -205,8 +205,8 @@ class TestConfig(unittest.TestCase):
             cfg.gaming_mode = True
             cfg.wake_enabled = False
             cfg.stt_engine = "gigaam"
-            cfg.tts_provider = "edge"
-            cfg.voice_name = "ru-RU-SvetlanaNeural"
+            cfg.tts_provider = "local_piper"
+            cfg.voice_name = "ru_RU-irina-medium"
             cfg.active_actor = "agydive"
             cfg.overlay_enabled = False
             cfg.models_dir = tmp
@@ -216,8 +216,8 @@ class TestConfig(unittest.TestCase):
             self.assertTrue(cfg.gamingMode)
             self.assertFalse(cfg.wakeEnabled)
             self.assertEqual(cfg.sttEngine, "gigaam")
-            self.assertEqual(cfg.ttsProvider, "edge")
-            self.assertEqual(cfg.voiceName, "ru-RU-SvetlanaNeural")
+            self.assertEqual(cfg.ttsProvider, "local_piper")
+            self.assertEqual(cfg.voiceName, "ru_RU-irina-medium")
             self.assertEqual(cfg.activeActor, "agydive")
             self.assertFalse(cfg.overlayEnabled)
             self.assertEqual(cfg.models_dir, Path(tmp))

@@ -106,9 +106,9 @@ class _FakeVoice:
         self.silent = False
         self.gaming = False
         self.stt_engine = "smart"
-        self.tts_provider = "local_piper"
-        self.voice_name = "ru-RU-DmitryNeural"
-        self.rate = "+6%"
+        self.tts_provider = "silero"
+        self.voice_name = "baya"
+        self.rate = "+0%"
         self.interrupted = 0
 
     def health(self) -> dict:
@@ -301,10 +301,10 @@ class TestBridgeIntegration(unittest.TestCase):
             agydive_mode="auto",
             allow_pc_commands=True,
             workspace_dir=str(data_dir),
-            voice_name="ru-RU-DmitryNeural",
-            voice_rate="+6%",
+            voice_name="baya",
+            voice_rate="+0%",
             stt_engine="smart",
-            tts_provider="local_piper",
+            tts_provider="silero",
             language="ru-RU",
             public_url="",
             active_conversation_id="",
@@ -991,7 +991,7 @@ class TestOverhaulRegressions(unittest.TestCase):
                 LOGS_DIR=data_dir / "logs",
                 SCREENSHOTS_DIR=data_dir / "screenshots",
             )
-            # Minimal config omitting voice defaults -> verify user defaults ru-RU-SvetlanaNeural / +8% / edge
+            # Minimal config omitting voice defaults -> verify offline defaults baya / +0% / silero
             cfg = SimpleNamespace(
                 port=self.PORT,
                 host="127.0.0.1",
@@ -1028,9 +1028,9 @@ class TestOverhaulRegressions(unittest.TestCase):
             try:
                 base = f"http://127.0.0.1:{self.PORT}"
                 st = json.loads(urllib.request.urlopen(f"{base}/api/status", timeout=5).read().decode("utf-8"))
-                self.assertEqual(st["config"]["voiceName"], "ru-RU-SvetlanaNeural")
-                self.assertEqual(st["config"]["voiceRate"], "+8%")
-                self.assertEqual(st["config"]["ttsProvider"], "edge")
+                self.assertEqual(st["config"]["voiceName"], "baya")
+                self.assertEqual(st["config"]["voiceRate"], "+0%")
+                self.assertEqual(st["config"]["ttsProvider"], "silero")
                 self.assertEqual(st["config"]["chatModel"], "gemini-helium-low")
                 self.assertEqual(st["config"]["voiceModel"], "gemini-helium-low")
 

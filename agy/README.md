@@ -20,7 +20,7 @@ Project AGY/
 │   ├── state.py              # SingleInstanceMutex (Local\ProjectAGY_SingleInstance_v1), runtime.json, safe PID stop
 │   ├── chimes.py             # Неблокирующий pure-Python PCM-синтезатор сигналов (60–180 мс)
 │   └── tray.py               # Win32 ctypes Shell_NotifyIconW иконка в трее + контекстное меню
-├── voice/                    # Единый голосовой движок (GigaAM v3 + Whisper large-v3 CUDA + Silero VAD + GTCRN + Svetlana/SAPI/Piper)
+├── voice/                    # Единый голосовой движок (GigaAM v3 + Whisper large-v3 CUDA + Silero VAD + GTCRN + Silero v5/Piper/SAPI)
 ├── nevada/                   # Мозг Nevada (ACP client, защищённый desktop bridge, router, таймеры)
 ├── agydive/                  # Визуальный агент AgyDive (engine, agent, 5-слойный overlay)
 ├── bridge/                   # Starlette HTTP/WS Bridge Server + Web Control Center (:8765)
@@ -51,7 +51,7 @@ Project AGY/
 | **GigaAM v3 int8 ONNX** (`sherpa_onnx`, из Nevada) | Wake-word и **Игровой режим** | CPU | ~243 мс | **0 МБ** | Бесплатно, оффлайн, отлично понимает русский и англицизмы |
 | **Whisper large-v3** (`faster-whisper` `cuda/float16`, `beam_size=5`) | Активные команды, стриминг, телефон | CUDA (RTX 4060) | ~815 мс | ~3.9 ГБ | Максимальная точность RU+EN (WER `26.7%` vs `42.1%` у turbo), `Silero VAD` + адаптивный шумодав `GTCRN` |
 | **Smart Mode** (`sttEngine="smart"`, по умолчанию) | Оба вместе | CPU → CUDA | Минимальная | Динамическая | GigaAM слушает wake в фоне; WASAPI 48kHz 2ch; Whisper `large-v3` распознаёт команды |
-| **Edge TTS** (`ru-RU-SvetlanaNeural +8%`) | TTS по умолчанию (`ttsProvider="edge"`) | Интернет | ~880 мс | 0 МБ | Основной голос Невады, 3 автоповтора + фоллбэк `SAPI Irina → local_piper` |
+| **Silero TTS v5** (`baya`, `kseniya`, `xenia`) | TTS по умолчанию (`ttsProvider="silero"`) | CPU (оффлайн) | ~350 мс | 0 МБ | Основной голос, фоллбэк `local_piper → sapi` |
 | **Local Piper Dmitri** (`sherpa_onnx` + `espeak-ng`) | Оффлайн-резерв (`ttsProvider="local_piper"`) | CPU | ~44–100 мс | 0 МБ | Мгновенно, полностью оффлайн |
 | **Windows SAPI5 Irina** | Аварийный резерв | CPU | ~29 мс | 0 МБ | Всегда доступен в Windows без интернета и моделей |
 

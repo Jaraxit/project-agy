@@ -36,13 +36,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _TIMELAPSE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(mp4|gif)$", re.IGNORECASE)
 
 AVAILABLE_VOICES = [
-    {"id": "baya", "label": "Бая (Silero v5 RU, оффлайн, основная)", "lang": "ru-RU"},
+    {"id": "baya", "label": "Бая (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
     {"id": "kseniya", "label": "Ксения (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
     {"id": "xenia", "label": "Xenia (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
-    {"id": "ru_RU-dmitri-medium", "label": "Дмитрий (Локальный Piper, оффлайн)", "lang": "ru-RU"},
-    {"id": "ru-RU-SvetlanaNeural", "label": "Светлана (Edge Neural RU, нестабильно)", "lang": "ru-RU"},
-    {"id": "ru-RU-DmitryNeural", "label": "Дмитрий (Edge Neural RU, нестабильно)", "lang": "ru-RU"},
-    {"id": "en-US-AndrewNeural", "label": "Andrew (Edge Neural EN)", "lang": "en-US"},
+    {"id": "ru_RU-irina-medium", "label": "Ирина (Piper RU, оффлайн / AGYstorm)", "lang": "ru-RU"},
+    {"id": "ru_RU-dmitri-medium", "label": "Дмитрий (Piper RU, оффлайн)", "lang": "ru-RU"},
 ]
 
 
@@ -597,7 +595,7 @@ class BridgeServer:
                     else (
                         tts.get("local_piper_loaded")
                         or tts.get("local_piper_assets")
-                        or tts.get("provider") in ("edge", "sapi")
+                        or tts.get("provider") in ("silero", "sapi")
                     )
                 )
                 raw["sttReady"] = stt_ready

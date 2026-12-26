@@ -51,26 +51,26 @@ from .wake import WakeResult, WakeWordDetector
 log = logging.getLogger("project_agy.voice")
 
 VALID_STT_ENGINES = {"smart", "whisper_turbo", "whisper_large_v3", "gigaam"}
-VALID_TTS_PROVIDERS = {"auto", "silero", "local_piper", "edge", "sapi"}
+VALID_TTS_PROVIDERS = {"auto", "silero", "local_piper", "sapi"}
 
 
 @dataclass(slots=True)
 class VoiceConfig:
     models_dir: str | None = None
     # STT routing
-    stt_engine: str = "gigaam"  # "smart" (large-v3 fp16 + GigaAM verify) | "whisper_large_v3" | "whisper_turbo" | "gigaam"
+    stt_engine: str = "smart"  # "smart" (large-v3 fp16 + GigaAM verify) | "whisper_large_v3" | "whisper_turbo" | "gigaam"
     language: str = "ru"  # "ru" | "auto" (ru/uk/en) | "en" | "uk"
-    whisper_device: str = "cpu"  # "auto" | "cuda" | "cpu"
-    whisper_compute_type: str = "int8"
-    beam_size_final: int = 1
+    whisper_device: str = "auto"  # "auto" | "cuda" | "cpu"
+    whisper_compute_type: str = "auto"
+    beam_size_final: int = 5
     initial_prompt: str = DEFAULT_INITIAL_PROMPT
     hotwords: str = DEFAULT_HOTWORDS
     gaming_mode: bool = False
     unload_whisper_on_gaming: bool = True
-    refine_wake_with_whisper: bool = False
+    refine_wake_with_whisper: bool = True
     use_silero_gate: bool = True
-    adaptive_denoise: bool = False
-    dual_pass_verify: bool = False
+    adaptive_denoise: bool = True
+    dual_pass_verify: bool = True
     prefer_wasapi: bool = True
     # Live VAD / streaming
     mode: str = "vad"  # "vad" | "ptt"
@@ -95,8 +95,8 @@ class VoiceConfig:
     personal_vocab_path: str | None = None
     active_listen_timeout_s: float = 9.0
     # TTS (default: offline Silero TTS v5_ru 'baya' — fast ~350ms CPU, zero timeouts)
-    tts_provider: str = "local_piper"  # "auto" | "silero" | "local_piper" | "edge" | "sapi"
-    voice: str = "ru_RU-irina-medium"
+    tts_provider: str = "silero"  # "auto" | "silero" | "local_piper" | "sapi"
+    voice: str = "baya"
     rate: str = "+0%"
     silent: bool = False
     tts_volume: float = 0.9
@@ -105,7 +105,7 @@ class VoiceConfig:
     input_device: int | str | None = None
     output_device: int | str | None = None
     mic_watchdog_enabled: bool = True
-    gigaam_threads: int = field(default_factory=lambda: min(3, max(1, (os.cpu_count() or 4) - 1)))
+    gigaam_threads: int = field(default_factory=lambda: min(6, max(2, os.cpu_count() or 4)))
 
 
 class UnifiedVoiceEngine:

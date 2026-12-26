@@ -497,7 +497,7 @@ class ProjectAgyApp:
             def _on_speech_start() -> None:
                 # Only interrupt audibly playing TTS (real barge-in is already gated by
                 # UnifiedVoiceEngine.barge_in_guard). Calling stop_speaking() unconditionally
-                # here previously cancelled queued edge_tts synthesis during chimes/noise!
+                # here previously cancelled queued TTS synthesis during chimes/noise.
                 tts_obj = getattr(self.voice, "tts", None)
                 is_audible = bool(
                     getattr(self.voice, "is_speaking", False)

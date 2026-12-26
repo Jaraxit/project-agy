@@ -4,7 +4,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
-## [2.1.4] - 2026-12-26 *(local build; not yet pushed to `main` source)*
+## [2.1.4] - 2026-12-26
 
 ### Removed
 - **Edge TTS completely removed** across `Project AGY`, `Project AGYstorm`, and `AgyPhone`:

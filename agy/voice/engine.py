@@ -51,7 +51,7 @@ from .wake import WakeResult, WakeWordDetector
 log = logging.getLogger("project_agy.voice")
 
 VALID_STT_ENGINES = {"smart", "whisper_turbo", "whisper_large_v3", "gigaam"}
-VALID_TTS_PROVIDERS = {"auto", "silero", "local_piper", "edge", "sapi"}
+VALID_TTS_PROVIDERS = {"auto", "silero", "local_piper", "sapi"}
 
 
 @dataclass(slots=True)
@@ -95,7 +95,7 @@ class VoiceConfig:
     personal_vocab_path: str | None = None
     active_listen_timeout_s: float = 9.0
     # TTS (default: offline Silero TTS v5_ru 'baya' — fast ~350ms CPU, zero timeouts)
-    tts_provider: str = "silero"  # "auto" | "silero" | "local_piper" | "edge" | "sapi"
+    tts_provider: str = "silero"  # "auto" | "silero" | "local_piper" | "sapi"
     voice: str = "baya"
     rate: str = "+0%"
     silent: bool = False
