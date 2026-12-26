@@ -4,6 +4,17 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.8.1] - 2026-12-26
+
+### Changed
+- **AgyDive Direct Launch & Fewer Confirmations (`agydive/agent/orchestrator.py`, `agydive/agent/fast_path.py`):**
+  - Updated `SYSTEM_PROMPT_RU` so `AgyDive` always launches apps directly via `LAUNCH` (`mspaint.exe`, `notepad.exe`, `calc.exe`, `explorer.exe`, `chrome.exe`, `taskmgr.exe`, `ms-settings:`) or `FOCUS`/GUI clicks and actively avoids confirmation-triggering shortcuts (`KEY win+r`, `KEY win+x`, `KEY alt+f4`, `KEY ctrl+q`, `LAUNCH cmd/powershell/pwsh/regedit`).
+  - Added a soft safety redirect (up to 2 nudges per turn) when the model attempts `KEY win+r` / `KEY win+x`: instead of interrupting the user with a yes/no prompt, `AgyDive` tells the model to use `LAUNCH` / Start menu directly (while preserving `SafetyGate`'s strict `needs_confirm=True` for `win+r` and all high-risk/destructive checks).
+  - Added `mspaint`, `mspaint.exe`, and `паинт` fast-path aliases.
+  - Bumped `AgyHub` badge to `v2.2.8.1` (`AgyPhone.apk` remains `2.2.8`).
+
+---
+
 ## [2.2.8] - 2026-12-26
 
 ### Fixed

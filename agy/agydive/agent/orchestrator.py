@@ -71,8 +71,13 @@ SYSTEM_PROMPT_RU = (
     "SCROLL x y dy | TYPE txt | KEY combo | ZOOM x y | VOL v | LAUNCH app | FOCUS win | WATCH [с] | ASK msg | DONE\n"
     "TYPE=Unicode(любая раскладка). CIRCLE/INFINITY r — в долях высоты 0..500 (идеальный круг на 16:9). "
     "Текст в Paint: DRAG широкую рамку(не CLICK), TYPE фразой без Enter на каждом слове; шрифт/размер меняй до ввода.\n"
+    "ЗАПУСК ПРИЛОЖЕНИЙ: ВСЕГДА используй LAUNCH (mspaint.exe, notepad.exe, calc.exe, explorer.exe, chrome.exe, taskmgr.exe, ms-settings:) "
+    "или FOCUS win / клик по ярлыку/меню Пуск. "
+    "ИЗБЕГАЙ подтверждений (да/нет): НЕ вызывай KEY win+r, KEY win+x, KEY ctrl+q, KEY alt+f4, LAUNCH cmd/powershell/pwsh/regedit, "
+    "если пользователь прямо этого не просил — закрывай окна кликом по крестику, а программы запускай напрямую через LAUNCH.\n"
     "Длинный список->SCROLL -40/PageDown. Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
-    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/WATCH/DONE. Опасно->ASK. Мелко->ZOOM.\n"
+    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/WATCH/DONE. "
+    "ASK ТОЛЬКО при реально опасных действиях (удаление навсегда, оплата, пароли, перезагрузка, потеря несохранённого). Мелко->ZOOM.\n"
     "Советы: перед слепым поиском учитывай UI-структуру окна и текст ошибок; при ожидании загрузки/рендера/нового задания используй WATCH вместо раннего DONE."
 )
 
@@ -1794,6 +1799,23 @@ class AgyDiveApp:
         if not decision.allowed:
             self._trace("SKIP", f"{action.verb} blocked: {decision.reason}")
             if decision.needs_confirm:
+                # Redirect avoidable confirmation-triggering shortcuts (Win+R / Win+X) into safe LAUNCH/GUI feedback
+                # instead of interrupting the user with a yes/no prompt.
+                avoidable_combo = (
+                    action.verb == "KEY"
+                    and _hotkey_tokens(action.text) in (frozenset({"win", "r"}), frozenset({"win", "x"}))
+                )
+                if avoidable_combo and step_state is not None:
+                    cnt = int(step_state.get("soft_safety_redirects", 0))
+                    if cnt < 2:
+                        step_state["soft_safety_redirects"] = cnt + 1
+                        hint = (
+                            f"AVOIDED KEY {action.text}: это требует разрешения (да/нет). "
+                            "Вместо Win+R/Win+X сразу используй LAUNCH mspaint.exe / notepad.exe / calc.exe / explorer.exe / chrome.exe / ms-settings: или клик по меню Пуск!"
+                        )
+                        self._note_step_action(step_state, hint)
+                        self._trace("REDIRECT", hint)
+                        return False
                 self._handle_ask(action, frame, decision.reason)
             else:
                 if self.overlay is not None:
