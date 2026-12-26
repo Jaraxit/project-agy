@@ -81,6 +81,7 @@ class AppConfig:
     settle_delay_ms: int = 90
     cursor_glide_ms: int = 55
     fast_path_enabled: bool = True
+    uia_context_enabled: bool = True
     trace_logs: bool = True
 
     # Adaptive capture profiles (v2: 800x450@q52 = -25% faster vs 960p; --turbo = 640x360@q52)

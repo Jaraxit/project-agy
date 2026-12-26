@@ -62,6 +62,7 @@ from .events import (
 )
 from .gemini_direct import GeminiDirectClient
 from .safety import SafetyGate, _hotkey_tokens
+from .uia_context import UiaContextReader
 
 SYSTEM_PROMPT_RU = (
     "Ты — AgyDive. Без размышлений и markdown, только DSL. Координаты 0..1000.\n"
@@ -75,6 +76,8 @@ SYSTEM_PROMPT_RU = (
     "Не очищай весь холст (ctrl+a + delete) ради мелкой правки; при ошибке делай 1–2 ctrl+z, а не массовый откат.\n"
     "ТОЧНОСТЬ И СКОРОСТЬ: в редакторах текста/таблицах используй Shift+Left/Right, Ctrl+A, Home/End; "
     "при выборе цвета/шрифта/меню проверяй открытие панели и результат на следующем скриншоте. "
+    "ГИБРИД [UIA]: если в запросе есть блок [UIA] (точный текст, выделение, разметка [B]/[I], шрифт/размер/цвет, переключатели ON/OFF), "
+    "ДОВЕРЯЙ [UIA] вместо догадок по пикселям — не нажимай B/ctrl+b на уже жирном символе и не переключай то, что уже в нужном состоянии. "
     "Не повторяй одно и то же действие, если экран не изменился — смени координаты, используй ZOOM или другой способ.\n"
     "Если поисковик показал капчу — НЕ обходи её; открой другой поисковик (DuckDuckGo / Bing) или спроси пользователя через ASK.\n"
     "ЗАПУСК ПРИЛОЖЕНИЙ: ВСЕГДА используй LAUNCH (mspaint.exe, notepad.exe, calc.exe, explorer.exe, chrome.exe, taskmgr.exe, ms-settings:) "
@@ -84,7 +87,8 @@ SYSTEM_PROMPT_RU = (
     "Длинный список->SCROLL -40/PageDown. Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
     "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/WATCH/DONE. "
     "ASK ТОЛЬКО при реально опасных действиях (удаление навсегда, оплата, пароли, перезагрузка, потеря несохранённого). Мелко->ZOOM.\n"
-    "Советы: перед слепым поиском учитывай UI-структуру окна и текст ошибок; при ожидании загрузки/рендера/нового задания используй WATCH вместо раннего DONE."
+    "Советы: перед слепым поиском учитывай UI-структуру окна и текст ошибок; при ожидании загрузки/рендера/нового задания используй WATCH вместо раннего DONE. "
+    "НЕ вызывай WATCH после обычного ввода текста или клика в мгновенном интерфейсе — просто продолжай на следующем шаге."
 )
 
 _CONTINUOUS_GOAL_RE = re.compile(
@@ -382,6 +386,11 @@ class AgyDiveApp:
         self.backend: VisionBackend = backend or _build_default_backend(
             self.config, on_status=self._on_backend_status
         )
+        self.uia: UiaContextReader | None = (
+            UiaContextReader(enabled=bool(getattr(self.config, "uia_context_enabled", True)))
+            if self._owns_backend
+            else None
+        )
 
         self._turn_queue: queue.Queue[tuple[str, Mode | None] | None] = queue.Queue()
         self._worker_thread: threading.Thread | None = None
@@ -486,6 +495,14 @@ class AgyDiveApp:
 
         threads.append(threading.Thread(target=_warm_backend, name="warm-backend", daemon=True))
         threads.append(threading.Thread(target=_warm_capture, name="warm-capture", daemon=True))
+        if self.uia is not None and self.uia.enabled:
+            def _warm_uia() -> None:
+                try:
+                    self.uia.start()
+                except Exception:
+                    pass
+
+            threads.append(threading.Thread(target=_warm_uia, name="warm-uia", daemon=True))
         if self.voice is not None and self._owns_voice:
             def _warm_voice() -> None:
                 try:
@@ -570,6 +587,12 @@ class AgyDiveApp:
         if self._owns_backend:
             try:
                 self.backend.close()
+            except Exception:
+                pass
+
+        if self.uia is not None:
+            try:
+                self.uia.stop()
             except Exception:
                 pass
 
@@ -959,6 +982,7 @@ class AgyDiveApp:
         correction_guard: bool = False,
         recent_history: list[str] | None = None,
         loop_warning: str = "",
+        uia_context: str = "",
     ) -> str:
         parts: list[str] = []
         if include_system:
@@ -978,6 +1002,8 @@ class AgyDiveApp:
             )
         if frame.foreground_title:
             parts.append(f"Окно: {frame.foreground_title[:80]}")
+        if uia_context:
+            parts.append(uia_context)
         if steering_note:
             parts.append(f"Уточнение пользователя во время выполнения задачи «{user_prompt}»: {steering_note}")
         elif step_idx == 0:
@@ -1165,6 +1191,7 @@ class AgyDiveApp:
             self._turn_history = turn_history
         last_action_sig = ""
         same_noop_streak = 0
+        watch_timeout_streak = 0
         clean_progress_streak = 0
         steps_since_rotate = 0
         self._soft_safety_redirects_turn = 0
@@ -1252,6 +1279,16 @@ class AgyDiveApp:
                 )
                 zoom_center = None
 
+                uia_block = ""
+                if self.uia is not None and self.uia.enabled:
+                    try:
+                        uia_block = self.uia.snapshot_text(frame.orig_width, frame.orig_height)
+                    except Exception:
+                        uia_block = ""
+                    if uia_block:
+                        first_ln = uia_block.splitlines()[0][:90]
+                        self._trace("UIA", f"{len(uia_block)}c {first_ln}")
+
                 if self.config.direct_gemini and getattr(self.backend, "name", "") == "gemini_direct":
                     use_model = self.config.direct_gemini_model
                 elif escalated_mode and self.config.escalation_model:
@@ -1284,6 +1321,7 @@ class AgyDiveApp:
                     correction_guard=is_correction,
                     recent_history=list(turn_history),
                     loop_warning=loop_warning,
+                    uia_context=uia_block,
                 )
                 if pending_steering:
                     clean = f"{clean}. Уточнение: {pending_steering}"
@@ -1683,12 +1721,28 @@ class AgyDiveApp:
                     if woke and (self._steer_event.is_set() or not self._abort_event.is_set()) and not self._shutdown_event.is_set():
                         if self._steer_event.is_set():
                             self._abort_event.clear()
+                        watch_timeout_streak = 0
                         unchanged_streak = 0
                         empty_retries = 0
                         escalated_mode = False
                         dense_mode = False
                         loop_warning = ""
                         prev_action_note = "Предыдущий этап завершён; экран обновился — проверь новое задание и продолжай."
+                        prev_error_note = ""
+                        step_idx += 1
+                        continue
+                    if (
+                        is_continuous
+                        and not self._abort_event.is_set()
+                        and not self._shutdown_event.is_set()
+                        and watch_timeout_streak < 1
+                    ):
+                        watch_timeout_streak += 1
+                        loop_warning = (
+                            "WATCH ИСТЁК (экран не изменился): вероятно, проверка уже выполнилась или ввод не сработал. "
+                            "Проверь скриншот и блок [UIA], исправь действие и НЕ вызывай WATCH без реальной загрузки!"
+                        )
+                        prev_action_note = "WATCH завершился по таймауту без изменений экрана."
                         prev_error_note = ""
                         step_idx += 1
                         continue

@@ -4,6 +4,22 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.3.1] - 2026-12-26
+
+### Added
+- **Hybrid `Vision + Windows UIA` Text & Formatting Reader (`agydive/agent/uia_context.py`, `agydive/agent/config.py`, `agydive/agent/orchestrator.py`):**
+  - Zero-dependency persistent background PowerShell STA worker (`UIAutomationClient`, loaded once at startup, `~55 ms` per snapshot on Chrome `contenteditable` with zero browser flags and zero CDP).
+  - Streams a compact `[UIA]` context block alongside screenshots: focused element type/name, exact text bounded strictly inside the active control, inline formatting runs (`[B]...[/B]`, `[I]...[/I]`), caret/selection range with `FontWeight` (`B=ON/OFF`), `IsItalic`, `FontName`, `FontSize`, hex color, and nearby toolbar `TogglePattern` states (`ON/OFF` + normalized coords).
+  - Masks password fields (`IsPassword=true` → `<password>`), gracefully returns empty on games/canvas/non-Windows/timeouts, skips expensive char-stepping on read-only pages, and adds `uia_context_enabled: bool = True` toggle in `AppConfig`.
+  - Updated `SYSTEM_PROMPT_RU` so `AgyDive` trusts `[UIA]` over pixel guesses before clicking stateful toggles (e.g. `B` / `ctrl+b`).
+  - Verified on real 27-rule multi-step stress test with **visible crimson `AgyDive` overlay** (`overlay=True`, `exclude_from_capture=True`): `41` live `[UIA]` snapshots with `0` errors, **`Rule 1 → 9` in `12.5 s`**, **`Rule 11 → 25` in `58.3 s`** (faster than `v2.2.9.1` `61.9 s`, `exp4` `146.1 s`, and `v2.3.0` `93.0 s`), reaching **`19/27` (`Rule 26`) in `185.0 s`** (`41` steps vs `100` steps / `457.9 s` in `v2.3.0` — **`2.48×` faster**, zero bold-toggle oscillation).
+
+### Fixed
+- **`WATCH` Timeout Aborting Continuous Tasks (`agydive/agent/orchestrator.py`):** Added single-timeout recovery (`watch_timeout_streak < 1`) in `continuous=True` mode so a silent `WATCH` timeout returns control to the model with a `[UIA]` diagnostic nudge instead of prematurely terminating the entire multi-step run, and instructed the model not to call `WATCH` after instant text input/clicks.
+- **Unit Tests (`agydive/agent/test_agent.py`):** Added `TestUiaContext` covering mixed bold/italic run collapsing, selection formatting, password masking, noise filtering, and prompt injection (`32/32 OK`).
+
+---
+
 ## [2.3.0] - 2026-12-26
 
 ### Added & Improved — `AgyDive` Universal Upgrades

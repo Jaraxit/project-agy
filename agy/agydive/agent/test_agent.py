@@ -1388,5 +1388,84 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app2.stop()
 
 
+class TestUiaContext(unittest.TestCase):
+    """Tests for compact UIA formatting, run collapsing, privacy masking, and prompt injection."""
+
+    def test_format_mixed_runs_selection_and_toggles(self) -> None:
+        from agydive.agent.uia_context import format_uia_snapshot
+
+        snap = {
+            "ok": True,
+            "controlType": "Group",
+            "name": "Editor",
+            "isPassword": False,
+            "text": "abcde",
+            "textLen": 5,
+            "docFont": "Georgia",
+            "docSize": 15,
+            "runs": [
+                {"t": "a", "b": False, "i": False},
+                {"t": "bc", "b": True, "i": False},
+                {"t": "d", "b": False, "i": True},
+                {"t": "e", "b": True, "i": True},
+            ],
+            "selection": {
+                "start": 1,
+                "end": 2,
+                "text": "b",
+                "bold": True,
+                "italic": False,
+                "font": "Georgia",
+                "size": 15,
+                "color": "#161616",
+            },
+            "toggles": [{"name": "Bold", "state": "On", "x": 312, "y": 290}],
+        }
+        out = format_uia_snapshot(snap)
+        self.assertIn('[UIA] Фокус: Group "Editor"', out)
+        self.assertIn("a[B]bc[/B][I]d[/I][BI]e[/BI]", out)
+        self.assertIn('Выделение[1..2]: "b" B=ON I=OFF font=Georgia size=15 color=#161616', out)
+        self.assertIn("Bold=ON(312,290)", out)
+
+    def test_password_masked_and_noise_skipped(self) -> None:
+        from agydive.agent.uia_context import format_uia_snapshot
+
+        pwd_out = format_uia_snapshot(
+            {"ok": True, "controlType": "Edit", "name": "Password", "isPassword": True, "text": "secret123"}
+        )
+        self.assertIn("<password>", pwd_out)
+        self.assertNotIn("secret123", pwd_out)
+        self.assertEqual(format_uia_snapshot({"ok": True, "controlType": "Pane", "name": ""}), "")
+        self.assertEqual(format_uia_snapshot({"ok": False}), "")
+        self.assertEqual(format_uia_snapshot(None), "")
+
+    def test_orchestrator_injects_uia_context_into_prompt(self) -> None:
+        app, _, _, be, _, _ = TestOrchestratorMockE2E()._make_app([["SAY Готово\nDONE\n"]])
+        seen: list[str] = []
+        orig_ps = be.prompt_stream
+
+        def _spy(prompt_text: str, **kw: object):
+            seen.append(prompt_text)
+            return orig_ps(prompt_text, **kw)
+
+        be.prompt_stream = _spy
+
+        class _FakeUia:
+            enabled = True
+
+            def snapshot_text(self, w: int, h: int) -> str:
+                return '[UIA] Выделение[0..1]: "a" B=ON'
+
+            def stop(self) -> None:
+                pass
+
+        app.uia = _FakeUia()  # type: ignore[assignment]
+        try:
+            app.run_turn("Проверь текст")
+            self.assertTrue(any('[UIA] Выделение[0..1]: "a" B=ON' in p for p in seen))
+        finally:
+            app.stop()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
