@@ -133,11 +133,13 @@ class BridgeConnectionService : Service() {
             voiceName: String? = null,
             ttsProvider: String? = null,
             target: String? = null,
-            pcSilent: Boolean? = null
+            pcSilent: Boolean? = null,
+            assistantName: String? = null
         ) = sendCommand(context, CMD_UPDATE_SETTINGS) {
             if (voiceName != null) putExtra("voiceName", voiceName)
             if (ttsProvider != null) putExtra("ttsProvider", ttsProvider)
             if (target != null) putExtra("target", target)
+            if (!assistantName.isNullOrBlank()) putExtra("assistantName", assistantName.trim())
             if (pcSilent != null) {
                 putExtra("hasPcSilent", true)
                 putExtra("pcSilent", pcSilent)
@@ -324,6 +326,8 @@ class BridgeConnectionService : Service() {
                     payload.put("ttsProvider", p)
                 }
                 if (!t.isNullOrEmpty()) payload.put("target", t)
+                val aName = intent.getStringExtra("assistantName")
+                if (!aName.isNullOrBlank()) payload.put("assistantName", aName.trim())
                 if (intent.getBooleanExtra("hasPcSilent", false)) {
                     payload.put("pcSilent", intent.getBooleanExtra("pcSilent", false))
                 }
@@ -810,6 +814,8 @@ class BridgeConnectionService : Service() {
             val sttEngine = optStr("sttEngine", "stt_engine", default = cur.sttEngine)
             val ttsProvider = optStr("ttsProvider", "tts_provider", default = cur.ttsProvider)
             val voiceName = optStr("voiceName", "voice_name", default = cur.voiceName)
+            val assistantName = optStr("assistantName", "assistant_name", default = cur.assistantName)
+                .trim().ifEmpty { cur.assistantName }
             val activeActor = if (activeRaw != null) {
                 ActorId.fromWire(activeRaw, activeRaw == "nevada" && pcSilent)
             } else cur.activeActor
@@ -820,7 +826,8 @@ class BridgeConnectionService : Service() {
                 sttEngine = sttEngine,
                 ttsProvider = ttsProvider,
                 voiceName = voiceName,
-                activeActor = activeActor
+                activeActor = activeActor,
+                assistantName = assistantName
             )
         }
     }

@@ -755,7 +755,17 @@ class TestNevadaController(unittest.TestCase):
             r_on = ctrl.handle_command("тихий режим", source="voice")
             self.assertTrue(r_on["ok"])
             self.assertTrue(ident.snapshot()["silent"])
-            self.assertEqual(ident.snapshot()["chain_label"], "NEVADA (ТИХО)")
+            self.assertEqual(ident.snapshot()["chain_label"], "AGYQUICKTASK")
+
+            # Custom assistant name must NOT claim to be Nevada in whoami/status/prompt!
+            ctrl.set_assistant_name("Ария")
+            r_who = ctrl.handle_command("кто ты", source="text", silent=True)
+            self.assertIn("Ария", r_who["reply"])
+            self.assertNotIn("Невада", r_who["reply"])
+            r_st = ctrl.handle_command("статус", source="text", silent=True)
+            self.assertIn("Ария", r_st["reply"])
+            self.assertIn("AgyQuickTask", r_st["reply"])
+            self.assertNotIn("Невада", r_st["reply"])
 
             # RUN_PS with inline `| SAY:` executes PS without piping to SAY:
             r_ps = ctrl.handle_command("сделай тест", source="voice", silent=True)

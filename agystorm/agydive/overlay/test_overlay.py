@@ -112,25 +112,25 @@ class OverlayRenderTests(unittest.TestCase):
 
         draw = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
         font = load_font("bold", 15)
-        chain = "PHONE → NEVADA (ТИХО) → AGYDIVE"
+        chain = "PHONE → AGYQUICKTASK → AGYDIVE"
         # Even in a tight budget, rightmost active actor AGYDIVE MUST stay intact!
         tight = _fit_chain_badge(draw, chain, font, 160)
         self.assertTrue(tight.endswith("AGYDIVE"), f"Lost rightmost actor in {tight!r}")
         # Bubble header with long chain + status + latency + POINT chip renders wider cleanly
         b = render_bubble(
-            "Нашла кнопку настроек звука — подсвечиваю её оранжевой рамкой.",
+            "Нашла кнопку настроек звука — подсвечиваю её рамкой.",
             status="Подсказка",
             action="POINT",
             latency_ms=310,
             actor="agydive",
             silent=True,
-            chain_label="NEVADA (ТИХО) → AGYDIVE",
+            chain_label="AGYQUICKTASK → AGYDIVE",
             scale=1.5,
         )
         self.assertEqual(b.mode, "RGBA")
         self.assertIsNotNone(b.getbbox())
         # Verify narrow header drops secondary status before clipping active actor
-        hdr = _fit_bubble_header_status(draw, "NEVADA (ТИХО) → AGYDIVE", "Подсказка", font, 210)
+        hdr = _fit_bubble_header_status(draw, "AGYQUICKTASK → AGYDIVE", "Подсказка", font, 210)
         self.assertTrue(hdr.endswith("AGYDIVE"), f"Header clipped active actor: {hdr!r}")
 
     def test_annotations_arrow_ripple_trail_render(self) -> None:
@@ -403,7 +403,7 @@ class OverlayControllerLiveTests(unittest.TestCase):
             mode=OverlayMode.GUIDE,
             actor="agydive",
             silent=True,
-            chain_label="PHONE → NEVADA (ТИХО) → AGYDIVE",
+            chain_label="PHONE → AGYQUICKTASK → AGYDIVE",
             input_text="Привет мир тест",
             input_focused=True,
             caret_pos=15,

@@ -93,6 +93,7 @@ fun GlobalActorBanner(
     agentStatus: String = "",
     modifier: Modifier = Modifier
 ) {
+    val s = LocalStrings.current
     val activeActor = identity.effectiveActor
     val accent by animateColorAsState(
         targetValue = activeActor.accentColor(),
@@ -107,12 +108,12 @@ fun GlobalActorBanner(
     val liveStatus = when (connectionState) {
         ConnectionState.CONNECTED -> agentStatus.ifBlank {
             identity.state.ifBlank {
-                identity.task.ifBlank { "В сети · готов" }
+                identity.task.ifBlank { s.ready }
             }
         }
-        ConnectionState.CONNECTING -> "Подключаюсь${if (activeHost.isNotBlank()) " · ${activeHost.removePrefix("http://").removePrefix("https://")}" else "..."}"
-        ConnectionState.AUTH_ERROR -> "Нужна привязка по QR"
-        ConnectionState.DISCONNECTED -> connectionError.ifBlank { "Нет связи с ПК" }
+        ConnectionState.CONNECTING -> s.connectingHost(activeHost.removePrefix("http://").removePrefix("https://"))
+        ConnectionState.AUTH_ERROR -> s.needsQrPairing
+        ConnectionState.DISCONNECTED -> connectionError.ifBlank { s.noPcLink }
     }
 
     Box(
@@ -165,27 +166,13 @@ fun GlobalActorBanner(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (runtimeSettings.pcSilent) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color(0xFF64748B).copy(alpha = 0.3f)
-                        ) {
-                            Text(
-                                text = "ПК ТИХО",
-                                color = Color(0xFFCBD5E1),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
                     if (runtimeSettings.gamingMode) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = WarnAmber.copy(alpha = 0.24f)
                         ) {
                             Text(
-                                text = "GAME",
+                                text = s.gameTag,
                                 color = WarnAmber,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
@@ -226,7 +213,6 @@ fun QuickModeSwitcherBar(
     val haptic = LocalHapticFeedback.current
     val items = listOf(
         ActorId.ANTIGRAVITY,
-        ActorId.NEVADA,
         ActorId.NEVADA_SILENT,
         ActorId.AGYDIVE
     )
@@ -237,11 +223,12 @@ fun QuickModeSwitcherBar(
             .background(SurfaceDark.copy(alpha = 0.92f))
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         items.forEach { actor ->
-            val selected = selectedTarget.equals(actor.wireId, ignoreCase = true)
+            val selected = selectedTarget.equals(actor.wireId, ignoreCase = true) ||
+                (actor == ActorId.NEVADA_SILENT && selectedTarget.equals("nevada", ignoreCase = true))
             val color = actor.accentColor()
             val bg by animateColorAsState(
                 targetValue = if (selected) color.copy(alpha = 0.26f) else SurfaceCard,
@@ -265,9 +252,9 @@ fun QuickModeSwitcherBar(
                     }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = actorIcon(actor),
@@ -283,42 +270,6 @@ fun QuickModeSwitcherBar(
                         maxLines = 1
                     )
                 }
-            }
-        }
-
-        // Compact PC Silent toggle pill
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = if (pcSilent) Color(0xFF64748B).copy(alpha = 0.34f) else SurfaceCard,
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .border(
-                    width = 0.8.dp,
-                    color = if (pcSilent) Color(0xFF94A3B8) else BorderSubtle,
-                    shape = RoundedCornerShape(999.dp)
-                )
-                .clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onTogglePcSilent()
-                }
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = if (pcSilent) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = "Тихий режим ПК",
-                    tint = if (pcSilent) Color(0xFFE2E8F0) else TextSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = if (pcSilent) "ПК тихо" else "ПК звук",
-                    color = if (pcSilent) Color(0xFFE2E8F0) else TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
             }
         }
     }

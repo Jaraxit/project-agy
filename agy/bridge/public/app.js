@@ -3,19 +3,288 @@
   const urlToken = params.get("token") || "";
   const isWebPhoneMode = params.get("mode") === "phone";
 
+  const I18N = {
+    ru: {
+      ready_sub: "Готов к командам",
+      phone_offline: "Оффлайн",
+      phone_online: "Онлайн: ",
+      btn_call: "📞 Звонок",
+      btn_stop: "Стоп",
+      call_active: "Звонок",
+      call_incoming: "Входящий звонок",
+      call_listen_hint: "Говори или нажми «Сказать»",
+      btn_accept: "Принять",
+      btn_speak: "🎙 Сказать",
+      btn_interrupt: "Перебить",
+      btn_hangup: "Завершить",
+      tab_overview: "Обзор",
+      tab_settings: "Настройки",
+      tab_phone: "Телефон",
+      tab_system: "Система",
+      mc_agy: "Код и задачи",
+      mc_qt: "Тихие задачи на ПК",
+      mc_dive: "Управление экраном",
+      chat_title: "Чат",
+      btn_new: "Новый",
+      chat_ph: "Напиши задачу...",
+      btn_send: "Отправить",
+      activity_title: "Активность",
+      sec_modes: "Режимы",
+      lbl_ui_lang: "Язык интерфейса",
+      lbl_assistant_name: "Имя ассистента (wake word)",
+      tgl_wake: "Wake Word",
+      tgl_wake_sub: "Слушать имя с микрофона",
+      tgl_silent: "AgyQuickTask на ПК",
+      tgl_silent_sub: "Без голоса и звуков на колонках",
+      tgl_gaming: "Игровой режим",
+      tgl_gaming_sub: "GigaAM на CPU (0 VRAM)",
+      tgl_commentator: "Комментатор (15с)",
+      tgl_commentator_sub: "Короткий комментарий экрана",
+      tgl_allow_pc: "Команды на ПК",
+      tgl_allow_pc_sub: "Выполнять действия в Windows",
+      lbl_theme: "Тема",
+      lbl_denoiser: "Шумоподавление",
+      opt_on: "Вкл",
+      opt_off: "Выкл",
+      tgl_low_fx: "Облегчённая графика",
+      tgl_low_fx_sub: "Без blur и анимаций",
+      lbl_agy_mode: "Режим agy",
+      lbl_dive_mode: "Режим AgyDive",
+      lbl_voice_model: "Модель голоса",
+      lbl_chat_model: "Модель чата",
+      lbl_public_url: "Внешний URL",
+      sec_voice: "Голос (STT / TTS)",
+      lbl_voice: "Голос",
+      lbl_rate: "Скорость",
+      lbl_tts_test: "Проверка голоса",
+      btn_test_voice: "Прослушать",
+      btn_save: "Сохранить",
+      sec_vocab: "Словарь STT",
+      vocab_word_ph: "Слово (hotword)",
+      vocab_wake_ph: "Алиас имени",
+      vocab_wrong_ph: "Неверно",
+      vocab_right_ph: "Верно",
+      lbl_host: "Адрес ПК",
+      qr_apk: "APK",
+      qr_pair: "Привязка",
+      btn_download_apk: "Скачать APK",
+      btn_copy: "Копировать",
+      sec_phone_test: "Звонок / сообщение",
+      msg_ph: "Текст...",
+      btn_ring: "Позвонить",
+      btn_msg: "Написать",
+      sec_call_hist: "История звонков",
+      dive_ph: "Что сделать на экране...",
+      lbl_silent: "Тихо",
+      btn_run: "Запустить",
+      btn_cancel: "Отмена",
+      sec_steps: "Шаги",
+      sec_screen: "Экран",
+      sec_timelapse: "Таймлапс",
+      empty_timelapse: "Нет записей",
+      sec_timers: "Таймеры",
+      timer_ph: "Напоминание",
+      lbl_timer_call: "Позвонить",
+      btn_add: "Создать",
+      sec_health: "Состояние",
+      sec_logs: "Логи",
+      btn_refresh: "Обновить",
+      saved_ok: "Сохранено",
+      synthesizing: "Синтезирую...",
+      no_timers: "Таймеров нет",
+      left_s: "Осталось",
+      will_call: "позвонит",
+      voice_msg: "🎙 Голосовое сообщение",
+      copied: "Скопировано",
+      stopped: "Остановлено",
+      apk_missing: "APK не собран",
+      token_lbl: "Токен",
+      default_test_phrase: "Привет! Project AGY на связи.",
+      logs_empty: "Лог пуст",
+      vocab_counts: (w, c, a) => `Слов: ${w} · Замен: ${c} · Алиасов: ${a}`,
+      queue_lbl: (q) => `Очередь: ${q}`,
+      queued_offline: "В очереди (оффлайн)",
+      delivered: "Доставлено",
+      comm_on: "Включён (15с)",
+      comm_off: "Выключен",
+      tl_ready: "Таймлапс готов",
+      err_prefix: "Ошибка",
+      mic_prompt: "Введи реплику:",
+      voice_sent: "Реплика отправлена",
+    },
+    en: {
+      ready_sub: "Ready for commands",
+      phone_offline: "Offline",
+      phone_online: "Online: ",
+      btn_call: "📞 Call",
+      btn_stop: "Stop",
+      call_active: "Call",
+      call_incoming: "Incoming call",
+      call_listen_hint: "Speak or press Talk",
+      btn_accept: "Accept",
+      btn_speak: "🎙 Talk",
+      btn_interrupt: "Interrupt",
+      btn_hangup: "End",
+      tab_overview: "Overview",
+      tab_settings: "Settings",
+      tab_phone: "Phone",
+      tab_system: "System",
+      mc_agy: "Code & tasks",
+      mc_qt: "Quiet PC tasks",
+      mc_dive: "Screen control",
+      chat_title: "Chat",
+      btn_new: "New",
+      chat_ph: "Type a task...",
+      btn_send: "Send",
+      activity_title: "Activity",
+      sec_modes: "Modes",
+      lbl_ui_lang: "Interface language",
+      lbl_assistant_name: "Assistant name (wake word)",
+      tgl_wake: "Wake Word",
+      tgl_wake_sub: "Listen for name on mic",
+      tgl_silent: "AgyQuickTask on PC",
+      tgl_silent_sub: "No voice or chimes on speakers",
+      tgl_gaming: "Gaming mode",
+      tgl_gaming_sub: "GigaAM on CPU (0 VRAM)",
+      tgl_commentator: "Commentator (15s)",
+      tgl_commentator_sub: "Brief screen commentary",
+      tgl_allow_pc: "PC commands",
+      tgl_allow_pc_sub: "Run actions on Windows",
+      lbl_theme: "Theme",
+      lbl_denoiser: "Noise suppression",
+      opt_on: "On",
+      opt_off: "Off",
+      tgl_low_fx: "Reduced graphics",
+      tgl_low_fx_sub: "No blur or animations",
+      lbl_agy_mode: "agy mode",
+      lbl_dive_mode: "AgyDive mode",
+      lbl_voice_model: "Voice model",
+      lbl_chat_model: "Chat model",
+      lbl_public_url: "Public URL",
+      sec_voice: "Voice (STT / TTS)",
+      lbl_voice: "Voice",
+      lbl_rate: "Rate",
+      lbl_tts_test: "Voice test",
+      btn_test_voice: "Preview",
+      btn_save: "Save",
+      sec_vocab: "STT dictionary",
+      vocab_word_ph: "Word (hotword)",
+      vocab_wake_ph: "Name alias",
+      vocab_wrong_ph: "Heard",
+      vocab_right_ph: "Correct",
+      lbl_host: "PC address",
+      qr_apk: "APK",
+      qr_pair: "Pair",
+      btn_download_apk: "Download APK",
+      btn_copy: "Copy",
+      sec_phone_test: "Call / message",
+      msg_ph: "Text...",
+      btn_ring: "Call",
+      btn_msg: "Send",
+      sec_call_hist: "Call history",
+      dive_ph: "What to do on screen...",
+      lbl_silent: "Quiet",
+      btn_run: "Run",
+      btn_cancel: "Cancel",
+      sec_steps: "Steps",
+      sec_screen: "Screen",
+      sec_timelapse: "Timelapse",
+      empty_timelapse: "No recordings",
+      sec_timers: "Timers",
+      timer_ph: "Reminder",
+      lbl_timer_call: "Call",
+      btn_add: "Create",
+      sec_health: "Health",
+      sec_logs: "Logs",
+      btn_refresh: "Refresh",
+      saved_ok: "Saved",
+      synthesizing: "Synthesizing...",
+      no_timers: "No timers",
+      left_s: "Left",
+      will_call: "call",
+      voice_msg: "🎙 Voice message",
+      copied: "Copied",
+      stopped: "Stopped",
+      apk_missing: "APK not built",
+      token_lbl: "Token",
+      default_test_phrase: "Hello! Project AGY is online.",
+      logs_empty: "Log is empty",
+      vocab_counts: (w, c, a) => `Words: ${w} · Fixes: ${c} · Aliases: ${a}`,
+      queue_lbl: (q) => `Queue: ${q}`,
+      queued_offline: "Queued (offline)",
+      delivered: "Delivered",
+      comm_on: "On (15s)",
+      comm_off: "Off",
+      tl_ready: "Timelapse ready",
+      err_prefix: "Error",
+      mic_prompt: "Enter message:",
+      voice_sent: "Speech sent",
+    },
+  };
+
+  let uiLang = localStorage.getItem("agy_ui_lang") === "en" ? "en" : "ru";
   let ws = null;
   let statusData = null;
   let currentCallId = null;
-  let currentUtteranceId = null;
   let streamBubble = null;
   let audioEl = new Audio();
   let recognition = null;
+  let lastBaseUrl = "";
 
   const ACTOR_META = {
     antigravity: { icon: "⚡", label: "ANTIGRAVITY", bodyAttr: "antigravity" },
-    nevada: { icon: "🎙️", label: "NEVADA", bodyAttr: "nevada" },
-    nevada_silent: { icon: "🤫", label: "NEVADA ТИХО", bodyAttr: "nevada_silent" },
+    nevada: { icon: "🎙", label: "NEVADA", bodyAttr: "nevada" },
+    nevada_silent: { icon: "⚡", label: "AGYQUICKTASK", bodyAttr: "nevada_silent" },
     agydive: { icon: "🪂", label: "AGYDIVE", bodyAttr: "agydive" },
+  };
+
+  function t(key, ...args) {
+    const dict = I18N[uiLang] || I18N.ru;
+    const val = dict[key] ?? I18N.ru[key] ?? key;
+    return typeof val === "function" ? val(...args) : val;
+  }
+
+  function applyTranslations() {
+    document.documentElement.lang = uiLang;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.getAttribute("data-i18n");
+      if (k) el.textContent = t(k);
+    });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-placeholder");
+      if (k) el.placeholder = t(k);
+    });
+    const ruBtn = document.getElementById("langRuBtn");
+    const enBtn = document.getElementById("langEnBtn");
+    if (ruBtn) ruBtn.classList.toggle("active", uiLang === "ru");
+    if (enBtn) enBtn.classList.toggle("active", uiLang === "en");
+    const sel = document.getElementById("cfgUiLang");
+    if (sel) sel.value = uiLang;
+    const ttsInp = document.getElementById("ttsTestInput");
+    if (ttsInp && (ttsInp.value === I18N.ru.default_test_phrase || ttsInp.value === I18N.en.default_test_phrase)) {
+      ttsInp.value = t("default_test_phrase");
+    }
+    if (statusData) {
+      updateIdentityBanner(statusData.identity);
+      updatePresence(statusData.phones, statusData.pendingQueueCount);
+      renderTimers(statusData.timers || []);
+      applyAssistantNameUi(statusData.config?.assistantName || "Nevada");
+    }
+  }
+
+  window.setUiLang = async function (lang, persistServer = true) {
+    uiLang = String(lang || "ru").toLowerCase().startsWith("en") ? "en" : "ru";
+    localStorage.setItem("agy_ui_lang", uiLang);
+    applyTranslations();
+    if (persistServer) {
+      try {
+        await fetch("/api/config" + authQuery(), {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ uiLanguage: uiLang }),
+        });
+      } catch {}
+    }
   };
 
   function authQuery(extra = {}) {
@@ -35,14 +304,38 @@
     return String(s || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
   }
 
+  function withTokenUrl(u) {
+    if (!u || !urlToken || u.includes("token=")) return u;
+    return u + (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(urlToken);
+  }
+
   window.switchTab = function (id) {
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${id}`));
     if (id === "agydive") { refreshScreenshot(); loadTimelapses(); }
-    if (id === "voice") loadVocab();
-    if (id === "diag") { refreshHealth(); loadTimers(); loadLogs(); }
+    if (id === "settings") loadVocab();
+    if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); }
     if (id === "phone") refreshQr();
   };
+
+  window.previewTheme = function (val) {
+    document.body.dataset.theme = val === "agystorm" ? "agystorm" : "agy";
+  };
+
+  window.previewLowSpec = function (enabled) {
+    document.body.dataset.lowSpec = enabled ? "true" : "false";
+  };
+
+  function applyAssistantNameUi(rawName) {
+    const clean = String(rawName || "Nevada").trim().slice(0, 32) || "Nevada";
+    ACTOR_META.nevada.label = clean.toUpperCase();
+    const wakeSub = document.getElementById("wakeSubText");
+    if (wakeSub) {
+      wakeSub.textContent = uiLang === "en" ? `Listen for "${clean}" on mic` : `Слушать «${clean}» с микрофона`;
+    }
+    const inp = document.getElementById("cfgAssistantName");
+    if (inp && document.activeElement !== inp) inp.value = clean;
+  }
 
   function updateIdentityBanner(id) {
     if (!id) return;
@@ -54,11 +347,9 @@
     document.getElementById("actorIcon").textContent = meta.icon;
     document.getElementById("actorBadge").textContent = meta.label;
     document.getElementById("chainLabel").textContent = id.chain_label || meta.label;
-    document.getElementById("actorState").textContent = id.state || "idle";
-    const taskTxt = id.task
+    document.getElementById("actorTask").textContent = id.task
       ? `${id.task}${id.total_steps ? ` (${id.step || 0}/${id.total_steps})` : ""}`
-      : "Готов к командам голосом, с телефона и из панели";
-    document.getElementById("actorTask").textContent = taskTxt;
+      : t("ready_sub");
   }
 
   function updatePresence(phones, queueCount) {
@@ -66,40 +357,34 @@
     const txt = document.getElementById("phoneText");
     if (phones && phones.length > 0) {
       dot.classList.add("online");
-      txt.textContent = `Онлайн: ${phones.map((p) => p.deviceName).join(", ")}`;
+      txt.textContent = t("phone_online") + phones.map((p) => p.deviceName).join(", ");
     } else {
       dot.classList.remove("online");
-      txt.textContent = "Телефон оффлайн";
+      txt.textContent = t("phone_offline");
     }
     if (typeof queueCount === "number") {
-      document.getElementById("queueBadge").textContent = `Очередь: ${queueCount}`;
+      const badge = document.getElementById("statusSummary");
+      if (badge) badge.textContent = t("queue_lbl", queueCount);
     }
-  }
-
-  function withTokenUrl(u) {
-    if (!u || !urlToken || u.includes("token=")) return u;
-    return u + (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(urlToken);
   }
 
   function appendMessage(msg) {
     const box = document.getElementById("chatBox");
     const div = document.createElement("div");
     div.className = "msg " + (msg.role === "user" ? "user" : "agent");
-    const time = new Date(msg.ts || Date.now()).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    const locale = uiLang === "en" ? "en-US" : "ru-RU";
+    const time = new Date(msg.ts || Date.now()).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
     const imgHtml = msg.screenshotBase64
-      ? `<img class="thumb" src="data:image/jpeg;base64,${msg.screenshotBase64}" alt="screenshot" />`
+      ? `<img class="thumb" src="data:image/jpeg;base64,${msg.screenshotBase64}" alt="screen" />`
       : "";
     let attachHtml = "";
     if (msg.attachmentUrl) {
       const aUrl = esc(withTokenUrl(msg.attachmentUrl));
-      if (String(msg.mediaType || "").includes("gif") || String(msg.attachmentUrl).toLowerCase().endsWith(".gif")) {
-        attachHtml = `<img class="thumb" src="${aUrl}" alt="timelapse" />`;
-      } else {
-        attachHtml = `<video class="thumb" controls muted playsinline preload="metadata" src="${aUrl}" style="max-width:100%;border-radius:8px;margin-top:8px"></video>`;
-      }
+      attachHtml = String(msg.mediaType || "").includes("gif") || String(msg.attachmentUrl).toLowerCase().endsWith(".gif")
+        ? `<img class="thumb" src="${aUrl}" alt="timelapse" />`
+        : `<video class="thumb" controls muted playsinline preload="metadata" src="${aUrl}" style="max-width:100%;border-radius:8px;margin-top:8px"></video>`;
     }
-    const isMaskedVoice = msg.role === "user" && (Boolean(msg.fromVoice) || Boolean(msg.masked));
-    const shownText = isMaskedVoice ? "🎙️ Голосовое сообщение" : msg.text;
+    const shownText = (msg.role === "user" && (msg.fromVoice || msg.masked)) ? t("voice_msg") : msg.text;
     div.innerHTML = `<div class="msg-meta">${esc(msg.chain_label || msg.sender || msg.role)} · ${time}</div><div>${esc(shownText)}</div>${imgHtml}${attachHtml}`;
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
@@ -110,46 +395,34 @@
     if (!el) return;
     const item = document.createElement("div");
     item.className = "tl-item";
-    const t = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    item.innerHTML = `<div><strong>${esc(title)}</strong>${detail ? `<div class="muted small">${esc(detail)}</div>` : ""}</div><small>${t}</small>`;
+    const locale = uiLang === "en" ? "en-US" : "ru-RU";
+    const tm = new Date().toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    item.innerHTML = `<div><strong>${esc(title)}</strong>${detail ? `<div class="muted small">${esc(detail)}</div>` : ""}</div><small>${tm}</small>`;
     el.prepend(item);
-    while (el.children.length > 40) el.removeChild(el.lastChild);
+    while (el.children.length > 35) el.removeChild(el.lastChild);
   }
 
   function renderCallHistory(calls) {
     const el = document.getElementById("callHistoryList");
     if (!el) return;
     el.innerHTML = "";
+    const locale = uiLang === "en" ? "en-US" : "ru-RU";
     (calls || []).slice().reverse().forEach((c) => {
       const div = document.createElement("div");
       div.className = "tl-item";
-      const t = new Date(c.startedAt || Date.now()).toLocaleString("ru-RU", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
-      div.innerHTML = `<div><strong>${esc((c.actor || "antigravity").toUpperCase())} · ${esc(c.direction)} (${esc(c.status)})</strong><div class="muted small">${esc(c.reason || "")}</div></div><small>${t}</small>`;
+      const tm = new Date(c.startedAt || Date.now()).toLocaleString(locale, { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
+      const act = c.actor === "nevada" ? "AGYQUICKTASK" : String(c.actor || "antigravity").toUpperCase();
+      div.innerHTML = `<div><strong>${esc(act)} · ${esc(c.status)}</strong><div class="muted small">${esc(c.reason || "")}</div></div><small>${tm}</small>`;
       el.appendChild(div);
     });
   }
 
-  let lastBaseUrl = "";
-  let voiceVuDecay = null;
-
-  function setMicVu(level) {
-    const fill = document.getElementById("micVuFill");
-    if (!fill) return;
-    const pct = Math.max(0, Math.min(100, Math.round(Number(level || 0) * 100)));
-    fill.style.width = `${pct}%`;
-    if (voiceVuDecay) clearTimeout(voiceVuDecay);
-    if (pct > 0) {
-      voiceVuDecay = setTimeout(() => { fill.style.width = "0%"; }, 450);
-    }
-  }
-
   function renderTimers(timers) {
-    document.getElementById("kpiTimers").textContent = String((timers || []).length);
     const el = document.getElementById("timersList");
     if (!el) return;
     el.innerHTML = "";
     if (!timers || !timers.length) {
-      el.innerHTML = `<div class="muted small">Активных таймеров нет.</div>`;
+      el.innerHTML = `<div class="muted small">${esc(t("no_timers"))}</div>`;
       return;
     }
     timers.forEach((tm) => {
@@ -160,13 +433,30 @@
       const remRaw = tm.remainingSeconds ?? tm.remaining_s;
       const rem = remRaw != null ? Math.max(0, Math.round(Number(remRaw))) : Math.max(0, Math.round(due - Date.now() / 1000));
       const willCall = Boolean(tm.callOnDone ?? tm.call_on_done);
-      div.innerHTML = `<div><strong>${esc(tm.label || "Таймер")}</strong><div class="muted small">Осталось: ${rem}с ${willCall ? "· 📞 позвонит" : ""}</div></div><button class="btn danger small-btn" onclick="deleteTimer('${esc(tid)}')">✕</button>`;
+      div.innerHTML = `<div><strong>${esc(tm.label || t("sec_timers"))}</strong><div class="muted small">${esc(t("left_s"))}: ${rem}s ${willCall ? `· 📞 ${esc(t("will_call"))}` : ""}</div></div><button class="btn danger small-btn" onclick="deleteTimer('${esc(tid)}')">✕</button>`;
       el.appendChild(div);
     });
   }
 
   function applyConfigToUi(cfg, voices, voiceHealth) {
     if (!cfg) return;
+    if (cfg.theme) previewTheme(cfg.theme);
+    if (cfg.edition) {
+      const eb = document.getElementById("editionBadge");
+      if (eb) eb.textContent = String(cfg.edition).toLowerCase() === "agystorm" ? "AGYstorm" : "AGY";
+    }
+    if (typeof cfg.reducedEffects === "boolean") {
+      document.getElementById("cfgReducedEffects").checked = cfg.reducedEffects;
+      previewLowSpec(cfg.reducedEffects);
+    }
+    if (cfg.theme) document.getElementById("cfgTheme").value = cfg.theme;
+    if (typeof cfg.enableDenoiser === "boolean") {
+      document.getElementById("cfgDenoiser").value = cfg.enableDenoiser ? "true" : "false";
+    }
+    if (cfg.uiLanguage && !localStorage.getItem("agy_ui_lang")) {
+      uiLang = String(cfg.uiLanguage).toLowerCase().startsWith("en") ? "en" : "ru";
+    }
+    applyAssistantNameUi(cfg.assistantName || "Nevada");
     document.getElementById("cfgSilent").checked = Boolean(cfg.nevadaSilent);
     document.getElementById("cfgGaming").checked = Boolean(cfg.gamingMode);
     document.getElementById("cfgWake").checked = Boolean(cfg.wakeEnabled);
@@ -177,8 +467,8 @@
     document.getElementById("cfgChatModel").value = cfg.chatModel || "";
     document.getElementById("cfgPublicUrl").value = cfg.publicUrl || "";
     document.getElementById("cfgStt").value = cfg.sttEngine || "smart";
-    document.getElementById("cfgTts").value = cfg.ttsProvider || "local_piper";
-    document.getElementById("cfgRate").value = cfg.voiceRate || "+6%";
+    document.getElementById("cfgTts").value = cfg.ttsProvider || "silero";
+    document.getElementById("cfgRate").value = cfg.voiceRate || "+0%";
     if (voices) {
       const vs = document.getElementById("cfgVoice");
       vs.innerHTML = "";
@@ -190,14 +480,13 @@
         vs.appendChild(opt);
       });
     }
-    document.getElementById("kpiStt").textContent = cfg.sttEngine || "—";
-    document.getElementById("kpiTts").textContent = cfg.ttsProvider || "—";
     if (voiceHealth) {
       document.getElementById("sttBadge").textContent = `STT: ${voiceHealth.sttReady ? "OK" : "OFF"} · TTS: ${voiceHealth.ttsReady ? "OK" : "OFF"}`;
     }
   }
 
   async function loadStatus() {
+    applyTranslations();
     const res = await fetch("/api/status" + authQuery(), { headers: authHeaders() });
     if (!res.ok) return;
     statusData = await res.json();
@@ -211,14 +500,15 @@
       hostSel.appendChild(opt);
     });
 
+    applyConfigToUi(statusData.config, statusData.availableVoices, statusData.voice);
+    applyTranslations();
     updateIdentityBanner(statusData.identity);
     updatePresence(statusData.phones, statusData.pendingQueueCount);
-    applyConfigToUi(statusData.config, statusData.availableVoices, statusData.voice);
     applyCommentatorToUi(statusData.commentator);
     renderTimers(statusData.timers || []);
     document.getElementById("apkHint").textContent = statusData.apkReady
-      ? `AgyPhone.apk (${(statusData.apkSizeBytes / 1024 / 1024).toFixed(1)} МБ), ссылка живёт 120с`
-      : "APK ещё не собран";
+      ? `${(statusData.apkSizeBytes / 1024 / 1024).toFixed(1)} MB`
+      : t("apk_missing");
     await refreshQr();
     connectWs();
   }
@@ -232,7 +522,7 @@
     document.getElementById("pairQrImg").src = d.pairQr;
     document.getElementById("apkLink").href = d.downloadUrl;
     lastBaseUrl = d.baseUrl || "";
-    document.getElementById("pairManualText").textContent = `URL: ${d.baseUrl}\nТокен: ${statusData?.pairingToken || ""}`;
+    document.getElementById("pairManualText").textContent = `URL: ${d.baseUrl}\n${t("token_lbl")}: ${statusData?.pairingToken || ""}`;
   };
 
   function connectWs() {
@@ -262,19 +552,20 @@
         applyCommentatorToUi(d.commentator);
       } else if (d.type === "agydive_timelapse") {
         renderTimelapsePreview(d);
-        pushTimeline("diveStepsList", "🎬 Таймлапс готов", `${d.steps || 0} шаг(ов) · ${d.durationS || 0}с`);
+        pushTimeline("diveStepsList", t("tl_ready"), `${d.steps || 0} · ${d.durationS || 0}s`);
       } else if (d.type === "presence") {
         updatePresence(d.phones, d.pendingQueueCount);
         if (d.identity) updateIdentityBanner(d.identity);
       } else if (d.type === "identity_updated") {
         updateIdentityBanner(d.identity);
-        pushTimeline("overviewTimeline", d.identity?.chain_label || d.identity?.actor || "identity", d.identity?.task || d.identity?.state || "");
+        pushTimeline("overviewTimeline", d.identity?.chain_label || d.identity?.actor || "", d.identity?.task || "");
       } else if (d.type === "settings_updated") {
         applyConfigToUi(d.serverInfo, d.serverInfo?.availableVoices);
       } else if (d.type === "timers_updated") {
         renderTimers(d.timers || []);
       } else if (d.type === "pending_queue_updated") {
-        document.getElementById("queueBadge").textContent = `Очередь: ${d.count ?? 0}`;
+        const badge = document.getElementById("statusSummary");
+        if (badge) badge.textContent = t("queue_lbl", d.count ?? 0);
       } else if (d.type === "chat_message") {
         if (streamBubble) { streamBubble.remove(); streamBubble = null; }
         document.getElementById("streamStatus").textContent = "";
@@ -294,37 +585,23 @@
         if (streamBubble) { streamBubble.remove(); streamBubble = null; }
         document.getElementById("streamStatus").textContent = "";
       } else if (d.type === "agydive_step") {
-        pushTimeline("diveStepsList", d.action || d.topic || "step", d.say || d.summary || "");
+        pushTimeline("diveStepsList", d.action || "step", d.say || d.summary || "");
         pushTimeline("overviewTimeline", "AgyDive", d.say || d.action || "");
         if (d.screenshot_b64 || d.screenshotBase64) {
           document.getElementById("liveScreen").src = `data:image/jpeg;base64,${d.screenshot_b64 || d.screenshotBase64}`;
         }
-      } else if (d.type === "voice_level") {
-        setMicVu(d.level ?? d.value ?? 0);
-      } else if (d.type === "event") {
-        const topic = String(d.topic || "event");
-        if (topic === "voice.partial") {
-          pushTimeline("eventsList", "Голосовой ввод", "Слушаю…");
-        } else if (topic === "voice.final") {
-          pushTimeline("eventsList", "Голосовой ввод", "Голосовая команда принята");
-        } else if (topic === "voice.wake") {
-          pushTimeline("eventsList", "Активация", "Обнаружено ключевое слово");
-        } else {
-          pushTimeline("eventsList", topic, JSON.stringify(d.payload || {}).slice(0, 120));
-        }
       } else if (d.type === "incoming_call" || d.type === "call_ringing") {
         currentCallId = d.callId;
-        showCallBanner(`📞 Входящий звонок (${(d.actor || "antigravity").toUpperCase()})`, d.reason || d.openingMessage, d.type === "incoming_call", false);
+        showCallBanner(`${t("call_incoming")} (${(d.actor || "antigravity").toUpperCase()})`, d.reason || d.openingMessage, d.type === "incoming_call", false);
       } else if (d.type === "call_connected") {
         currentCallId = d.callId;
-        showCallBanner(`🔊 Звонок активен (${(d.actor || "antigravity").toUpperCase()})`, "Говори или нажми «Сказать»", false, true);
+        showCallBanner(`${t("call_active")} (${(d.actor || "antigravity").toUpperCase()})`, t("call_listen_hint"), false, true);
       } else if (d.type === "call_status") {
         document.getElementById("callBannerSub").textContent = d.status || "";
       } else if (d.type === "call_audio") {
         playCallAudio(d);
       } else if (d.type === "call_ended") {
         currentCallId = null;
-        currentUtteranceId = null;
         document.getElementById("callBanner").classList.remove("visible");
       } else if (d.type === "ping") {
         ws.send(JSON.stringify({ type: "pong" }));
@@ -344,18 +621,13 @@
     document.getElementById("callBanner").classList.add("visible");
   }
 
-  function ackAudioDone(callId, uttId) {
-    if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: "call_audio_done", callId, utteranceId: uttId }));
-    }
-  }
-
   function playCallAudio(d) {
     currentCallId = d.callId;
-    currentUtteranceId = d.utteranceId;
     document.getElementById("callBannerSub").textContent = d.text || "";
     const finish = () => {
-      ackAudioDone(d.callId, d.utteranceId);
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ type: "call_audio_done", callId: d.callId, utteranceId: d.utteranceId }));
+      }
       if (d.expectReply) triggerWebListen();
     };
     if (d.audioBase64) {
@@ -366,7 +638,7 @@
       audioEl.play().catch(finish);
     } else if ("speechSynthesis" in window) {
       const u = new SpeechSynthesisUtterance(d.text);
-      u.lang = "ru-RU";
+      u.lang = uiLang === "en" ? "en-US" : "ru-RU";
       u.onend = finish;
       speechSynthesis.speak(u);
     } else {
@@ -380,7 +652,7 @@
       headers: authHeaders(),
       body: JSON.stringify({ mode }),
     });
-    if (mode === "nevada" || mode === "nevada_silent" || mode === "agydive" || mode === "antigravity") {
+    if (mode === "nevada_silent" || mode === "agydive" || mode === "antigravity") {
       document.getElementById("chatTarget").value = mode;
     }
   };
@@ -398,6 +670,7 @@
   };
 
   window.saveSettings = async function () {
+    const savedName = (document.getElementById("cfgAssistantName")?.value || "Nevada").trim() || "Nevada";
     await fetch("/api/config" + authQuery(), {
       method: "POST",
       headers: authHeaders(),
@@ -418,14 +691,17 @@
         theme: document.getElementById("cfgTheme")?.value || "agy",
         reducedEffects: Boolean(document.getElementById("cfgReducedEffects")?.checked),
         enableDenoiser: (document.getElementById("cfgDenoiser")?.value || "true") === "true",
+        assistantName: savedName,
+        uiLanguage: uiLang,
       }),
     });
-    document.getElementById("ttsTestStatus").textContent = "Настройки сохранены!";
+    applyAssistantNameUi(savedName);
+    document.getElementById("ttsTestStatus").textContent = t("saved_ok");
   };
 
   window.testTts = async function () {
     const st = document.getElementById("ttsTestStatus");
-    st.textContent = "Синтезирую...";
+    st.textContent = t("synthesizing");
     const res = await fetch("/api/tts/test" + authQuery(), {
       method: "POST",
       headers: authHeaders(),
@@ -440,11 +716,11 @@
     const d = await res.json();
     if (d.ok && d.audioBase64) {
       const mime = (d.mimeType && String(d.mimeType).includes("/")) ? d.mimeType : "audio/wav";
-      st.textContent = `OK (${d.ttsProvider || mime}): ${d.audioBytes} B за ${d.elapsedMs} мс`;
+      st.textContent = `OK (${d.ttsProvider || mime}): ${d.elapsedMs} ms`;
       audioEl.src = `data:${mime};base64,${d.audioBase64}`;
       audioEl.play().catch(() => {});
     } else {
-      st.textContent = `Ошибка: ${d.error || "нет аудио"}`;
+      st.textContent = `${t("err_prefix")}: ${d.error || "—"}`;
     }
   };
 
@@ -485,28 +761,24 @@
   window.triggerWebListen = function () {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      const m = prompt("Введи реплику:");
+      const m = prompt(t("mic_prompt"));
       if (m && ws) ws.send(JSON.stringify({ type: "call_speech", callId: currentCallId, text: m }));
       return;
     }
     if (recognition) try { recognition.stop(); } catch {}
     recognition = new SR();
-    recognition.lang = "ru-RU";
+    recognition.lang = uiLang === "en" ? "en-US" : "ru-RU";
     recognition.onresult = (e) => {
-      const t = e.results[0][0].transcript;
-      if (t && ws) {
-        ws.send(JSON.stringify({ type: "call_speech", callId: currentCallId, text: t }));
-        document.getElementById("callBannerSub").textContent = "Голосовая реплика отправлена…";
+      const txt = e.results[0][0].transcript;
+      if (txt && ws) {
+        ws.send(JSON.stringify({ type: "call_speech", callId: currentCallId, text: txt }));
+        document.getElementById("callBannerSub").textContent = t("voice_sent");
       }
     };
     recognition.onerror = (e) => {
-      document.getElementById("callBannerSub").textContent = `Ошибка микрофона: ${e.error || "unknown"}`;
+      document.getElementById("callBannerSub").textContent = `${t("err_prefix")}: ${e.error || "mic"}`;
     };
-    try {
-      recognition.start();
-    } catch (e) {
-      document.getElementById("callBannerSub").textContent = `Не удалось включить микрофон: ${e.message || e}`;
-    }
+    try { recognition.start(); } catch {}
   };
 
   window.testCallPhone = async function () {
@@ -514,7 +786,7 @@
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
-        reason: "Тестовый звонок Project AGY",
+        reason: "Project AGY",
         openingMessage: document.getElementById("agentTestText").value.trim(),
         actor: document.getElementById("agentTestActor").value,
         continueConversation: true,
@@ -522,7 +794,7 @@
       }),
     });
     const d = await res.json();
-    pushTimeline("overviewTimeline", "Звонок на телефон", d.status || d.message || "");
+    pushTimeline("overviewTimeline", "Call", d.status || d.message || "");
   };
 
   window.testMessagePhone = async function () {
@@ -536,13 +808,13 @@
       }),
     });
     const d = await res.json();
-    pushTimeline("overviewTimeline", "Сообщение на телефон", d.queued ? "В очереди (оффлайн)" : "Доставлено");
+    pushTimeline("overviewTimeline", "Message", d.queued ? t("queued_offline") : t("delivered"));
   };
 
   window.previewVoice = async function () {
     const inp = document.getElementById("ttsTestInput");
     const prev = inp.value;
-    inp.value = `Привет! Проверка голоса ${document.getElementById("cfgVoice").value}.`;
+    inp.value = `${t("default_test_phrase")} (${document.getElementById("cfgVoice").value})`;
     await window.testTts();
     inp.value = prev;
   };
@@ -551,27 +823,21 @@
     const url = lastBaseUrl || location.origin;
     try {
       await navigator.clipboard.writeText(url);
-      pushTimeline("overviewTimeline", "📋 Скопировано", url);
+      pushTimeline("overviewTimeline", t("copied"), url);
     } catch {
-      prompt("Скопируй URL:", url);
+      prompt("URL:", url);
     }
-  };
-
-  window.testChain = async function () {
-    const res = await fetch("/api/test-chain" + authQuery(), { method: "POST", headers: authHeaders() });
-    const d = await res.json();
-    pushTimeline("overviewTimeline", "🧪 Dry-run цепочка", d.message || "OK");
   };
 
   window.panicStop = async function () {
     await fetch("/api/panic-stop" + authQuery(), { method: "POST", headers: authHeaders() });
-    pushTimeline("overviewTimeline", "🛑 PANIC STOP", "Активные задачи остановлены");
+    pushTimeline("overviewTimeline", t("stopped"));
   };
 
   window.runDive = async function () {
     const goal = document.getElementById("diveGoal").value.trim();
     if (!goal) return;
-    pushTimeline("diveStepsList", "Старт", goal);
+    pushTimeline("diveStepsList", "AgyDive", goal);
     const res = await fetch("/api/agydive/run" + authQuery(), {
       method: "POST",
       headers: authHeaders(),
@@ -583,7 +849,7 @@
       }),
     });
     const d = await res.json();
-    if (!d.ok) pushTimeline("diveStepsList", "Ошибка", d.error || "failed");
+    if (!d.ok) pushTimeline("diveStepsList", t("err_prefix"), d.error || "failed");
   };
 
   window.cancelDive = async function () {
@@ -609,7 +875,7 @@
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
-        label: document.getElementById("timerLabel").value.trim() || "Таймер",
+        label: document.getElementById("timerLabel").value.trim() || t("sec_timers"),
         seconds: Number(document.getElementById("timerSec").value) || 60,
         callOnDone: document.getElementById("timerCall").checked,
       }),
@@ -626,15 +892,7 @@
     const res = await fetch("/api/logs" + authQuery({ lines: "120" }), { headers: authHeaders() });
     if (res.ok) {
       const d = await res.json();
-      document.getElementById("logsTail").textContent = (d.lines || []).join("\n") || "Лог пока пуст.";
-    }
-  };
-
-  window.loadLogs = async function () {
-    const res = await fetch("/api/logs" + authQuery({ lines: "120" }), { headers: authHeaders() });
-    if (res.ok) {
-      const d = await res.json();
-      document.getElementById("logsTail").textContent = (d.lines || []).join("\n") || "Лог пока пуст.";
+      document.getElementById("logsTail").textContent = (d.lines || []).join("\n") || t("logs_empty");
     }
   };
 
@@ -654,7 +912,7 @@
     if (res.ok) {
       const d = await res.json();
       applyCommentatorToUi(d.commentator);
-      pushTimeline("overviewTimeline", "🎮 Комментатор", el.checked ? "Включён (15с)" : "Выключен");
+      pushTimeline("overviewTimeline", t("tgl_commentator"), el.checked ? t("comm_on") : t("comm_off"));
     } else {
       el.checked = !el.checked;
     }
@@ -664,19 +922,16 @@
     const wrap = document.getElementById("latestTimelapseWrap");
     if (!wrap || !item || !item.url) return;
     const u = esc(withTokenUrl(item.url));
-    if (String(item.mediaType || "").includes("gif") || String(item.url).toLowerCase().endsWith(".gif")) {
-      wrap.innerHTML = `<img src="${u}" alt="timelapse" style="max-width:100%;border-radius:10px" />`;
-    } else {
-      wrap.innerHTML = `<video controls muted playsinline preload="metadata" src="${u}" style="max-width:100%;border-radius:10px"></video>`;
-    }
+    wrap.innerHTML = String(item.mediaType || "").includes("gif") || String(item.url).toLowerCase().endsWith(".gif")
+      ? `<img src="${u}" alt="timelapse" style="max-width:100%;border-radius:10px" />`
+      : `<video controls muted playsinline preload="metadata" src="${u}" style="max-width:100%;border-radius:10px"></video>`;
   }
 
   window.loadTimelapses = async function () {
     const res = await fetch("/api/timelapses" + authQuery(), { headers: authHeaders() });
     if (!res.ok) return;
     const d = await res.json();
-    const list = d.timelapses || [];
-    if (list.length > 0) renderTimelapsePreview(list[0]);
+    if ((d.timelapses || []).length > 0) renderTimelapsePreview(d.timelapses[0]);
   };
 
   function renderVocab(v) {
@@ -686,25 +941,25 @@
     const hot = v.hotwords || [];
     const corr = v.corrections || {};
     const wakes = v.wake_aliases || [];
-    sum.textContent = `Слов: ${hot.length} · Замен: ${Object.keys(corr).length} · Wake-алиасов: ${wakes.length}`;
+    sum.textContent = t("vocab_counts", hot.length, Object.keys(corr).length, wakes.length);
     list.innerHTML = "";
-    function addVocabRow(labelHtml, onDelete) {
+    function addRow(html, onDel) {
       const div = document.createElement("div");
       div.className = "tl-item";
       const info = document.createElement("div");
-      info.innerHTML = labelHtml;
+      info.innerHTML = html;
       const btn = document.createElement("button");
       btn.className = "btn danger small-btn";
       btn.type = "button";
       btn.textContent = "✕";
-      btn.onclick = onDelete;
+      btn.onclick = onDel;
       div.appendChild(info);
       div.appendChild(btn);
       list.appendChild(div);
     }
-    hot.forEach((w) => addVocabRow(`<strong>${esc(w)}</strong> <span class="muted small">hotword</span>`, () => window.vocabOp("remove_word", { word: w })));
-    wakes.forEach((a) => addVocabRow(`<strong>${esc(a)}</strong> <span class="muted small">wake</span>`, () => window.vocabOp("remove_wake", { alias: a })));
-    Object.entries(corr).forEach(([wrong, right]) => addVocabRow(`<strong>${esc(wrong)}</strong> → ${esc(right)}`, () => window.vocabOp("remove_correction", { wrong })));
+    hot.forEach((w) => addRow(`<strong>${esc(w)}</strong> <span class="muted small">word</span>`, () => window.vocabOp("remove_word", { word: w })));
+    wakes.forEach((a) => addRow(`<strong>${esc(a)}</strong> <span class="muted small">alias</span>`, () => window.vocabOp("remove_wake", { alias: a })));
+    Object.entries(corr).forEach(([wrong, right]) => addRow(`<strong>${esc(wrong)}</strong> → ${esc(right)}`, () => window.vocabOp("remove_correction", { wrong })));
   }
 
   window.loadVocab = async function () {
@@ -726,17 +981,15 @@
 
   window.vocabAddWord = async function () {
     const inp = document.getElementById("vocabWord");
-    const word = inp.value.trim();
-    if (!word) return;
-    await window.vocabOp("add_word", { word });
+    if (!inp.value.trim()) return;
+    await window.vocabOp("add_word", { word: inp.value.trim() });
     inp.value = "";
   };
 
   window.vocabAddWake = async function () {
     const inp = document.getElementById("vocabWake");
-    const alias = inp.value.trim();
-    if (!alias) return;
-    await window.vocabOp("add_wake", { alias });
+    if (!inp.value.trim()) return;
+    await window.vocabOp("add_wake", { alias: inp.value.trim() });
     inp.value = "";
   };
 

@@ -52,8 +52,15 @@ def _format_chain(actor: str, parent: str | None, silent: bool, source: str | No
             parts.append("PHONE")
     if parent:
         p = str(parent).strip().lower()
-        if p in ("nevada", "nevada_silent"):
-            parts.append("NEVADA (ТИХО)" if (silent or p == "nevada_silent") else "NEVADA")
+        if p in ("nevada", "nevada_silent", "agyquicktask"):
+            if silent or p in ("nevada_silent", "agyquicktask"):
+                parts.append("AGYQUICKTASK")
+            else:
+                try:
+                    from core.identity import get_assistant_name
+                    parts.append(get_assistant_name().upper())
+                except Exception:
+                    parts.append("NEVADA")
         elif p in ("agydive", "dive", "skydive"):
             parts.append("AGYDIVE")
         elif p in ("antigravity", "agy"):
@@ -67,8 +74,16 @@ def _format_chain(actor: str, parent: str | None, silent: bool, source: str | No
     src = str(source or "").strip().lower()
     if a == "agydive" and src == "tester":
         a_lbl = "TESTER (AGYDIVE)"
+    elif a == "nevada" and silent:
+        a_lbl = "AGYQUICKTASK"
+    elif a == "nevada":
+        try:
+            from core.identity import get_assistant_name
+            a_lbl = get_assistant_name().upper()
+        except Exception:
+            a_lbl = "NEVADA"
     else:
-        a_lbl = "NEVADA (ТИХО)" if (a == "nevada" and silent) else a.upper()
+        a_lbl = a.upper()
     if not parts or parts[-1] != a_lbl:
         parts.append(a_lbl)
     return " → ".join(parts)

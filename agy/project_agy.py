@@ -172,6 +172,7 @@ def _try_build_voice(cfg: config.ProjectAgyConfig, bus: events.EventBus, logger:
             "adaptive_denoise": bool(getattr(cfg, "enable_denoiser", True)),
             "dual_pass_verify": not low_spec,
             "refine_wake_with_whisper": not low_spec,
+            "assistant_name": str(getattr(cfg, "assistant_name", "Nevada") or "Nevada"),
         }
         if g_threads > 0:
             vcfg_kwargs["gigaam_threads"] = g_threads
@@ -297,6 +298,7 @@ class ProjectAgyApp:
         self.logger = events.setup_logging(config.paths.LOGS_DIR, console=console_log)
         _install_crash_hooks(self.logger)
         self.cfg = cfg if cfg is not None else config.ProjectAgyConfig.load()
+        identity.set_assistant_name(getattr(self.cfg, "assistant_name", "Nevada"))
         if port is not None:
             self.cfg.port = int(port)
         if host is not None:
@@ -626,10 +628,11 @@ class ProjectAgyApp:
         return False
 
     def _match_nevada_interrupt(self, text: str) -> tuple[bool, str]:
+        a_name = str(getattr(self.cfg, "assistant_name", "Nevada") or "Nevada")
         try:
             from voice.wake import match_nevada_interrupt  # type: ignore[import-not-found]
 
-            res = match_nevada_interrupt(text)
+            res = match_nevada_interrupt(text, assistant_name=a_name)
             if isinstance(res, tuple) and len(res) == 2:
                 return bool(res[0]), str(res[1] or "").strip()
         except Exception:
@@ -693,26 +696,29 @@ class ProjectAgyApp:
             self.chimes.play("done", silent=False)
 
     def _is_exit_dive(self, text: str, *, in_session: bool = False) -> bool:
+        a_name = str(getattr(self.cfg, "assistant_name", "Nevada") or "Nevada")
         try:
             from nevada.router import is_exit_agydive_command
 
-            return is_exit_agydive_command(text, in_session=in_session)
+            return is_exit_agydive_command(text, in_session=in_session, assistant_name=a_name)
         except Exception:
             return False
 
     def _is_bare_nevada_wake(self, text: str) -> bool:
+        a_name = str(getattr(self.cfg, "assistant_name", "Nevada") or "Nevada")
         try:
             from nevada.router import is_bare_nevada_wake
 
-            return is_bare_nevada_wake(text)
+            return is_bare_nevada_wake(text, assistant_name=a_name)
         except Exception:
             return False
 
     def _count_nevada_repetitions(self, text: str) -> int:
+        a_name = str(getattr(self.cfg, "assistant_name", "Nevada") or "Nevada")
         try:
             from voice.wake import count_nevada_repetitions  # type: ignore[import-not-found]
 
-            return int(count_nevada_repetitions(text))
+            return int(count_nevada_repetitions(text, assistant_name=a_name))
         except Exception:
             pass
         # Safe fallback matching utterances composed solely of Nevada wake tokens.
@@ -1460,7 +1466,7 @@ def run_selftest(args: argparse.Namespace) -> int:
     tracker = identity.IdentityTracker(event_bus=bus, initial_actor="nevada", silent=True)
     with tracker.scope("agydive", parent="nevada", silent=True, source="phone", task="test"):
         snap = tracker.snapshot()
-        assert snap["chain_label"] == "PHONE → NEVADA (ТИХО) → AGYDIVE", snap
+        assert snap["chain_label"] == "PHONE → AGYQUICKTASK → AGYDIVE", snap
     assert tracker.snapshot()["actor"] == "nevada"
     pcm = chimes.synthesize_cue_pcm16("wake")
     assert len(pcm) > 100

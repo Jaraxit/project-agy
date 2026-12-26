@@ -36,7 +36,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _TIMELAPSE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(mp4|gif)$", re.IGNORECASE)
 
 AVAILABLE_VOICES = [
-    {"id": "ru_RU-irina-medium", "label": "Ирина (Локальный Piper, женский, оффлайн)", "lang": "ru-RU"},
+    {"id": "baya", "label": "Бая (Silero v5 RU, оффлайн, основная)", "lang": "ru-RU"},
+    {"id": "kseniya", "label": "Ксения (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
+    {"id": "xenia", "label": "Xenia (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
+    {"id": "ru_RU-dmitri-medium", "label": "Дмитрий (Локальный Piper, оффлайн)", "lang": "ru-RU"},
+    {"id": "ru-RU-SvetlanaNeural", "label": "Светлана (Edge Neural RU, нестабильно)", "lang": "ru-RU"},
+    {"id": "ru-RU-DmitryNeural", "label": "Дмитрий (Edge Neural RU, нестабильно)", "lang": "ru-RU"},
+    {"id": "en-US-AndrewNeural", "label": "Andrew (Edge Neural EN)", "lang": "en-US"},
 ]
 
 
@@ -468,10 +474,10 @@ class BridgeServer:
         return {
             "chatModel": _cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low"),
             "voiceModel": _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low"),
-            "voiceName": _cfg_get(self.config, "voice_name", "voiceName", "ru_RU-irina-medium"),
+            "voiceName": _cfg_get(self.config, "voice_name", "voiceName", "baya"),
             "voiceRate": _cfg_get(self.config, "voice_rate", "voiceRate", "+0%"),
             "sttEngine": _cfg_get(self.config, "stt_engine", "sttEngine", "smart"),
-            "ttsProvider": _cfg_get(self.config, "tts_provider", "ttsProvider", "local_piper"),
+            "ttsProvider": _cfg_get(self.config, "tts_provider", "ttsProvider", "silero"),
             "agyMode": _cfg_get(self.config, "agy_mode", "agyMode", "accept-edits"),
             "agydiveMode": _cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"),
             "allowPcCommands": bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
@@ -488,6 +494,8 @@ class BridgeServer:
             "reducedEffects": bool(_cfg_get(self.config, "reduced_effects", "reducedEffects", False)),
             "cpuOnly": bool(_cfg_get(self.config, "cpu_only", "cpuOnly", False)),
             "enableDenoiser": bool(_cfg_get(self.config, "enable_denoiser", "enableDenoiser", True)),
+            "assistantName": str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada"),
+            "uiLanguage": "en" if str(_cfg_get(self.config, "ui_language", "uiLanguage", "ru") or "ru").lower().startswith("en") else "ru",
         }
 
     def _get_personal_vocab(self) -> Any:
@@ -628,9 +636,9 @@ class BridgeServer:
     async def _synthesize_wav(self, text: str) -> Tuple[bytes, str]:
         if self.voice is None or not hasattr(self.voice, "synthesize_wav_bytes"):
             return b"", "audio/wav"
-        voice_name = str(_cfg_get(self.config, "voice_name", "voiceName", "ru_RU-irina-medium"))
+        voice_name = str(_cfg_get(self.config, "voice_name", "voiceName", "baya"))
         rate = str(_cfg_get(self.config, "voice_rate", "voiceRate", "+0%"))
-        provider = str(_cfg_get(self.config, "tts_provider", "ttsProvider", "local_piper"))
+        provider = str(_cfg_get(self.config, "tts_provider", "ttsProvider", "silero"))
         res = await asyncio.to_thread(
             self.voice.synthesize_wav_bytes,
             text,
@@ -835,7 +843,8 @@ class BridgeServer:
 
         stream_id = make_id("stream")
         if tgt in ("nevada", "nevada_silent") and self.nevada is not None:
-            await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Передаю в Nevada...", "actor": "nevada", "silent": silent})
+            a_disp = "AgyQuickTask" if silent else str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada")
+            await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": f"{a_disp}...", "actor": "nevada", "silent": silent})
             try:
                 res = await asyncio.to_thread(
                     self.nevada.handle_command,
@@ -851,9 +860,11 @@ class BridgeServer:
                 r_actor = str((res or {}).get("actor") or "nevada")
                 r_parent = (res or {}).get("parent")
                 r_silent = bool((res or {}).get("silent", silent))
-                chain = f"{r_parent.upper()} → {r_actor.upper()}" if r_parent else r_actor.upper()
-                if r_silent and "ТИХО" not in chain:
-                    chain = f"{chain} (ТИХО)"
+                try:
+                    from core.identity import format_chain_label
+                    chain = format_chain_label(r_actor, parent=r_parent, silent=r_silent)
+                except Exception:
+                    chain = "AGYQUICKTASK" if (r_actor == "nevada" and r_silent) else r_actor.upper()
                 self.record_message(
                     role="agent",
                     sender=chain,
@@ -866,7 +877,7 @@ class BridgeServer:
                 )
             except Exception as exc:
                 await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
-                self.record_message(role="agent", sender="Система", text=f"Ошибка Nevada: {exc}", actor="nevada")
+                self.record_message(role="agent", sender="System", text=f"Ошибка {a_disp}: {exc}", actor="nevada", silent=silent)
             return
 
         if tgt == "agydive" and self.agydive is not None:
@@ -1014,16 +1025,18 @@ class BridgeServer:
             except Exception:
                 pass
 
-        # Route through Nevada / Nevada Silent when call target is Nevada
+        # Route through AgyQuickTask / Voice Assistant
         if call.target in ("nevada", "nevada_silent") and self.nevada is not None:
-            call.last_status_label = "Передаю в Nevada..."
-            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "nevada"})
+            c_silent = call.target == "nevada_silent"
+            a_disp = "AgyQuickTask" if c_silent else str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada")
+            call.last_status_label = f"{a_disp}..."
+            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "nevada", "silent": c_silent})
             try:
                 res = await asyncio.to_thread(
                     self.nevada.handle_command,
                     clean_text,
                     source="phone",
-                    silent=(call.target == "nevada_silent"),
+                    silent=c_silent,
                     on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
                     wait_dive=True,
                 )
@@ -1031,9 +1044,11 @@ class BridgeServer:
                 r_actor = str((res or {}).get("actor") or "nevada")
                 r_parent = (res or {}).get("parent")
                 r_silent = bool((res or {}).get("silent", call.silent))
-                chain = f"{r_parent.upper()} → {r_actor.upper()}" if r_parent else r_actor.upper()
-                if r_silent and "ТИХО" not in chain:
-                    chain = f"{chain} (ТИХО)"
+                try:
+                    from core.identity import format_chain_label
+                    chain = format_chain_label(r_actor, parent=r_parent, silent=r_silent)
+                except Exception:
+                    chain = "AGYQUICKTASK" if (r_actor == "nevada" and r_silent) else r_actor.upper()
                 self.record_message(
                     role="agent",
                     sender=chain,
@@ -1047,7 +1062,7 @@ class BridgeServer:
                 )
                 await self.calls.speak_to_call(call, reply, expect_reply=True, actor=r_actor, parent=r_parent, chain_label=chain)
             except Exception as exc:
-                await self.calls.speak_to_call(call, f"Ошибка в Nevada: {exc}", expect_reply=True)
+                await self.calls.speak_to_call(call, f"Ошибка в {a_disp}: {exc}", expect_reply=True)
             return
 
         # Route directly to AgyDive if call target is AgyDive
@@ -1238,6 +1253,8 @@ class BridgeServer:
             ("workspaceDir", "workspace_dir"),
             ("publicUrl", "public_url"),
             ("theme", "theme"),
+            ("assistantName", "assistant_name"),
+            ("uiLanguage", "ui_language"),
         ]
         for camel, snake in str_map:
             val = data.get(camel) if camel in data else data.get(snake)
@@ -1281,6 +1298,31 @@ class BridgeServer:
             if "wake_enabled" in changed_keys and hasattr(self.voice, "pause_wake"):
                 try:
                     self.voice.pause_wake(not bool(_cfg_get(self.config, "wake_enabled", default=True)))
+                except Exception:
+                    pass
+            if "assistant_name" in changed_keys and hasattr(self.voice, "set_assistant_name"):
+                try:
+                    self.voice.set_assistant_name(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada"))
+                except Exception:
+                    pass
+
+        if "assistant_name" in changed_keys:
+            new_name = " ".join(str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada").strip().split())[:32] or "Nevada"
+            _cfg_set(self.config, "assistant_name", new_name, "assistantName")
+            try:
+                from core.identity import set_assistant_name as _set_id_name
+                _set_id_name(new_name)
+            except Exception:
+                pass
+            if self.nevada is not None and hasattr(self.nevada, "set_assistant_name"):
+                try:
+                    self.nevada.set_assistant_name(new_name)
+                except Exception:
+                    pass
+            # Refresh current identity chain label immediately
+            if self.identity is not None and hasattr(self.identity, "set"):
+                try:
+                    self.identity.set(force_emit=True)
                 except Exception:
                     pass
 
@@ -1392,11 +1434,11 @@ class BridgeServer:
         async def _demo() -> None:
             self._set_identity(actor="nevada", parent=None, silent=True, state="thinking", task="Dry-run: проверка цепочки", source="dashboard")
             await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
-            await self.broadcast_all({"type": "agydive_step", "step": 1, "totalSteps": 2, "action": "dry_run", "say": "NEVADA (ТИХО) передаёт задачу в AGYDIVE"})
+            await self.broadcast_all({"type": "agydive_step", "step": 1, "totalSteps": 2, "action": "dry_run", "say": "AGYQUICKTASK передаёт задачу в AGYDIVE"})
             await asyncio.sleep(0.8)
             self._set_identity(actor="agydive", parent="nevada", silent=True, state="acting", task="Dry-run: подсветка без кликов", source="dashboard", step=2, total_steps=2)
             await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
-            await self.broadcast_all({"type": "agydive_step", "step": 2, "totalSteps": 2, "action": "dry_run_ok", "say": "Цепочка NEVADA (ТИХО) → AGYDIVE проверена!"})
+            await self.broadcast_all({"type": "agydive_step", "step": 2, "totalSteps": 2, "action": "dry_run_ok", "say": "Цепочка AGYQUICKTASK → AGYDIVE проверена!"})
             await asyncio.sleep(1.5)
             self._set_identity(
                 actor=str(prev.get("actor") or "antigravity"),
@@ -1410,7 +1452,7 @@ class BridgeServer:
             await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
 
         asyncio.create_task(_demo())
-        return JSONResponse({"ok": True, "message": "Dry-run цепочка NEVADA (ТИХО) → AGYDIVE запущена."})
+        return JSONResponse({"ok": True, "message": "Dry-run цепочка AGYQUICKTASK → AGYDIVE запущена."})
 
     async def _route_health(self, request: Request) -> Response:
         dive_status = {}
@@ -2205,9 +2247,9 @@ class BridgeServer:
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         data = await self._json_body(request)
         text = str(data.get("text") or "Привет! Проверка связи с Project AGY.").strip()
-        voice_name = str(data.get("voiceName") or _cfg_get(self.config, "voice_name", "voiceName", "ru_RU-irina-medium"))
+        voice_name = str(data.get("voiceName") or _cfg_get(self.config, "voice_name", "voiceName", "baya"))
         rate = str(data.get("voiceRate") or _cfg_get(self.config, "voice_rate", "voiceRate", "+0%"))
-        provider = str(data.get("ttsProvider") or _cfg_get(self.config, "tts_provider", "ttsProvider", "local_piper"))
+        provider = str(data.get("ttsProvider") or _cfg_get(self.config, "tts_provider", "ttsProvider", "silero"))
         if self.voice is None or not hasattr(self.voice, "synthesize_wav_bytes"):
             return JSONResponse({"ok": False, "error": "Voice engine not attached"}, status_code=503)
         t0 = time.perf_counter()
@@ -2559,6 +2601,7 @@ class BridgeServer:
                 "voiceName": summary["voiceName"],
                 "voiceRate": summary["voiceRate"],
                 "wakeEnabled": summary["wakeEnabled"],
+                "assistantName": summary["assistantName"],
                 "activeActor": snap.get("actor", "antigravity"),
                 "settings": summary,
                 "serverInfo": {**summary, "availableVoices": AVAILABLE_VOICES, "settings": summary},

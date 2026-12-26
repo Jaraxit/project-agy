@@ -258,20 +258,40 @@ _DIVE_SESSION_EXIT_RE = re.compile(
 _BARE_NEVADA_WAKE_RE = re.compile(r"^\s*(?:эй|слушай|окей|ок)?[\s,]*невад[аоуеыи]?\s*[.!,?]*\s*$", re.I)
 
 
-def is_exit_agydive_command(text: str, *, in_session: bool = False) -> bool:
-    """Return True if utterance closes/exits full AgyDive mode back to Nevada."""
+def _assistant_name_regex(assistant_name: str | None) -> str | None:
+    clean = " ".join(str(assistant_name or "").strip().split())
+    if not clean or clean.lower() in ("nevada", "невада"):
+        return None
+    base = re.escape(clean)
+    if len(clean) >= 4:
+        stem = re.escape(clean[:-1]) if clean[-1].lower() in "аяоеиыуьй" else base
+        return rf"(?:{base}|{stem}[а-яё]*)"
+    return base
+
+
+def is_exit_agydive_command(text: str, *, in_session: bool = False, assistant_name: str = "Nevada") -> bool:
+    """Return True if utterance closes/exits full AgyDive mode back to the voice assistant."""
     clean = strip_leadin(text or "")
     if not clean:
         return False
     if _DIVE_OFF_RE.match(clean):
         return True
-    if in_session and _DIVE_SESSION_EXIT_RE.match(clean):
-        return True
+    if in_session:
+        if _DIVE_SESSION_EXIT_RE.match(clean):
+            return True
+        custom_rx = _assistant_name_regex(assistant_name)
+        if custom_rx:
+            pat = rf"^\s*(?:(?:эй|слушай|окей|ок)?[\s,]*{custom_rx}[\s,.:;-]+)(?:заканчивай|заверши(?:\s+работу)?|хватит|стоп|вс[её]|выход|выйди|закрой(?:\s+вс[её])?|отбой)\s*[.!]*\s*$"
+            if re.match(pat, clean, re.I):
+                return True
     return False
 
 
-def is_bare_nevada_wake(text: str) -> bool:
-    """Return True if utterance is just addressing Nevada ('Невада!') with no task."""
+def is_bare_nevada_wake(text: str, assistant_name: str = "Nevada") -> bool:
+    """Return True if utterance is just addressing the assistant by name with no task."""
+    custom_rx = _assistant_name_regex(assistant_name)
+    if custom_rx:
+        return bool(re.match(rf"^\s*(?:эй|слушай|окей|ок)?[\s,]*{custom_rx}\s*[.!,?]*\s*$", text or "", re.I))
     return bool(_BARE_NEVADA_WAKE_RE.match(text or ""))
 
 
@@ -674,16 +694,26 @@ def parse_llm_directive(raw_text: str) -> tuple[str, str]:
     return ("SAY", text)
 
 
-def build_system_prompt(*, jarvis: bool = False) -> str:
-    """Build Nevada's fast, concise Russian prompt using the real Desktop path."""
+def build_system_prompt(*, jarvis: bool = False, assistant_name: str = "Nevada") -> str:
+    """Build assistant's fast, concise Russian prompt using the real Desktop path."""
     desktop = str(real_desktop_path())
+    a_name = " ".join(str(assistant_name or "Nevada").strip().split()) or "Nevada"
+    is_default = a_name.lower() in ("nevada", "невада")
+    if is_default:
+        a_name = "Невада"
+        identity_line = f"Ты — голосовой ассистент «{a_name}» в составе системы Project AGY на Windows.\n"
+    else:
+        identity_line = (
+            f"Ты — голосовой ассистент «{a_name}» в составе системы Project AGY на Windows.\n"
+            f"Твоё единственное имя — «{a_name}» (имя по умолчанию «Невада» отключено; НИКОГДА не называй себя Невадой).\n"
+        )
     tone = (
         "Общайся чуть в стиле Джарвиса — спокойно, остроумно и кратко (можешь иногда говорить «сэр»)."
         if jarvis
         else "Отвечай кратко, живо и по делу, без приветствий и маркдауна."
     )
     return (
-        "Ты — голосовой ассистент «Невада» в составе системы Project AGY на Windows.\n"
+        f"{identity_line}"
         f"Рабочий стол пользователя: {desktop}.\n"
         f"{tone}\n"
         "ВАЖНО: если пользователь просит ВЫПОЛНИТЬ действие (открыть папки/сайты/приложения, разместить окна слева/справа, свернуть/закрыть), "

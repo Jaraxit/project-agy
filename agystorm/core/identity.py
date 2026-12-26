@@ -83,14 +83,39 @@ ACTOR_META: dict[str, dict[str, str]] = {
 }
 
 
+_ASSISTANT_NAME: str = "Nevada"
+
+
+def set_assistant_name(name: str | None) -> str:
+    """Update the display name used for the ``nevada`` actor (keeps wire ID ``'nevada'`` intact)."""
+    global _ASSISTANT_NAME
+    cleaned = " ".join(str(name or "").strip().split())[:32]
+    _ASSISTANT_NAME = cleaned or "Nevada"
+    return _ASSISTANT_NAME
+
+
+def get_assistant_name() -> str:
+    """Return the active display name for the ``nevada`` actor (default ``'Nevada'``)."""
+    return _ASSISTANT_NAME
+
+
 def get_actor_meta(actor: Actor | str, silent: bool = False) -> dict[str, str]:
-    """Return UI metadata for an actor, applying the silent tint when requested."""
+    """Return UI metadata for an actor, applying custom assistant name and silent tint."""
     resolved = Actor.coerce(actor)
     base = dict(ACTOR_META[resolved.value])
     base["active_color"] = SILENT_COLOR if silent else base["color"]
-    base["display_label"] = (
-        f"{base['label_ru']} (ТИХО)" if silent and resolved == Actor.NEVADA else base["label_ru"]
-    )
+    if resolved == Actor.NEVADA:
+        if silent:
+            base["label_ru"] = "AGYQUICKTASK"
+            base["label_en"] = "AGYQUICKTASK"
+            base["display_label"] = "AGYQUICKTASK"
+        else:
+            up = _ASSISTANT_NAME.upper()
+            base["label_ru"] = up
+            base["label_en"] = up
+            base["display_label"] = up
+    else:
+        base["display_label"] = base["label_ru"]
     return base
 
 
@@ -100,7 +125,7 @@ def format_chain_label(
     silent: bool = False,
     source: str | None = None,
 ) -> str:
-    """Build a crisp breadcrumb label such as ``"NEVADA (ТИХО) → AGYDIVE"``."""
+    """Build a crisp breadcrumb label such as ``"AGYQUICKTASK → AGYDIVE"``."""
     parts: list[str] = []
 
     if source and str(source).strip().lower() == "phone":
@@ -109,8 +134,8 @@ def format_chain_label(
 
     if parent:
         p_norm = str(parent).strip().lower()
-        if p_norm in ("nevada", "nevada_silent"):
-            p_label = "NEVADA (ТИХО)" if (silent or p_norm == "nevada_silent") else "NEVADA"
+        if p_norm in ("nevada", "nevada_silent", "agyquicktask"):
+            p_label = "AGYQUICKTASK" if (silent or p_norm in ("nevada_silent", "agyquicktask")) else _ASSISTANT_NAME.upper()
             parts.append(p_label)
         elif p_norm in ("agydive", "dive", "skydive"):
             parts.append("AGYDIVE")
@@ -124,7 +149,7 @@ def format_chain_label(
 
     resolved = Actor.coerce(actor)
     if resolved == Actor.NEVADA:
-        a_label = "NEVADA (ТИХО)" if silent else "NEVADA"
+        a_label = "AGYQUICKTASK" if silent else _ASSISTANT_NAME.upper()
     else:
         a_label = resolved.value.upper()
 

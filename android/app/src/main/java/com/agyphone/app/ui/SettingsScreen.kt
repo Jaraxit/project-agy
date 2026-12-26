@@ -111,9 +111,17 @@ fun SettingsScreen(
     }
     var voiceEdited by remember { mutableStateOf(false) }
     var autoSpeaker by remember(settings.autoSpeaker) { mutableStateOf(settings.autoSpeaker) }
+    var assistantNameInput by remember(runtimeSettings.assistantName, settings.assistantName) {
+        mutableStateOf(
+            settings.assistantName.ifBlank { runtimeSettings.assistantName.ifBlank { "Nevada" } }
+        )
+    }
+    var assistantNameEdited by remember { mutableStateOf(false) }
+    val s = LocalStrings.current
     val context = LocalContext.current
     var selectedIcon by remember { mutableStateOf(AppIconManager.getCurrentIcon(context)) }
     var selectedTheme by remember(settings.appTheme) { mutableStateOf(settings.appTheme) }
+    var selectedLang by remember(settings.appLanguage) { mutableStateOf(settings.appLanguage) }
     val activeAccent = if (selectedTheme.equals("agystorm", ignoreCase = true)) AgyStormPurple else AgySignalRed
     val activeBg = MaterialTheme.colorScheme.background
     val activeSurface = MaterialTheme.colorScheme.surface
@@ -137,12 +145,12 @@ fun SettingsScreen(
                 IconButton(onClick = onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Назад",
+                        contentDescription = s.backCd,
                         tint = TextPrimary
                     )
                 }
                 Text(
-                    text = "Настройки и диагностика",
+                    text = s.settingsTitle,
                     color = TextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
@@ -171,7 +179,7 @@ fun SettingsScreen(
             ) {
                 Icon(Icons.Rounded.QrCodeScanner, contentDescription = null)
                 Spacer(Modifier.width(10.dp))
-                Text("Сканировать QR-код с ПК", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(s.scanQrPc, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
 
             // Call Readiness Diagnostics Card
@@ -193,14 +201,14 @@ fun SettingsScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Готовность к звонкам",
+                                text = s.callReadiness,
                                 color = TextPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             val okCount = readinessItems.count { it.level == ReadinessLevel.OK }
                             Text(
-                                text = "$okCount/${readinessItems.size} проверок пройдено",
+                                text = s.checksPassed(okCount, readinessItems.size),
                                 color = if (okCount == readinessItems.size) CallGreen else WarnAmber,
                                 fontSize = 12.sp
                             )
@@ -215,7 +223,7 @@ fun SettingsScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Тестовый звонок", fontSize = 12.sp)
+                            Text(s.testCall, fontSize = 12.sp)
                         }
                     }
 
@@ -256,7 +264,7 @@ fun SettingsScreen(
                             if (item.level != ReadinessLevel.OK && item.fixable) {
                                 TextButton(onClick = { onFixReadinessItem(item.id) }) {
                                     Text(
-                                        text = "Исправить",
+                                        text = s.fix,
                                         color = color,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
@@ -280,10 +288,10 @@ fun SettingsScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Сервер и failover-хосты", color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(s.serverHosts, color = TextPrimary, fontWeight = FontWeight.Bold)
                     if (activeHost.isNotBlank()) {
                         Text(
-                            text = "Активный хост: $activeHost",
+                            text = s.activeHost(activeHost),
                             color = CallGreen,
                             fontSize = 12.sp
                         )
@@ -291,7 +299,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it },
-                        label = { Text("Основной URL (например http://<YOUR_PC_LAN_IP>:8765)") },
+                        label = { Text(s.primaryUrlLabel) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = AntigravityColor,
@@ -305,7 +313,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = extraHostsText,
                         onValueChange = { extraHostsText = it },
-                        label = { Text("Резервные хосты (VPN / publicUrl, по одному в строке)") },
+                        label = { Text(s.backupHostsLabel) },
                         minLines = 2,
                         maxLines = 4,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -320,14 +328,14 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = token,
                         onValueChange = { token = it },
-                        label = { Text("Токен спаривания") },
+                        label = { Text(s.tokenLabel) },
                         singleLine = true,
                         visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             IconButton(onClick = { showToken = !showToken }) {
                                 Icon(
                                     imageVector = if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = "Показать токен",
+                                    contentDescription = s.showTokenCd,
                                     tint = TextSecondary
                                 )
                             }
@@ -359,7 +367,9 @@ fun SettingsScreen(
                                     voiceLanguage = if (voiceEdited) voiceLang else settings.voiceLanguage,
                                     autoSpeaker = autoSpeaker,
                                     voiceName = if (voiceEdited) voiceName else settings.voiceName,
-                                    appTheme = selectedTheme
+                                    appTheme = selectedTheme,
+                                    appLanguage = selectedLang,
+                                    assistantName = if (assistantNameEdited) assistantNameInput.trim().ifEmpty { "Nevada" } else settings.assistantName
                                 ),
                                 voiceEdited
                             )
@@ -367,7 +377,7 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Сохранить и переподключиться", fontWeight = FontWeight.SemiBold)
+                        Text(s.saveReconnect, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -384,11 +394,32 @@ fun SettingsScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Голос и озвучка", color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(s.voiceCard, color = TextPrimary, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Сервер: STT=${runtimeSettings.sttEngine} · TTS=${runtimeSettings.ttsProvider} · голос=${runtimeSettings.voiceName} · ПК тихо=${if (runtimeSettings.pcSilent) "да" else "нет"} · Game=${if (runtimeSettings.gamingMode) "да" else "нет"}",
+                        text = "${runtimeSettings.sttEngine} · ${runtimeSettings.ttsProvider} · ${runtimeSettings.voiceName}",
                         color = TextSecondary,
                         fontSize = 11.sp
+                    )
+                    OutlinedTextField(
+                        value = assistantNameInput,
+                        onValueChange = {
+                            if (it.length <= 32) {
+                                assistantNameInput = it
+                                assistantNameEdited = true
+                            }
+                        },
+                        label = { Text(s.assistantNameLabel) },
+                        placeholder = { Text("Nevada") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = activeAccent,
+                            unfocusedBorderColor = activeBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedLabelColor = activeAccent,
+                            unfocusedLabelColor = TextSecondary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     FlowRow(
@@ -415,10 +446,62 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Громкая связь по умолчанию", color = TextPrimary, fontSize = 14.sp)
-                            Text("Можно переключать во время звонка", color = TextSecondary, fontSize = 12.sp)
+                            Text(s.autoSpeaker, color = TextPrimary, fontSize = 14.sp)
+                            Text(s.autoSpeakerSub, color = TextSecondary, fontSize = 12.sp)
                         }
                         Switch(checked = autoSpeaker, onCheckedChange = { autoSpeaker = it })
+                    }
+                }
+            }
+
+            // Language switcher card (RU / EN)
+            Surface(
+                color = activeSurface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.9.dp, activeBorder, RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(s.languageTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        listOf("ru" to "Русский", "en" to "English").forEach { (code, label) ->
+                            val isSelected = selectedLang.equals(code, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) activeAccent.copy(alpha = 0.22f) else activeCard,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 0.8.dp,
+                                        color = if (isSelected) activeAccent else BorderSubtle,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        selectedLang = code
+                                        onSave(settings.copy(appLanguage = code), false)
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (isSelected) TextPrimary else TextSecondary,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -435,7 +518,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Тема приложения", color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(s.themeTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -478,7 +561,7 @@ fun SettingsScreen(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                 )
                                 Text(
-                                    text = if (id == "agystorm") "чёрный · красный · #7A14FF" else "чёрный · красный",
+                                    text = if (id == "agystorm") s.themeStormSub else s.themeAgySub,
                                     color = TextSecondary,
                                     fontSize = 10.sp
                                 )
@@ -500,17 +583,17 @@ fun SettingsScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Иконка приложения", color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(s.iconTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val iconItems = listOf(
-                            AppIconOption.DEFAULT to R.drawable.ic_icon_preview_default,
-                            AppIconOption.FANCY to R.drawable.ic_icon_preview_fancy,
-                            AppIconOption.STORM to R.drawable.ic_icon_preview_storm
+                            Triple(AppIconOption.DEFAULT, R.drawable.ic_icon_preview_default, s.iconDefault),
+                            Triple(AppIconOption.FANCY, R.drawable.ic_icon_preview_fancy, s.iconFancy),
+                            Triple(AppIconOption.STORM, R.drawable.ic_icon_preview_storm, s.iconStorm)
                         )
-                        iconItems.forEach { (option, previewRes) ->
+                        iconItems.forEach { (option, previewRes, optLabel) ->
                             val isSelected = selectedIcon == option
                             val cardAccent = if (option == AppIconOption.STORM) AgyStormPurple else activeAccent
                             Column(
@@ -534,14 +617,14 @@ fun SettingsScreen(
                             ) {
                                 Image(
                                     painter = painterResource(previewRes),
-                                    contentDescription = option.label,
+                                    contentDescription = optLabel,
                                     modifier = Modifier
                                         .size(56.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = option.label,
+                                    text = optLabel,
                                     color = if (isSelected) TextPrimary else TextSecondary,
                                     fontSize = 11.5.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
@@ -550,7 +633,7 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        text = "Лаунчер обновит иконку на рабочем столе через пару секунд.",
+                        text = s.iconNote,
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -558,7 +641,7 @@ fun SettingsScreen(
             }
 
             Text(
-                text = "AgyPhone 2.1.1 (code 10) · Project AGY / AGYstorm",
+                text = s.footer,
                 color = TextSecondary,
                 fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.CenterHorizontally)

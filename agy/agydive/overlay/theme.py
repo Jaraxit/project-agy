@@ -148,7 +148,7 @@ ACTOR_COLORS: dict[str, RGB] = {
 ACTOR_LABELS: dict[str, str] = {
     "antigravity": "ANTIGRAVITY",
     "nevada": "NEVADA",
-    "nevada_silent": "NEVADA ТИХО",
+    "nevada_silent": "AGYQUICKTASK",
     "agydive": "AGYDIVE",
 }
 
@@ -165,7 +165,7 @@ def resolve_actor_style(
         style_key = "nevada_silent"
     elif key in ACTOR_COLORS:
         style_key = key
-    elif "nevada" in key and ("тихо" in key or "silent" in key):
+    elif "quicktask" in key or ("nevada" in key and ("тихо" in key or "silent" in key)):
         style_key = "nevada_silent"
     elif "antigravity" in key:
         style_key = "antigravity"

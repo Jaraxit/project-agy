@@ -3,327 +3,317 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Project AGYstorm — Быстрый центр управления</title>
+  <title>Project AGY — Control Center</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body data-actor="antigravity" data-theme="agystorm" data-low-spec="true">
+<body data-actor="antigravity" data-theme="agy" data-low-spec="false">
   <div class="ambient"></div>
   <div class="shell">
-    <!-- Global Live Actor Identity Banner -->
+    <!-- Minimal Live Actor Header -->
     <header class="actor-banner glass">
       <div class="actor-left">
-        <div class="mic-ring" id="micRing" title="Активный исполнитель">
+        <div class="mic-ring" id="micRing">
           <div class="mic-core" id="actorIcon">⚡</div>
         </div>
         <div>
           <div class="actor-top-row">
             <span class="actor-badge" id="actorBadge">ANTIGRAVITY</span>
-            <span class="badge" id="editionBadge" style="letter-spacing:0.06em">AGYstorm · LOW</span>
+            <span class="badge" id="editionBadge">AGY</span>
             <span class="chain-pill" id="chainLabel">ANTIGRAVITY</span>
-            <span class="state-chip" id="actorState">idle</span>
           </div>
-          <div class="actor-task" id="actorTask">Готов к командам голосом, с телефона и из панели</div>
+          <div class="actor-task" id="actorTask" data-i18n="ready_sub">Готов к командам</div>
         </div>
       </div>
 
       <div class="actor-right">
         <div class="pill" id="phonePill">
           <span class="dot" id="phoneDot"></span>
-          <span id="phoneText">Телефон оффлайн</span>
+          <span id="phoneText" data-i18n="phone_offline">Оффлайн</span>
         </div>
-        <div class="vu-wrap" title="Уровень микрофона">
-          <span class="vu-lbl">MIC</span>
-          <div class="vu-track"><div class="vu-fill" id="micVuFill"></div></div>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button class="lang-btn active" id="langRuBtn" type="button" onclick="setUiLang('ru')">RU</button>
+          <button class="lang-btn" id="langEnBtn" type="button" onclick="setUiLang('en')">EN</button>
         </div>
-        <button class="btn ghost" onclick="testChain()" title="Безопасный dry-run тест цепочки NEVADA (ТИХО) → AGYDIVE">🧪 Цепочка</button>
-        <button class="btn ghost" id="webCallBtn" onclick="startWebCall()">📞 Веб-звонок</button>
-        <button class="btn danger" onclick="panicStop()">🛑 Стоп</button>
+        <button class="btn ghost" id="webCallBtn" type="button" onclick="startWebCall()" data-i18n="btn_call">📞 Звонок</button>
+        <button class="btn danger" type="button" onclick="panicStop()" data-i18n="btn_stop">Стоп</button>
       </div>
     </header>
 
     <!-- Active Call Banner -->
     <div class="call-banner glass" id="callBanner">
       <div>
-        <strong id="callBannerTitle">Идёт звонок</strong>
-        <div class="muted small" id="callBannerSub">Подключено</div>
+        <strong id="callBannerTitle" data-i18n="call_active">Звонок</strong>
+        <div class="muted small" id="callBannerSub"></div>
       </div>
       <div class="row">
-        <button class="btn success" id="acceptWebBtn" style="display:none" onclick="acceptWebCall()">Принять</button>
-        <button class="btn ghost" id="speakWebBtn" style="display:none" onclick="triggerWebListen()">🎙️ Сказать</button>
-        <button class="btn ghost" id="interruptWebBtn" style="display:none" onclick="interruptWebCall()">✋ Перебить</button>
-        <button class="btn danger" onclick="hangupCall()">Завершить</button>
+        <button class="btn success" id="acceptWebBtn" style="display:none" type="button" onclick="acceptWebCall()" data-i18n="btn_accept">Принять</button>
+        <button class="btn ghost" id="speakWebBtn" style="display:none" type="button" onclick="triggerWebListen()" data-i18n="btn_speak">🎙 Сказать</button>
+        <button class="btn ghost" id="interruptWebBtn" style="display:none" type="button" onclick="interruptWebCall()" data-i18n="btn_interrupt">Перебить</button>
+        <button class="btn danger" type="button" onclick="hangupCall()" data-i18n="btn_hangup">Завершить</button>
       </div>
     </div>
 
     <!-- Navigation Tabs -->
     <nav class="tabs glass">
-      <button class="tab active" data-tab="overview" onclick="switchTab('overview')">Обзор</button>
-      <button class="tab" data-tab="voice" onclick="switchTab('voice')">Режимы и Голос</button>
-      <button class="tab" data-tab="phone" onclick="switchTab('phone')">Телефон и Звонки</button>
+      <button class="tab active" data-tab="overview" onclick="switchTab('overview')" data-i18n="tab_overview">Обзор</button>
+      <button class="tab" data-tab="settings" onclick="switchTab('settings')" data-i18n="tab_settings">Настройки</button>
+      <button class="tab" data-tab="phone" onclick="switchTab('phone')" data-i18n="tab_phone">Телефон</button>
       <button class="tab" data-tab="agydive" onclick="switchTab('agydive')">AgyDive</button>
-      <button class="tab" data-tab="diag" onclick="switchTab('diag')">Диагностика и Таймеры</button>
+      <button class="tab" data-tab="system" onclick="switchTab('system')" data-i18n="tab_system">Система</button>
     </nav>
 
     <!-- TAB 1: Overview -->
     <section class="tab-panel active" id="tab-overview">
-      <div class="mode-strip">
+      <div class="mode-strip" style="grid-template-columns:repeat(3,1fr)">
         <button class="mode-card" data-mode="antigravity" onclick="setMode('antigravity')">
           <span class="mc-dot" style="background:var(--brand-accent)"></span>
-          <div><strong>Antigravity</strong><small>Главный агент и код</small></div>
-        </button>
-        <button class="mode-card" data-mode="nevada" onclick="setMode('nevada')">
-          <span class="mc-dot" style="background:#00C2A8"></span>
-          <div><strong>Nevada</strong><small>Голос и быстрые действия</small></div>
+          <div><strong>Antigravity</strong><small data-i18n="mc_agy">Код и задачи</small></div>
         </button>
         <button class="mode-card" data-mode="nevada_silent" onclick="setMode('nevada_silent')">
           <span class="mc-dot" style="background:#64748B"></span>
-          <div><strong>Nevada (Тихо)</strong><small>Без звука и бипов на ПК</small></div>
+          <div><strong>AgyQuickTask</strong><small data-i18n="mc_qt">Тихие задачи на ПК</small></div>
         </button>
         <button class="mode-card" data-mode="agydive" onclick="setMode('agydive')">
-          <span class="mc-dot" style="background:#FF8A00"></span>
-          <div><strong>AgyDive</strong><small>Визуальное управление ПК</small></div>
+          <span class="mc-dot" style="background:var(--brand-accent)"></span>
+          <div><strong>AgyDive</strong><small data-i18n="mc_dive">Управление экраном</small></div>
         </button>
       </div>
 
       <div class="grid-2">
         <div class="card glass">
           <div class="card-head">
-            <h2>💬 Единый чат</h2>
+            <h2 data-i18n="chat_title">Чат</h2>
             <div class="row">
               <select id="chatTarget" class="compact">
                 <option value="antigravity">→ Antigravity</option>
-                <option value="nevada">→ Nevada</option>
-                <option value="nevada_silent">→ Nevada (Тихо)</option>
+                <option value="nevada_silent">→ AgyQuickTask</option>
                 <option value="agydive">→ AgyDive</option>
               </select>
-              <button class="btn ghost small-btn" onclick="newConversation()">Новый</button>
+              <button class="btn ghost small-btn" type="button" onclick="newConversation()" data-i18n="btn_new">Новый</button>
             </div>
           </div>
           <div class="chat-box" id="chatBox"></div>
-          <div class="small muted" id="streamStatus" style="min-height:18px"></div>
+          <div class="small muted" id="streamStatus" style="min-height:16px"></div>
           <div class="row nowrap">
-            <input id="chatInput" placeholder="Напиши задачу (выбери исполнителя сверху)..." onkeydown="if(event.key==='Enter')sendChat()" />
-            <button class="btn primary" onclick="sendChat()">Отправить</button>
+            <input id="chatInput" data-i18n-placeholder="chat_ph" placeholder="Напиши задачу..." onkeydown="if(event.key==='Enter')sendChat()" />
+            <button class="btn primary" type="button" onclick="sendChat()" data-i18n="btn_send">Отправить</button>
           </div>
         </div>
 
         <div class="card glass">
           <div class="card-head">
-            <h2>🕒 Лента активности</h2>
-            <span class="badge" id="queueBadge">Очередь: 0</span>
-          </div>
-          <div class="kpi-row">
-            <div class="kpi"><small>STT</small><strong id="kpiStt">—</strong></div>
-            <div class="kpi"><small>TTS</small><strong id="kpiTts">—</strong></div>
-            <div class="kpi"><small>Таймеры</small><strong id="kpiTimers">0</strong></div>
+            <h2 data-i18n="activity_title">Активность</h2>
+            <span class="badge" id="statusSummary">—</span>
           </div>
           <div class="timeline" id="overviewTimeline"></div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 2: Modes & Voice -->
-    <section class="tab-panel" id="tab-voice">
+    <!-- TAB 2: Settings (Voice, Modes, Dictionary) -->
+    <section class="tab-panel" id="tab-settings">
       <div class="grid-2">
         <div class="card glass">
-          <h2>🎛️ Режимы и переключатели</h2>
+          <h2 data-i18n="sec_modes">Режимы</h2>
+          <div class="form-grid">
+            <div class="field">
+              <label data-i18n="lbl_ui_lang">Язык интерфейса</label>
+              <select id="cfgUiLang" onchange="setUiLang(this.value)">
+                <option value="ru">Русский</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="field">
+              <label data-i18n="lbl_assistant_name">Имя ассистента (wake word)</label>
+              <input id="cfgAssistantName" placeholder="Nevada" maxlength="32" />
+            </div>
+          </div>
           <label class="toggle-row">
-            <span><strong>Тихий режим ПК (Nevada Silent)</strong><small>Отключает голос и звуки на колонках ПК (TTS для телефона работает!)</small></span>
-            <input type="checkbox" id="cfgSilent" onchange="quickToggle()" />
-          </label>
-          <label class="toggle-row">
-            <span><strong>Игровой режим (0 МБ VRAM)</strong><small>Переключает STT на CPU GigaAM, чтобы не мешать играм</small></span>
-            <input type="checkbox" id="cfgGaming" onchange="quickToggle()" />
-          </label>
-          <label class="toggle-row">
-            <span><strong>Wake Word («Невада»)</strong><small>Автоматически слушать ключевое слово с микрофона</small></span>
+            <span><strong data-i18n="tgl_wake">Wake Word</strong><small id="wakeSubText" data-i18n="tgl_wake_sub">Слушать имя с микрофона</small></span>
             <input type="checkbox" id="cfgWake" onchange="quickToggle()" />
           </label>
           <label class="toggle-row">
-            <span><strong>🎮 Комментатор (15с)</strong><small>Короткий комментарий экрана каждые 15 секунд (gemini-helium-low)</small></span>
+            <span><strong data-i18n="tgl_silent">AgyQuickTask на ПК</strong><small data-i18n="tgl_silent_sub">Без голоса и звуков на колонках</small></span>
+            <input type="checkbox" id="cfgSilent" onchange="quickToggle()" />
+          </label>
+          <label class="toggle-row">
+            <span><strong data-i18n="tgl_gaming">Игровой режим</strong><small data-i18n="tgl_gaming_sub">GigaAM на CPU (0 VRAM)</small></span>
+            <input type="checkbox" id="cfgGaming" onchange="quickToggle()" />
+          </label>
+          <label class="toggle-row">
+            <span><strong data-i18n="tgl_commentator">Комментатор (15с)</strong><small data-i18n="tgl_commentator_sub">Короткий комментарий экрана</small></span>
             <input type="checkbox" id="cfgCommentator" onchange="toggleCommentator()" />
           </label>
           <label class="toggle-row">
-            <span><strong>Разрешить команды на ПК</strong><small>Полный доступ через <code>--dangerously-skip-permissions</code></small></span>
+            <span><strong data-i18n="tgl_allow_pc">Команды на ПК</strong><small data-i18n="tgl_allow_pc_sub">Выполнять действия в Windows</small></span>
             <input type="checkbox" id="cfgAllowPc" />
           </label>
           <div class="form-grid">
             <div class="field">
-              <label>Тема интерфейса</label>
+              <label data-i18n="lbl_theme">Тема</label>
               <select id="cfgTheme" onchange="previewTheme(this.value)">
-                <option value="agy">AGY (чёрный + красный)</option>
-                <option value="agystorm">AGYstorm (чёрный + красный + #7A14FF)</option>
+                <option value="agy">AGY</option>
+                <option value="agystorm">AGYstorm</option>
               </select>
             </div>
             <div class="field">
-              <label>Шумоподавление GTCRN</label>
+              <label data-i18n="lbl_denoiser">Шумоподавление</label>
               <select id="cfgDenoiser">
-                <option value="true">Включено (выше точность)</option>
-                <option value="false">Выключено (легче для CPU)</option>
+                <option value="true" data-i18n="opt_on">Вкл</option>
+                <option value="false" data-i18n="opt_off">Выкл</option>
               </select>
             </div>
           </div>
           <label class="toggle-row">
-            <span><strong>Облегчённая графика (без blur и анимаций)</strong><small>Снимает нагрузку с GPU/CPU на слабых ПК</small></span>
+            <span><strong data-i18n="tgl_low_fx">Облегчённая графика</strong><small data-i18n="tgl_low_fx_sub">Без blur и анимаций</small></span>
             <input type="checkbox" id="cfgReducedEffects" onchange="previewLowSpec(this.checked)" />
           </label>
           <div class="form-grid">
             <div class="field">
-              <label>Режим agy</label>
+              <label data-i18n="lbl_agy_mode">Режим agy</label>
               <select id="cfgAgyMode">
-                <option value="auto">auto (автономно)</option>
+                <option value="auto">auto</option>
                 <option value="accept-edits">accept-edits</option>
                 <option value="plan">plan</option>
               </select>
             </div>
             <div class="field">
-              <label>Режим AgyDive</label>
+              <label data-i18n="lbl_dive_mode">Режим AgyDive</label>
               <select id="cfgDiveMode">
-                <option value="auto">auto (выполнять клики)</option>
-                <option value="guide">guide (только подсказки)</option>
+                <option value="auto">auto</option>
+                <option value="guide">guide</option>
               </select>
             </div>
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>Модель для звонков (быстрая)</label>
+              <label data-i18n="lbl_voice_model">Модель голоса</label>
               <input id="cfgVoiceModel" placeholder="gemini-helium-low" />
             </div>
             <div class="field">
-              <label>Модель для чата (умная)</label>
+              <label data-i18n="lbl_chat_model">Модель чата</label>
               <input id="cfgChatModel" placeholder="gemini-helium-low" />
             </div>
           </div>
           <div class="field">
-            <label>Внешний URL (Cloudflare Tunnel / Tailscale / Radmin)</label>
-            <input id="cfgPublicUrl" placeholder="https://xxxx.trycloudflare.com" />
+            <label data-i18n="lbl_public_url">Внешний URL</label>
+            <input id="cfgPublicUrl" placeholder="https://..." />
           </div>
         </div>
 
         <div class="card glass">
           <div class="card-head">
-            <h2>🎙️ Голос, STT и TTS</h2>
-            <span class="badge" id="sttBadge">STT: —</span>
+            <h2 data-i18n="sec_voice">Голос (STT / TTS)</h2>
+            <span class="badge" id="sttBadge">—</span>
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>Движок STT</label>
+              <label>STT</label>
               <select id="cfgStt">
-                <option value="smart">smart (GigaAM wake + Whisper cmd)</option>
-                <option value="whisper_turbo">whisper_turbo (RTX CUDA)</option>
-                <option value="whisper_large_v3">whisper_large_v3 (макс. точность)</option>
-                <option value="gigaam">gigaam (CPU, 0 VRAM)</option>
+                <option value="smart">smart</option>
+                <option value="whisper_turbo">whisper_turbo</option>
+                <option value="whisper_large_v3">whisper_large_v3</option>
+                <option value="gigaam">gigaam (CPU)</option>
               </select>
             </div>
             <div class="field">
-              <label>Провайдер TTS</label>
+              <label>TTS</label>
               <select id="cfgTts">
-                <option value="local_piper">local_piper (Piper оффлайн CPU, лёгкий)</option>
-                <option value="sapi">sapi (системный Windows)</option>
+                <option value="silero">Silero v5</option>
+                <option value="local_piper">Piper</option>
+                <option value="sapi">Windows SAPI</option>
+                <option value="edge">Edge</option>
               </select>
             </div>
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>Голос</label>
+              <label data-i18n="lbl_voice">Голос</label>
               <div class="row nowrap">
                 <select id="cfgVoice"></select>
-                <button class="btn ghost small-btn" type="button" onclick="previewVoice()" title="Прослушать выбранный голос">▶</button>
+                <button class="btn ghost small-btn" type="button" onclick="previewVoice()">▶</button>
               </div>
             </div>
             <div class="field">
-              <label>Скорость речи</label>
-              <input id="cfgRate" placeholder="+8%" />
+              <label data-i18n="lbl_rate">Скорость</label>
+              <input id="cfgRate" placeholder="+0%" />
             </div>
           </div>
           <div class="field">
-            <label>Тест синтеза речи (играет прямо здесь)</label>
-            <input id="ttsTestInput" value="Привет! Project AGYstorm на связи, голос работает идеально." />
+            <label data-i18n="lbl_tts_test">Проверка голоса</label>
+            <input id="ttsTestInput" value="Привет! Project AGY на связи." />
           </div>
           <div class="row">
-            <button class="btn ghost" onclick="testTts()">🔊 Проверить голос</button>
-            <button class="btn primary" onclick="saveSettings()">💾 Сохранить настройки</button>
+            <button class="btn ghost" type="button" onclick="testTts()" data-i18n="btn_test_voice">Прослушать</button>
+            <button class="btn primary" type="button" onclick="saveSettings()" data-i18n="btn_save">Сохранить</button>
           </div>
           <div class="small muted" id="ttsTestStatus"></div>
-        </div>
-      </div>
 
-      <div class="card glass" style="margin-top:14px">
-        <div class="card-head">
-          <h2>📚 Личный словарь STT</h2>
-          <button class="btn ghost small-btn" type="button" onclick="loadVocab()">Обновить</button>
-        </div>
-        <div class="form-grid">
-          <div class="field">
-            <label>Добавить слово (hotword)</label>
+          <h3 style="margin-top:12px" data-i18n="sec_vocab">Словарь STT</h3>
+          <div class="form-grid">
             <div class="row nowrap">
-              <input id="vocabWord" placeholder="например: Steam, AgyDive" />
-              <button class="btn primary small-btn" type="button" onclick="vocabAddWord()">+ Слово</button>
+              <input id="vocabWord" data-i18n-placeholder="vocab_word_ph" placeholder="Слово (hotword)" />
+              <button class="btn ghost small-btn" type="button" onclick="vocabAddWord()">+</button>
+            </div>
+            <div class="row nowrap">
+              <input id="vocabWake" data-i18n-placeholder="vocab_wake_ph" placeholder="Алиас имени" />
+              <button class="btn ghost small-btn" type="button" onclick="vocabAddWake()">+</button>
             </div>
           </div>
-          <div class="field">
-            <label>Добавить wake-алиас («Невада»)</label>
-            <div class="row nowrap">
-              <input id="vocabWake" placeholder="например: невадочка" />
-              <button class="btn primary small-btn" type="button" onclick="vocabAddWake()">+ Алиас</button>
-            </div>
+          <div class="row nowrap">
+            <input id="vocabWrong" data-i18n-placeholder="vocab_wrong_ph" placeholder="Неверно" />
+            <input id="vocabRight" data-i18n-placeholder="vocab_right_ph" placeholder="Верно" />
+            <button class="btn ghost small-btn" type="button" onclick="vocabLearnCorrection()">→</button>
           </div>
+          <div class="small muted" id="vocabSummary"></div>
+          <div class="timeline" id="vocabList" style="max-height:150px"></div>
         </div>
-        <div class="row nowrap">
-          <input id="vocabWrong" placeholder="Услышало (неверно)" />
-          <input id="vocabRight" placeholder="Правильно" />
-          <button class="btn ghost small-btn" type="button" onclick="vocabLearnCorrection()">+ Замена</button>
-        </div>
-        <div class="small muted" id="vocabSummary">Загрузка словаря...</div>
-        <div class="timeline" id="vocabList" style="max-height:180px"></div>
       </div>
     </section>
 
-    <!-- TAB 3: Phone & Calls -->
+    <!-- TAB 3: Phone -->
     <section class="tab-panel" id="tab-phone">
       <div class="grid-2">
         <div class="card glass">
-          <h2>📱 Привязка Android (AgyPhone 2.0)</h2>
+          <h2>AgyPhone</h2>
           <div class="field">
-            <label>Сетевой адрес ПК</label>
+            <label data-i18n="lbl_host">Адрес ПК</label>
             <select id="hostSelect" onchange="refreshQr()"></select>
           </div>
           <div class="qr-grid">
             <div class="qr-box">
-              <strong>1. Скачать APK (nonce 120с)</strong>
+              <strong data-i18n="qr_apk">APK</strong>
               <img id="downloadQrImg" alt="QR APK" />
-              <a id="apkLink" href="#" class="badge" style="text-decoration:none">Скачать AgyPhone.apk</a>
-              <small class="muted" id="apkHint">Защищено одноразовым QR-токеном</small>
+              <a id="apkLink" href="#" class="badge" style="text-decoration:none" data-i18n="btn_download_apk">Скачать APK</a>
+              <small class="muted" id="apkHint"></small>
             </div>
             <div class="qr-box">
-              <strong>2. Привязать приложение</strong>
+              <strong data-i18n="qr_pair">Привязка</strong>
               <img id="pairQrImg" alt="QR Pair" />
-              <small class="muted">Поддерживает <code>projectagy://pair</code> и <code>agyphone://pair</code></small>
             </div>
           </div>
           <div class="row nowrap">
-            <div class="mono" id="pairManualText" style="flex:1">Загрузка...</div>
-            <button class="btn ghost small-btn" type="button" onclick="copyLanUrl()">📋 Копировать URL</button>
+            <div class="mono" id="pairManualText" style="flex:1">—</div>
+            <button class="btn ghost small-btn" type="button" onclick="copyLanUrl()" data-i18n="btn_copy">Копировать</button>
           </div>
         </div>
 
         <div class="card glass">
-          <h2>📞 Тест звонков и сообщений на телефон</h2>
+          <h2 data-i18n="sec_phone_test">Звонок / сообщение</h2>
           <div class="field">
-            <label>Сообщение / вопрос</label>
-            <textarea id="agentTestText" rows="3">Привет! Проверка звонка из Project AGY — как слышно?</textarea>
+            <textarea id="agentTestText" rows="3" data-i18n-placeholder="msg_ph" placeholder="Текст..."></textarea>
           </div>
           <div class="row">
             <select id="agentTestActor" class="compact">
-              <option value="antigravity">От: Antigravity</option>
-              <option value="nevada">От: Nevada</option>
-              <option value="agydive">От: AgyDive</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="nevada_silent">AgyQuickTask</option>
+              <option value="agydive">AgyDive</option>
             </select>
-            <button class="btn success" onclick="testCallPhone()">📞 Позвонить</button>
-            <button class="btn ghost" onclick="testMessagePhone()">✉️ Написать</button>
+            <button class="btn success" type="button" onclick="testCallPhone()" data-i18n="btn_ring">Позвонить</button>
+            <button class="btn ghost" type="button" onclick="testMessagePhone()" data-i18n="btn_msg">Написать</button>
           </div>
-          <h3>История звонков</h3>
+          <h3 data-i18n="sec_call_hist">История звонков</h3>
           <div class="timeline" id="callHistoryList"></div>
         </div>
       </div>
@@ -333,77 +323,73 @@
     <section class="tab-panel" id="tab-agydive">
       <div class="grid-2">
         <div class="card glass">
-          <h2>🪂 Запуск AgyDive</h2>
+          <h2>AgyDive</h2>
           <div class="field">
-            <label>Цель для визуального управления компьютером</label>
-            <textarea id="diveGoal" rows="3" placeholder="Например: открой YouTube и включи расслабляющую музыку"></textarea>
+            <textarea id="diveGoal" rows="3" data-i18n-placeholder="dive_ph" placeholder="Что сделать на экране..."></textarea>
           </div>
           <div class="row">
             <select id="diveRunMode" class="compact">
-              <option value="auto">auto (кликать сам)</option>
-              <option value="guide">guide (подсказки)</option>
+              <option value="auto">auto</option>
+              <option value="guide">guide</option>
             </select>
-            <label class="inline-check"><input type="checkbox" id="diveSilent" /> Тихо</label>
-            <button class="btn primary" onclick="runDive()">Запустить AgyDive</button>
-            <button class="btn danger" onclick="cancelDive()">Отменить</button>
+            <label class="inline-check"><input type="checkbox" id="diveSilent" /> <span data-i18n="lbl_silent">Тихо</span></label>
+            <button class="btn primary" type="button" onclick="runDive()" data-i18n="btn_run">Запустить</button>
+            <button class="btn danger" type="button" onclick="cancelDive()" data-i18n="btn_cancel">Отмена</button>
           </div>
-          <h3>Поток шагов</h3>
+          <h3 data-i18n="sec_steps">Шаги</h3>
           <div class="timeline" id="diveStepsList"></div>
         </div>
 
         <div class="card glass">
           <div class="card-head">
-            <h2>🖼️ Живой экран</h2>
-            <button class="btn ghost small-btn" onclick="refreshScreenshot()">Обновить</button>
+            <h2 data-i18n="sec_screen">Экран</h2>
+            <button class="btn ghost small-btn" type="button" onclick="refreshScreenshot()" data-i18n="btn_refresh">Обновить</button>
           </div>
           <div class="screen-wrap">
-            <img id="liveScreen" alt="Превью экрана" />
+            <img id="liveScreen" alt="screen" />
           </div>
-          <small class="muted">Скриншот обновляется через быстрый in-process захват.</small>
-          <div class="card-head" style="margin-top:10px">
-            <h3>🎬 Последний таймлапс</h3>
-            <button class="btn ghost small-btn" type="button" onclick="loadTimelapses()">Обновить</button>
+          <div class="card-head" style="margin-top:8px">
+            <h3 data-i18n="sec_timelapse">Таймлапс</h3>
+            <button class="btn ghost small-btn" type="button" onclick="loadTimelapses()" data-i18n="btn_refresh">Обновить</button>
           </div>
-          <div class="screen-wrap" id="latestTimelapseWrap" style="min-height:120px">
-            <span class="muted small">Пока нет таймлапсов.</span>
+          <div class="screen-wrap" id="latestTimelapseWrap" style="min-height:110px">
+            <span class="muted small" data-i18n="empty_timelapse">Нет записей</span>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 5: Diagnostics & Timers -->
-    <section class="tab-panel" id="tab-diag">
+    <!-- TAB 5: System (Timers, Health, Logs) -->
+    <section class="tab-panel" id="tab-system">
       <div class="grid-2">
         <div class="card glass">
           <div class="card-head">
-            <h2>⏱️ Таймеры и напоминания</h2>
-            <button class="btn ghost small-btn" onclick="loadTimers()">Обновить</button>
+            <h2 data-i18n="sec_timers">Таймеры</h2>
+            <button class="btn ghost small-btn" type="button" onclick="loadTimers()" data-i18n="btn_refresh">Обновить</button>
           </div>
-          <div class="row">
-            <input id="timerLabel" placeholder="Название напоминания" style="flex:2" />
+          <div class="row nowrap">
+            <input id="timerLabel" data-i18n-placeholder="timer_ph" placeholder="Напоминание" style="flex:2" />
             <input id="timerSec" type="number" min="5" value="60" style="width:90px;flex:none" />
           </div>
           <div class="row">
-            <label class="inline-check"><input type="checkbox" id="timerCall" checked /> Позвонить на телефон</label>
-            <button class="btn primary" onclick="createTimer()">Создать таймер</button>
+            <label class="inline-check"><input type="checkbox" id="timerCall" checked /> <span data-i18n="lbl_timer_call">Позвонить</span></label>
+            <button class="btn primary" type="button" onclick="createTimer()" data-i18n="btn_add">Создать</button>
           </div>
           <div class="timeline" id="timersList"></div>
         </div>
 
         <div class="card glass">
           <div class="card-head">
-            <h2>🩺 Здоровье системы</h2>
-            <button class="btn ghost small-btn" onclick="refreshHealth()">Обновить</button>
+            <h2 data-i18n="sec_health">Состояние</h2>
+            <button class="btn ghost small-btn" type="button" onclick="refreshHealth()" data-i18n="btn_refresh">Обновить</button>
           </div>
-          <pre class="mono" id="healthJson" style="max-height:240px;overflow:auto">Загрузка...</pre>
-          <h3>События</h3>
-          <div class="timeline" id="eventsList" style="max-height:200px"></div>
+          <pre class="mono" id="healthJson" style="max-height:220px;overflow:auto">—</pre>
         </div>
       </div>
-      <div class="card glass" style="margin-top:16px">
+      <div class="card glass" style="margin-top:14px">
         <div class="card-head">
-          <h2>📜 Хвост лога</h2>
-          <button class="btn ghost small-btn" onclick="loadLogs()">Обновить лог</button>
+          <h2 data-i18n="sec_logs">Логи</h2>
+          <button class="btn ghost small-btn" type="button" onclick="loadLogs()" data-i18n="btn_refresh">Обновить</button>
         </div>
         <pre class="mono" id="logsTail" style="max-height:220px;overflow:auto">—</pre>
       </div>

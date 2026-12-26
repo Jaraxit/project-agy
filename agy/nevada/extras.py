@@ -458,7 +458,7 @@ def build_briefing(*, silent: bool, gaming_mode: bool, phone_online: bool | None
     return f"{greet} Сейчас {now:%H:%M}, {mode_str}, {phone_str}, {timers_str}."
 
 
-def easter_egg_reply(kind: str, *, jarvis: bool = False) -> str:
+def easter_egg_reply(kind: str, *, jarvis: bool = False, assistant_name: str = "Nevada") -> str:
     if kind == "ping":
         return "Понг. Системы в норме, сэр." if jarvis else "Понг! На связи, всё летает."
     if kind == "joke":
@@ -466,7 +466,10 @@ def easter_egg_reply(kind: str, *, jarvis: bool = False) -> str:
     if kind == "motivate":
         return random.choice(_MOTIVATIONS)
     if kind == "whoami":
+        a_name = " ".join(str(assistant_name or "Nevada").strip().split()) or "Nevada"
+        if a_name.lower() == "nevada":
+            a_name = "Невада"
         return (
-            "Я Невада — ваш быстрый голосовой ассистент. Могу позвать АгиДайв для кликов по экрану или Антигравити для сложных задач."
+            f"Я {a_name} — ваш быстрый голосовой ассистент. Могу позвать AgyDive для кликов по экрану или Antigravity для сложных задач."
         )
     return "На связи!"

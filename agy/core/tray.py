@@ -16,7 +16,7 @@ import threading
 from typing import Any, Callable
 
 from .events import get_logger
-from .identity import Actor, SILENT_COLOR, get_actor_meta
+from .identity import Actor, SILENT_COLOR, get_actor_meta, get_assistant_name
 
 # Win32 constants
 WM_DESTROY = 0x0002
@@ -427,15 +427,16 @@ class TrayIcon:
                 IDM_MODE_ANTIGRAVITY,
                 "Режим: Antigravity",
             )
+            a_name = get_assistant_name()
             add(
                 MF_STRING | (MF_CHECKED if actor == "nevada" and not silent else MF_UNCHECKED),
                 IDM_MODE_NEVADA_VOICE,
-                "Режим: Nevada (Голос)",
+                f"Режим: {a_name} (Голос)",
             )
             add(
                 MF_STRING | (MF_CHECKED if actor == "nevada" and silent else MF_UNCHECKED),
                 IDM_MODE_NEVADA_SILENT,
-                "Режим: Nevada (Тихо)",
+                "Режим: AgyQuickTask",
             )
             add(
                 MF_STRING | (MF_CHECKED if actor == "agydive" and dive_mode == "guide" else MF_UNCHECKED),

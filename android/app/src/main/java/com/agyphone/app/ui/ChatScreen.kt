@@ -104,6 +104,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onScanQr: () -> Unit
 ) {
+    val s = LocalStrings.current
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val targetActor = ActorId.fromWire(selectedTarget, selectedTarget == "nevada_silent")
@@ -150,7 +151,7 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "AgyPhone 2.0",
+                    text = "AgyPhone",
                     color = TextPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -171,7 +172,7 @@ fun ChatScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Call,
-                        contentDescription = "Позвонить агенту",
+                        contentDescription = s.callAgentCd,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -179,7 +180,7 @@ fun ChatScreen(
                 IconButton(onClick = onNewConversation) {
                     Icon(
                         imageVector = Icons.Rounded.AddComment,
-                        contentDescription = "Новый диалог",
+                        contentDescription = s.newChatCd,
                         tint = TextSecondary
                     )
                 }
@@ -187,7 +188,7 @@ fun ChatScreen(
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Настройки",
+                        contentDescription = s.settingsCd,
                         tint = TextSecondary
                     )
                 }
@@ -217,13 +218,13 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Привяжи AgyPhone к ПК",
+                        text = s.pairTitle,
                         color = TextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Токены больше не вшиты в APK. Отсканируй QR-код на дашборде Project AGY или введи адрес и токен в настройках.",
+                        text = s.pairDesc,
                         color = TextSecondary,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
@@ -240,7 +241,7 @@ fun ChatScreen(
                     ) {
                         Icon(Icons.Rounded.QrCodeScanner, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Сканировать QR-код", fontWeight = FontWeight.Bold)
+                        Text(s.scanQr, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -252,7 +253,7 @@ fun ChatScreen(
                     .clickable { onOpenSettings() }
             ) {
                 Text(
-                    text = "⚠️ Некоторые разрешения для звонков не включены → Открой диагностику в Настройках",
+                    text = s.permWarning,
                     color = WarnAmber,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -288,19 +289,14 @@ fun ChatScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "Режим: ${targetActor.displayName}",
+                        text = s.modeTitle(targetActor.displayName),
                         color = TextPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = when (targetActor) {
-                            ActorId.ANTIGRAVITY -> "Пиши или звони — сложные задачи, код и проекты."
-                            ActorId.NEVADA -> "Быстрый голосовой помощник на ПК. Может вызывать AgyDive."
-                            ActorId.NEVADA_SILENT -> "Без звука на ПК! Ответ и шаги AgyDive придут только сюда."
-                            ActorId.AGYDIVE -> "Прямое управление экраном ПК с live-шагами и скриншотами."
-                        },
+                        text = s.modeDesc(targetActor),
                         color = TextSecondary,
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center,
@@ -382,7 +378,7 @@ fun ChatScreen(
                 ) {
                     Icon(
                         imageVector = if (isDictating) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                        contentDescription = "Голосовой ввод",
+                        contentDescription = s.voiceInputCd,
                         tint = if (isDictating) HangupRed else targetAccent
                     )
                 }
@@ -394,7 +390,7 @@ fun ChatScreen(
                     onValueChange = { inputText = it },
                     placeholder = {
                         Text(
-                            text = if (isDictating) "Слушаю голос..." else "Написать ${targetActor.shortLabel}...",
+                            text = if (isDictating) s.listening else s.writeTo(targetActor.shortLabel),
                             color = TextSecondary,
                             fontSize = 14.sp
                         )
@@ -442,7 +438,7 @@ fun ChatScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Отправить",
+                        contentDescription = s.sendCd,
                         modifier = Modifier.size(20.dp)
                     )
                 }

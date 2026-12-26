@@ -430,15 +430,15 @@ class AgyDiveControllerAndOverlayTests(unittest.TestCase):
         self.assertEqual(resolve_actor_style("nevada", silent=False)[1], ACTOR_COLORS["nevada"])
         self.assertEqual(resolve_actor_style("nevada", silent=True)[1], ACTOR_COLORS["nevada_silent"])
         self.assertEqual(resolve_actor_style("agydive")[1], ACTOR_COLORS["agydive"])
-        lbl, col = resolve_actor_style("agydive", chain_label="NEVADA (ТИХО) → AGYDIVE")
-        self.assertEqual(lbl, "NEVADA (ТИХО) → AGYDIVE")
+        lbl, col = resolve_actor_style("agydive", chain_label="AGYQUICKTASK → AGYDIVE")
+        self.assertEqual(lbl, "AGYQUICKTASK → AGYDIVE")
         self.assertEqual(col, ACTOR_COLORS["agydive"])
 
         for actor, silent, chain in (
             ("antigravity", False, None),
             ("nevada", False, None),
-            ("nevada", True, "NEVADA (ТИХО)"),
-            ("agydive", True, "NEVADA (ТИХО) → AGYDIVE"),
+            ("nevada", True, "AGYQUICKTASK"),
+            ("agydive", True, "AGYQUICKTASK → AGYDIVE"),
         ):
             hud = render_hud_bar(
                 scale=1.5,

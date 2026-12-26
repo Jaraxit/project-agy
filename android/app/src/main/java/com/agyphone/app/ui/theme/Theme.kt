@@ -3,8 +3,11 @@ package com.agyphone.app.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import com.agyphone.app.data.ActorId
+import com.agyphone.app.ui.LocalStrings
+import com.agyphone.app.ui.stringsForLang
 
 val BgDark = Color(0xFF050507)
 val BgElevated = Color(0xFF0B0A0E)
@@ -26,9 +29,9 @@ val AgyStormPurple = Color(0xFF7A14FF)
 
 // Actor Identity Colors
 val AntigravityColor = AgySignalRed
-val NevadaColor = Color(0xFF00C2A8)
+val NevadaColor = Color(0xFF64748B)
 val NevadaSilentColor = Color(0xFF64748B)
-val AgyDiveColor = Color(0xFFFF8A00)
+val AgyDiveColor = AgySignalRed
 
 fun ActorId.accentColor(): Color = when (this) {
     ActorId.ANTIGRAVITY -> AntigravityColor
@@ -73,10 +76,16 @@ private val AgyStormDarkColors = darkColorScheme(
 )
 
 @Composable
-fun AgyPhoneTheme(appTheme: String = "agy", content: @Composable () -> Unit) {
+fun AgyPhoneTheme(
+    appTheme: String = "agy",
+    appLanguage: String = "ru",
+    content: @Composable () -> Unit
+) {
     val scheme = if (appTheme.equals("agystorm", ignoreCase = true)) AgyStormDarkColors else AgyDarkColors
-    MaterialTheme(
-        colorScheme = scheme,
-        content = content
-    )
+    CompositionLocalProvider(LocalStrings provides stringsForLang(appLanguage)) {
+        MaterialTheme(
+            colorScheme = scheme,
+            content = content
+        )
+    }
 }

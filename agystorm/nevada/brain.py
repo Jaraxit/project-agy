@@ -91,6 +91,7 @@ class NevadaController:
         self._silent: bool = bool(_cfg_get(config, "nevadaSilent", False))
         self._gaming_mode: bool = bool(_cfg_get(config, "gamingMode", False))
         self._jarvis_mode: bool = bool(_cfg_get(config, "jarvisMode", False))
+        self._assistant_name: str = " ".join(str(_cfg_get(config, "assistantName", "Nevada") or "Nevada").strip().split())[:32] or "Nevada"
         self._started = False
         self._abort_event = threading.Event()
 
@@ -139,7 +140,7 @@ class NevadaController:
             fallback_model = str(
                 _cfg_get(self.config, "fallbackModel", "")
                 or _cfg_get(self.config, "escalationModel", "")
-                or ""
+                or "gemini-helium-xhigh"
             )
         chat_model = str(_cfg_get(self.config, "chatModel", "gemini-helium-low"))
         if disable_xhigh and "xhigh" in chat_model.lower():
@@ -250,6 +251,19 @@ class NevadaController:
                 pass
         self._emit("nevada.gaming", {"gaming_mode": val})
 
+    def set_assistant_name(self, name: str | None) -> str:
+        """Hot-update assistant name and reset ACP session so the LLM drops the old name."""
+        cleaned = " ".join(str(name or "").strip().split())[:32] or "Nevada"
+        changed = cleaned != self._assistant_name
+        self._assistant_name = cleaned
+        if self.acp_client is not None:
+            if changed and hasattr(self.acp_client, "request_session_reset"):
+                self.acp_client.request_session_reset()
+            elif hasattr(self.acp_client, "needs_system_prompt"):
+                self.acp_client.needs_system_prompt = True
+        self._emit("nevada.assistant_name", {"assistant_name": cleaned})
+        return cleaned
+
     def set_jarvis_mode(self, enabled: bool) -> None:
         with self._lock:
             self._jarvis_mode = bool(enabled)
@@ -268,7 +282,7 @@ class NevadaController:
                 fallback_model = str(
                     _cfg_get(self.config, "fallbackModel", "")
                     or _cfg_get(self.config, "escalationModel", "")
-                    or ""
+                    or "gemini-helium-xhigh"
                 )
             self.commentator = ScreenCommentator(
                 agy_path=_cfg_get(self.config, "agyPath", None),
@@ -642,7 +656,11 @@ class NevadaController:
                             jarvis=self._jarvis_mode,
                         )
                     else:
-                        result["reply"] = easter_egg_reply(decision.payload, jarvis=self._jarvis_mode)
+                        result["reply"] = easter_egg_reply(
+                            decision.payload,
+                            jarvis=self._jarvis_mode,
+                            assistant_name=self._assistant_name,
+                        )
                 elif decision.kind in ("dive", "dive_guide"):
                     mode = "guide" if decision.kind == "dive_guide" else "auto"
                     result = self._delegate_agydive(
@@ -801,10 +819,10 @@ class NevadaController:
     ) -> dict[str, Any]:
         if self.acp_client is None:
             result["ok"] = False
-            result["reply"] = "Модель Nevada не инициализирована."
+            result["reply"] = f"Модель {self._assistant_name} не инициализирована."
             return result
 
-        sys_prompt = build_system_prompt(jarvis=self._jarvis_mode)
+        sys_prompt = build_system_prompt(jarvis=self._jarvis_mode, assistant_name=self._assistant_name)
         cur_prompt = f"Запрос пользователя: {prompt_text}"
         escalated_ps = False
         primary_model = getattr(self.acp_client, "model", None)
@@ -915,7 +933,7 @@ class NevadaController:
                     result=result,
                 )
             if directive == "CALL_PHONE":
-                return self._trigger_phone_call(arg or "Запрос от Невады.", result)
+                return self._trigger_phone_call(arg or f"Запрос от {self._assistant_name}.", result)
 
             result["reply"] = _clean_for_speech(arg or turn.text)
             return result
@@ -1277,9 +1295,10 @@ class NevadaController:
 
     def _format_status_reply(self) -> str:
         with self._lock:
-            mode = "тихий режим" if self._silent else ("игровой режим" if self._gaming_mode else "обычный режим")
+            mode = "режим AgyQuickTask" if self._silent else ("игровой режим" if self._gaming_mode else "обычный режим")
         timers = len(self.list_timers())
-        return f"Невада на связи, {mode}, таймеров: {timers}."
+        disp_name = "Невада" if self._assistant_name.lower() == "nevada" else self._assistant_name
+        return f"{disp_name} на связи, {mode}, таймеров: {timers}."
 
     def _cancel_everything(self) -> None:
         self._abort_event.set()

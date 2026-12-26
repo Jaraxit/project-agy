@@ -95,7 +95,7 @@ class TestIdentityTracker(unittest.TestCase):
         with tracker.scope(
             "agydive", parent="nevada", silent=True, source="phone", task="click ok", step=2, total_steps=6
         ) as active:
-            self.assertEqual(active["chain_label"], "PHONE → NEVADA (ТИХО) → AGYDIVE")
+            self.assertEqual(active["chain_label"], "PHONE → AGYQUICKTASK → AGYDIVE")
             self.assertEqual(active["color"], "#64748B")
             self.assertEqual(active["step"], 2)
             self.assertEqual(active["total_steps"], 6)
@@ -113,7 +113,7 @@ class TestIdentityTracker(unittest.TestCase):
         self.assertEqual(identity.get_actor_meta("nevada", silent=True)["active_color"], "#64748B")
         self.assertEqual(
             identity.format_chain_label("agydive", parent="nevada", silent=True),
-            "NEVADA (ТИХО) → AGYDIVE",
+            "AGYQUICKTASK → AGYDIVE",
         )
 
     def test_update_parent_unset_vs_explicit_none(self) -> None:
@@ -127,7 +127,7 @@ class TestIdentityTracker(unittest.TestCase):
         # Passing parent=None explicitly clears it
         tracker.update(actor="nevada", parent=None, state="idle")
         self.assertIsNone(tracker.snapshot()["parent"])
-        self.assertEqual(tracker.snapshot()["chain_label"], "NEVADA (ТИХО)")
+        self.assertEqual(tracker.snapshot()["chain_label"], "AGYQUICKTASK")
 
 
 class TestConfig(unittest.TestCase):
@@ -170,9 +170,10 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.fallback_model, "gemini-helium-xhigh")
             self.assertEqual(cfg.chat_model, "gemini-helium-low")
             self.assertEqual(cfg.stt_engine, "smart")
-            self.assertEqual(cfg.tts_provider, "edge")
-            self.assertEqual(cfg.voice_name, "ru-RU-SvetlanaNeural")
-            self.assertEqual(cfg.voice_rate, "+8%")
+            self.assertEqual(cfg.tts_provider, "silero")
+            self.assertEqual(cfg.voice_name, "baya")
+            self.assertEqual(cfg.voice_rate, "+0%")
+            self.assertEqual(cfg.assistant_name, "Nevada")
             self.assertEqual(cfg.port, 19876)
             self.assertTrue(cfg_path.exists())
 

@@ -33,6 +33,7 @@ import com.agyphone.app.ui.CallScreen
 import com.agyphone.app.ui.ChatScreen
 import com.agyphone.app.ui.IncomingCallActivity
 import com.agyphone.app.ui.SettingsScreen
+import com.agyphone.app.ui.stringsForLang
 import com.agyphone.app.ui.theme.AgyPhoneTheme
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -67,7 +68,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by BridgeRepository.settings.collectAsStateWithLifecycle()
-            AgyPhoneTheme(appTheme = settings.appTheme) {
+            AgyPhoneTheme(appTheme = settings.appTheme, appLanguage = settings.appLanguage) {
                 val connectionState by BridgeRepository.connectionState.collectAsStateWithLifecycle()
                 val connectionError by BridgeRepository.connectionError.collectAsStateWithLifecycle()
                 val activeHost by BridgeRepository.activeHost.collectAsStateWithLifecycle()
@@ -108,6 +109,8 @@ class MainActivity : ComponentActivity() {
                         onBack = { showSettings = false },
                         onScanQr = { launchQrScanner() },
                         onSave = { updated, voiceEdited ->
+                            val onlyThemeOrLang = (updated.appTheme != settings.appTheme || updated.appLanguage != settings.appLanguage) &&
+                                updated.copy(appTheme = settings.appTheme, appLanguage = settings.appLanguage) == settings
                             prefsStore.save(updated)
                             BridgeRepository.updateSettings(updated)
                             val voiceOpt = if (voiceEdited) VoiceOption.find(updated.voiceName) else null
@@ -115,11 +118,14 @@ class MainActivity : ComponentActivity() {
                                 this,
                                 voiceName = if (voiceEdited) updated.voiceName else null,
                                 ttsProvider = voiceOpt?.provider,
-                                target = updated.selectedTarget
+                                target = updated.selectedTarget,
+                                assistantName = updated.assistantName.takeIf { it.isNotBlank() }
                             )
-                            BridgeConnectionService.reconnect(this)
-                            showSettings = false
-                            Toast.makeText(this, "Подключаюсь к ПК...", Toast.LENGTH_SHORT).show()
+                            if (!onlyThemeOrLang) {
+                                BridgeConnectionService.reconnect(this)
+                                showSettings = false
+                                Toast.makeText(this, stringsForLang(updated.appLanguage).connectingToast, Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onFixReadinessItem = { id -> fixReadinessItem(id) },
                         onTestCall = {
@@ -143,18 +149,9 @@ class MainActivity : ComponentActivity() {
                         onSelectTarget = { actor ->
                             val updated = prefsStore.updateTarget(actor.wireId)
                             BridgeRepository.updateSettings(updated)
-                            val targetSilent: Boolean? = when (actor) {
-                                ActorId.NEVADA_SILENT -> true
-                                ActorId.NEVADA -> false
-                                else -> null
-                            }
-                            if (targetSilent != null) {
-                                BridgeRepository.updateRuntimeSettings { it.copy(pcSilent = targetSilent) }
-                            }
                             BridgeConnectionService.updateRemoteSettings(
                                 this,
-                                target = actor.wireId,
-                                pcSilent = targetSilent
+                                target = actor.wireId
                             )
                         },
                         onTogglePcSilent = {
@@ -252,7 +249,7 @@ class MainActivity : ComponentActivity() {
             val url = uri.getQueryParameter("url")
             val token = uri.getQueryParameter("token")
             if (url.isNullOrBlank() || token.isNullOrBlank()) {
-                Toast.makeText(this, "Неверный QR-код Project AGY", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, stringsForLang(prefsStore.load().appLanguage).invalidQrToast, Toast.LENGTH_SHORT).show()
                 return
             }
 

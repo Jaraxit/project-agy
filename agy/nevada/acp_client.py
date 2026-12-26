@@ -156,6 +156,7 @@ class NevadaAcpClient:
         self._turns_in_session = 0
         self._supports_image: bool | None = None
         self.needs_system_prompt = True
+        self._rotate_pending = False
 
         self._active_on_chunk: Callable[[str], None] | None = None
         self._active_cancelled = False
@@ -321,6 +322,13 @@ class NevadaAcpClient:
         self._create_session(select_model=select_model or self.model)
         with self._lock:
             self.rotation_count += 1
+            self._rotate_pending = False
+
+    def request_session_reset(self) -> None:
+        """Schedule a clean ACP session rotation before the next turn (e.g. name change)."""
+        with self._lock:
+            self._rotate_pending = True
+            self.needs_system_prompt = True
 
     def cancel(self) -> None:
         with self._lock:
@@ -419,12 +427,16 @@ class NevadaAcpClient:
             )
 
         try:
+            with self._lock:
+                force_rotate = bool(self._rotate_pending)
             if not self.is_alive or not self._session_id:
                 if self.on_status:
                     self.on_status("Подключаюсь к модели…")
                 self.start()
                 restarted = True
-            elif allow_rotate and self._turns_in_session >= self.rotate_every_turns:
+                with self._lock:
+                    self._rotate_pending = False
+            elif force_rotate or (allow_rotate and self._turns_in_session >= self.rotate_every_turns):
                 self.rotate_session(select_model=model or self.model)
                 rotated = True
         except Exception as exc:

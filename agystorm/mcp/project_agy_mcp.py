@@ -511,8 +511,8 @@ def agy_status() -> str:
 
 @mcp.tool(
     description=(
-        "Переключить режим Project AGY: antigravity / nevada / nevada_silent / agydive / agydive_guide / agydive_auto, "
-        "а также переключить silent (тихий режим ПК), gamingMode (0 VRAM) и wakeEnabled."
+        "Переключить режим Project AGY: antigravity / nevada / nevada_silent (AgyQuickTask) / agydive / agydive_guide / agydive_auto, "
+        "а также переключить silent (тихий режим AgyQuickTask на ПК), gamingMode (0 VRAM) и wakeEnabled."
     )
 )
 def agy_switch_mode(
@@ -535,8 +535,8 @@ def agy_switch_mode(
 
 @mcp.tool(
     description=(
-        "Отправить команду через быструю подсистему Nevada (при необходимости silent=true — без звука и бипов на ПК!). "
-        "Nevada сама умеет выполнять быстрые команды за <35 мс или запускать AgyDive для визуальных задач (цепочка NEVADA → AGYDIVE)."
+        "Отправить команду через быструю подсистему AgyQuickTask / голосового ассистента (при silent=true — без звука и бипов на ПК!). "
+        "Умеет выполнять быстрые команды за <35 мс или запускать AgyDive для визуальных задач (цепочка AGYQUICKTASK → AGYDIVE)."
     )
 )
 def nevada_command(

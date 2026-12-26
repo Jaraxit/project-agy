@@ -85,12 +85,13 @@ class IncomingCallActivity : ComponentActivity() {
         val fallbackActor = ActorId.fromWire(intent.getStringExtra("actor"))
         val fallbackChain = intent.getStringExtra("chainLabel").orEmpty()
 
-        val savedTheme = PrefsStore(this).load().appTheme
+        val savedPrefs = PrefsStore(this).load()
         setContent {
-            AgyPhoneTheme(appTheme = savedTheme) {
+            AgyPhoneTheme(appTheme = savedPrefs.appTheme, appLanguage = savedPrefs.appLanguage) {
+                val s = LocalStrings.current
                 val call by BridgeRepository.activeCall.collectAsStateWithLifecycle()
                 val callId = call.callId.ifEmpty { fallbackCallId }
-                val reason = call.reason.ifEmpty { fallbackReason.ifEmpty { "Нужно уточнение по задаче" } }
+                val reason = call.reason.ifEmpty { fallbackReason.ifEmpty { s.incomingFallbackReason } }
                 val actor = if (call.callId.isNotEmpty()) call.effectiveActor else fallbackActor
                 val chain = if (call.callId.isNotEmpty()) call.displayChain else fallbackChain.ifBlank { actor.badgeLabel }
 
@@ -166,6 +167,7 @@ private fun IncomingCallContent(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
+    val s = LocalStrings.current
     val accent = actor.accentColor()
     val transition = rememberInfiniteTransition(label = "ring")
     val pulse by transition.animateFloat(
@@ -209,7 +211,7 @@ private fun IncomingCallContent(
                     modifier = Modifier.border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
                 ) {
                     Text(
-                        text = "ВХОДЯЩИЙ ЗВОНОК · $chainLabel",
+                        text = s.incomingBadge(chainLabel),
                         color = accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -257,7 +259,7 @@ private fun IncomingCallContent(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Project AGY · твой агент на ПК",
+                    text = s.incomingSub,
                     color = TextSecondary,
                     fontSize = 15.sp
                 )
@@ -299,12 +301,12 @@ private fun IncomingCallContent(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CallEnd,
-                            contentDescription = "Отклонить",
+                            contentDescription = s.decline,
                             modifier = Modifier.size(34.dp)
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("Отклонить", color = TextSecondary, fontSize = 14.sp)
+                    Text(s.decline, color = TextSecondary, fontSize = 14.sp)
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -317,12 +319,12 @@ private fun IncomingCallContent(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Call,
-                            contentDescription = "Принять",
+                            contentDescription = s.accept,
                             modifier = Modifier.size(34.dp)
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("Принять", color = CallGreen, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(s.accept, color = CallGreen, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

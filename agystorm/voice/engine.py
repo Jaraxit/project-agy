@@ -91,6 +91,7 @@ class VoiceConfig:
     wake_enabled: bool = True
     wake_actors: tuple[str, ...] = ("nevada", "antigravity", "agydive")
     extra_wake_words: dict[str, list[str]] | None = None
+    assistant_name: str = "Nevada"
     personal_vocab_path: str | None = None
     active_listen_timeout_s: float = 9.0
     # TTS (default: offline Silero TTS v5_ru 'baya' — fast ~350ms CPU, zero timeouts)
@@ -150,6 +151,7 @@ class UnifiedVoiceEngine:
             enabled_actors=self.config.wake_actors,
             extra_wake_words=self.config.extra_wake_words,
             personal_vocab=self.personal_vocab,
+            assistant_name=self.config.assistant_name,
         )
         self.silero_gate = SileroSpeechGate(
             models_dir=self.config.models_dir,
@@ -334,6 +336,21 @@ class UnifiedVoiceEngine:
         self.config.silent = bool(silent)
         self.tts.set_silent(bool(silent))
         self._emit_bus("silent", {"silent": bool(silent)})
+
+    def set_assistant_name(self, name: str | None) -> str:
+        """Hot-swap the wake-word assistant name without restarting the voice engine."""
+        updated = self.wake.set_assistant_name(name)
+        self.config.assistant_name = updated
+        if updated.lower() not in ("nevada", "невада") and updated.lower() not in self.config.hotwords.lower():
+            base_hw = self.config.hotwords.strip()
+            new_hw = f"{updated}, {base_hw}" if base_hw else updated
+            if hasattr(self, "whisper") and self.whisper is not None:
+                try:
+                    self.whisper.hotwords = new_hw
+                except Exception:
+                    pass
+        self._emit_bus("assistant_name", {"assistant_name": updated})
+        return updated
 
     def set_stt_engine(self, mode: str) -> None:
         norm = self._normalize_stt_engine(mode)

@@ -81,6 +81,7 @@ fun CallScreen(
     onInterruptListen: () -> Unit,
     onEndCall: () -> Unit
 ) {
+    val s = LocalStrings.current
     var elapsedSec by remember(call.callId) { mutableLongStateOf(0L) }
     LaunchedEffect(call.callId, call.startedAt) {
         while (true) {
@@ -171,7 +172,7 @@ fun CallScreen(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = String.format("%02d:%02d  ·  %s", elapsedSec / 60, elapsedSec % 60, call.statusText.ifEmpty { "На связи" }),
+            text = String.format("%02d:%02d  ·  %s", elapsedSec / 60, elapsedSec % 60, call.statusText.ifEmpty { s.connectedFallback }),
             color = orbColor,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium
@@ -312,7 +313,7 @@ fun CallScreen(
         ) {
             CallControlButton(
                 icon = if (call.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                label = if (call.isMuted) "Выкл." else "Микрофон",
+                label = if (call.isMuted) s.micMute else s.micOn,
                 containerColor = if (call.isMuted) Color.White else MaterialTheme.colorScheme.surfaceVariant,
                 contentColor = if (call.isMuted) MaterialTheme.colorScheme.background else TextPrimary,
                 onClick = onToggleMute
@@ -320,7 +321,7 @@ fun CallScreen(
 
             CallControlButton(
                 icon = if (call.isSpeakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Hearing,
-                label = if (call.isSpeakerOn) "Динамик" else "Ухо",
+                label = if (call.isSpeakerOn) s.speakerOn else s.earpiece,
                 containerColor = if (call.isSpeakerOn) actorAccent else MaterialTheme.colorScheme.surfaceVariant,
                 contentColor = Color.White,
                 onClick = onToggleSpeaker
@@ -328,7 +329,7 @@ fun CallScreen(
 
             CallControlButton(
                 icon = Icons.Rounded.RecordVoiceOver,
-                label = if (call.phase == CallPhase.LISTENING && call.isSpeechDetected) "Отправить" else "Сказать",
+                label = if (call.phase == CallPhase.LISTENING && call.isSpeechDetected) s.sendSpeech else s.talk,
                 containerColor = CallGreen.copy(alpha = 0.24f),
                 contentColor = CallGreen,
                 onClick = onInterruptListen
@@ -336,7 +337,7 @@ fun CallScreen(
 
             CallControlButton(
                 icon = Icons.Rounded.CallEnd,
-                label = "Отбой",
+                label = s.hangup,
                 containerColor = HangupRed,
                 contentColor = Color.White,
                 onClick = onEndCall

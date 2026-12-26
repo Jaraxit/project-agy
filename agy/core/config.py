@@ -214,6 +214,13 @@ _ALIAS_MAP: dict[str, str] = {
     "enablesilerogate": "enableSileroGate",
     "whisper_beam_size": "whisperBeamSize",
     "whisperbeamsize": "whisperBeamSize",
+    "assistant_name": "assistantName",
+    "assistantname": "assistantName",
+    "nevada_name": "assistantName",
+    "nevadaname": "assistantName",
+    "ui_language": "uiLanguage",
+    "uilanguage": "uiLanguage",
+    "ui_lang": "uiLanguage",
 }
 
 _ENV_MAP: dict[str, tuple[str, str]] = {
@@ -256,6 +263,8 @@ _ENV_MAP: dict[str, tuple[str, str]] = {
     "PROJECT_AGY_ENABLE_DENOISER": ("enableDenoiser", "bool"),
     "PROJECT_AGY_ENABLE_SILERO_GATE": ("enableSileroGate", "bool"),
     "PROJECT_AGY_WHISPER_BEAM_SIZE": ("whisperBeamSize", "int"),
+    "PROJECT_AGY_ASSISTANT_NAME": ("assistantName", "str"),
+    "PROJECT_AGY_UI_LANGUAGE": ("uiLanguage", "str"),
 }
 
 
@@ -307,6 +316,8 @@ class ProjectAgyConfig:
     enableDenoiser: bool = True
     enableSileroGate: bool = True
     whisperBeamSize: int = 5
+    assistantName: str = "Nevada"
+    uiLanguage: str = "ru"
 
     # Internal non-serialized bookkeeping
     _config_path: Path = field(default=paths.CONFIG_PATH, repr=False, compare=False)
@@ -357,6 +368,8 @@ class ProjectAgyConfig:
                 "enableDenoiser": bool(self.enableDenoiser),
                 "enableSileroGate": bool(self.enableSileroGate),
                 "whisperBeamSize": int(self.whisperBeamSize),
+                "assistantName": str(self.assistantName or "Nevada"),
+                "uiLanguage": "en" if str(self.uiLanguage or "ru").lower().startswith("en") else "ru",
             }
         return data
 
@@ -406,6 +419,11 @@ class ProjectAgyConfig:
                 elif key in ("edition", "theme"):
                     norm = str(value or "agy").strip().lower()
                     coerced = "agystorm" if norm in ("agystorm", "storm", "agy_storm", "agy-storm") else "agy"
+                elif key == "assistantName":
+                    cleaned_name = " ".join(str(value or "").strip().split())[:32]
+                    coerced = cleaned_name or "Nevada"
+                elif key == "uiLanguage":
+                    coerced = "en" if str(value or "ru").strip().lower().startswith("en") else "ru"
                 elif key == "wakeWords":
                     raw_list = _parse_list(value, DEFAULT_WAKE_WORDS)
                     seen_w: set[str] = set()
@@ -880,6 +898,15 @@ class ProjectAgyConfig:
             self.whisperBeamSize = max(1, min(8, int(value)))
         except (TypeError, ValueError):
             pass
+
+    @property
+    def assistant_name(self) -> str:
+        return str(self.assistantName or "Nevada")
+
+    @assistant_name.setter
+    def assistant_name(self, value: Any) -> None:
+        cleaned = " ".join(str(value or "").strip().split())[:32]
+        self.assistantName = cleaned or "Nevada"
 
 
 def load_config(**kwargs: Any) -> ProjectAgyConfig:

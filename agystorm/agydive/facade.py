@@ -52,8 +52,15 @@ def _format_chain(actor: str, parent: str | None, silent: bool, source: str | No
             parts.append("PHONE")
     if parent:
         p = str(parent).strip().lower()
-        if p in ("nevada", "nevada_silent"):
-            parts.append("NEVADA (ТИХО)" if (silent or p == "nevada_silent") else "NEVADA")
+        if p in ("nevada", "nevada_silent", "agyquicktask"):
+            if silent or p in ("nevada_silent", "agyquicktask"):
+                parts.append("AGYQUICKTASK")
+            else:
+                try:
+                    from core.identity import get_assistant_name
+                    parts.append(get_assistant_name().upper())
+                except Exception:
+                    parts.append("NEVADA")
         elif p in ("agydive", "dive", "skydive"):
             parts.append("AGYDIVE")
         elif p in ("antigravity", "agy"):
@@ -67,8 +74,16 @@ def _format_chain(actor: str, parent: str | None, silent: bool, source: str | No
     src = str(source or "").strip().lower()
     if a == "agydive" and src == "tester":
         a_lbl = "TESTER (AGYDIVE)"
+    elif a == "nevada" and silent:
+        a_lbl = "AGYQUICKTASK"
+    elif a == "nevada":
+        try:
+            from core.identity import get_assistant_name
+            a_lbl = get_assistant_name().upper()
+        except Exception:
+            a_lbl = "NEVADA"
     else:
-        a_lbl = "NEVADA (ТИХО)" if (a == "nevada" and silent) else a.upper()
+        a_lbl = a.upper()
     if not parts or parts[-1] != a_lbl:
         parts.append(a_lbl)
     return " → ".join(parts)
@@ -79,8 +94,8 @@ class DiveConfig:
     """Configuration for the unified Project AGY AgyDive controller."""
 
     model: str = "gemini-helium-low"
-    fallback_model: str = ""
-    escalation_model: str = ""
+    fallback_model: str = "gemini-helium-xhigh"
+    escalation_model: str = "gemini-helium-xhigh"
     mode: str = "auto"
     max_steps: int = 16
     agy_path: str = field(default_factory=find_default_agy_path)
@@ -96,15 +111,15 @@ class DiveConfig:
 
     overlay_enabled: bool = True
     exclude_from_capture: bool = True
-    target_fps: int = 20
+    target_fps: int = 60
     hud_position: str = "bottom"
     bubble_fade_after_s: float = 5.0
 
-    scout_max_edge: int = 640
-    scout_quality: int = 48
-    turbo: bool = True
-    dense_max_edge: int = 960
-    dense_quality: int = 58
+    scout_max_edge: int = 800
+    scout_quality: int = 52
+    turbo: bool = False
+    dense_max_edge: int = 1280
+    dense_quality: int = 68
     capture_backend: str = "auto"
 
     tts_enabled: bool = False
@@ -223,7 +238,7 @@ class AgyDiveController:
             primary = str(getattr(config, "voiceModel", getattr(config, "voice_model", "gemini-helium-low")) or "gemini-helium-low")
             if disable_xhigh and "xhigh" in primary.lower():
                 primary = "gemini-helium-low"
-            fb_raw = str(getattr(config, "fallbackModel", getattr(config, "fallback_model", "")) or "")
+            fb_raw = str(getattr(config, "fallbackModel", getattr(config, "fallback_model", "gemini-helium-xhigh")) or "")
             if disable_xhigh:
                 fb_model = ""
             else:
