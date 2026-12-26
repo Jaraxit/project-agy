@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile-check AGY and AGYstorm sources
+        run: |
+          python -m compileall -q agy agystorm
+      - name: Verify AGYstorm has zero xhigh model defaults
+        shell: pwsh
+        run: |
+          $hits = Get-ChildItem agystorm -Recurse -Filter *.py |
+            Where-Object { $_.Name -notlike "test_*" } |
+            Select-String -Pattern '"gemini-helium-xhigh"|''gemini-helium-xhigh'''
+          if ($hits) {
+            Write-Error "Found forbidden xhigh reference in AGYstorm: $($hits | Out-String)"
+            exit 1
+          }
+          Write-Host "OK: zero xhigh defaults in agystorm/"
+      - name: Secret hygiene check
+        shell: pwsh
+        run: |
+          $bad = @("keystore.properties", "project-agy.jks", "data/config.json", "data/history.json")
+          foreach ($f in $bad) {
+            if (Test-Path $f) {
+              Write-Error "Forbidden file tracked: $f"
+              exit 1
+            }
+          }
+          Write-Host "OK: no forbidden files present"

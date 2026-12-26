@@ -1,0 +1,2657 @@
+"""Unified Project AGY HTTP + WebSocket Bridge Server (Starlette + Uvicorn)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hmac
+import json
+import os
+import re
+import secrets
+import socket
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, quote
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from .agy_runner import AgyJob, run_agy_prompt
+from .call_manager import ActiveCall, CallManager, is_cancel_phrase, is_hangup_phrase
+from .pc_fast import FastPCController
+from .qr import qr_to_data_url
+from .storage import BridgeStorage, make_id
+
+PUBLIC_DIR = Path(__file__).resolve().parent / "public"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_TIMELAPSE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(mp4|gif)$", re.IGNORECASE)
+
+AVAILABLE_VOICES = [
+    {"id": "ru_RU-irina-medium", "label": "Ирина (Локальный Piper, женский, оффлайн)", "lang": "ru-RU"},
+]
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _get_local_ips() -> List[Dict[str, Any]]:
+    ips: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            addr = info[4][0]
+            if addr.startswith("127.") or addr.startswith("169.254.") or addr in seen:
+                continue
+            seen.add(addr)
+            is_lan = (
+                addr.startswith("192.168.")
+                or addr.startswith("10.")
+                or (addr.startswith("172.") and 16 <= int(addr.split(".")[1]) <= 31)
+            )
+            ips.append({"name": "LAN" if is_lan else "VPN/Other", "address": addr, "priority": 0 if is_lan else 1})
+    except Exception:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        primary = s.getsockname()[0]
+        s.close()
+        if primary and not primary.startswith("127.") and primary not in seen:
+            ips.insert(0, {"name": "Primary", "address": primary, "priority": -1})
+    except Exception:
+        pass
+    ips.sort(key=lambda x: x["priority"])
+    if not ips:
+        ips.append({"name": "Loopback", "address": "127.0.0.1", "priority": 9})
+    return ips
+
+
+def _cfg_get(cfg: Any, snake: str, camel: Optional[str] = None, default: Any = None) -> Any:
+    if cfg is None:
+        return default
+    if isinstance(cfg, dict):
+        if snake in cfg:
+            return cfg[snake]
+        if camel and camel in cfg:
+            return cfg[camel]
+        return default
+    if hasattr(cfg, snake):
+        return getattr(cfg, snake)
+    if camel and hasattr(cfg, camel):
+        return getattr(cfg, camel)
+    return default
+
+
+def _cfg_set(cfg: Any, snake: str, value: Any, camel: Optional[str] = None) -> None:
+    if cfg is None:
+        return
+    if isinstance(cfg, dict):
+        cfg[snake] = value
+        if camel and camel in cfg:
+            cfg[camel] = value
+        return
+    # Prefer ProjectAgyConfig.update() or camelCase attribute (snake aliases may be read-only properties!)
+    update_fn = getattr(cfg, "update", None)
+    if callable(update_fn) and camel:
+        try:
+            update_fn({camel: value})
+            return
+        except TypeError:
+            try:
+                update_fn(**{camel: value})
+                return
+            except Exception:
+                pass
+        except Exception:
+            pass
+    if camel and hasattr(cfg, camel):
+        try:
+            setattr(cfg, camel, value)
+            return
+        except AttributeError:
+            pass
+    if hasattr(cfg, snake):
+        try:
+            setattr(cfg, snake, value)
+        except AttributeError:
+            if camel:
+                setattr(cfg, camel, value)
+
+
+def _cfg_save(cfg: Any) -> None:
+    if cfg is None:
+        return
+    save_fn = getattr(cfg, "save", None)
+    if callable(save_fn):
+        try:
+            save_fn()
+        except Exception:
+            pass
+
+
+def _is_localhost(host: str) -> bool:
+    if not host:
+        return False
+    return host in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost")
+
+
+def _parse_int_query(value: Optional[str], default: int, min_v: int, max_v: int) -> Tuple[Optional[int], Optional[str]]:
+    if value is None or str(value).strip() == "":
+        return default, None
+    try:
+        n = int(str(value).strip())
+    except ValueError:
+        return None, f"Invalid integer query param: {value!r}"
+    return max(min_v, min(max_v, n)), None
+
+
+def _normalize_timer(raw: Dict[str, Any]) -> Dict[str, Any]:
+    now = time.time()
+    tid = str(raw.get("timerId") or raw.get("id") or "")
+    due = float(raw.get("dueAt") if raw.get("dueAt") is not None else (raw.get("fire_at") or now))
+    rem_raw = raw.get("remainingSeconds") if raw.get("remainingSeconds") is not None else raw.get("remaining_s")
+    rem = max(0, int(round(float(rem_raw)))) if rem_raw is not None else max(0, int(round(due - now)))
+    call_on = bool(raw.get("callOnDone") if "callOnDone" in raw else raw.get("call_on_done", False))
+    secs = float(raw.get("seconds") if raw.get("seconds") is not None else (raw.get("duration_s") or 0))
+    return {
+        **raw,
+        "timerId": tid,
+        "id": tid,
+        "label": str(raw.get("label") or "Таймер"),
+        "seconds": secs,
+        "dueAt": due,
+        "fire_at": due,
+        "remainingSeconds": rem,
+        "remaining_s": rem,
+        "callOnDone": call_on,
+        "call_on_done": call_on,
+    }
+
+
+def _sanitize_voice_event_payload(topic: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip raw heard STT text from voice.* bus events before PC dashboard broadcast."""
+    if topic == "voice.partial":
+        return {"status": "Слушаю…"}
+    if topic == "voice.final":
+        return {"status": "Голосовая команда принята"}
+    if topic == "voice.wake":
+        return {"actor": payload.get("actor"), "status": "Активация голосом"}
+    out = dict(payload)
+    for k in ("text", "cmd", "raw", "transcript", "partial", "final"):
+        out.pop(k, None)
+    return out
+
+
+def _sanitize_message_for_dashboard(msg: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(msg, dict):
+        return msg
+    if msg.get("role") == "user" and msg.get("fromVoice"):
+        return {**msg, "text": "🎙️ Голосовое сообщение", "masked": True}
+    return msg
+
+
+def _sanitize_call_for_dashboard(call_entry: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(call_entry, dict):
+        return call_entry
+    tr = call_entry.get("transcript")
+    if not isinstance(tr, list):
+        return call_entry
+    return {
+        **call_entry,
+        "transcript": [
+            {**t, "text": "🎙️ Голосовая реплика", "masked": True} if isinstance(t, dict) and t.get("role") == "user" else t
+            for t in tr
+        ],
+    }
+
+
+def _sanitize_for_dashboard(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Mask raw recognized user speech text for PC dashboard clients (AgyPhone keeps full text!)."""
+    if not isinstance(payload, dict):
+        return payload
+    ptype = payload.get("type")
+    if ptype == "chat_message" and isinstance(payload.get("message"), dict):
+        return {**payload, "message": _sanitize_message_for_dashboard(payload["message"])}
+    if ptype == "call_transcript" and payload.get("role") == "user":
+        return {**payload, "text": "🎙️ Голосовая реплика", "masked": True}
+    if ptype == "call_history_updated" and isinstance(payload.get("call"), dict):
+        return {**payload, "call": _sanitize_call_for_dashboard(payload["call"])}
+    if ptype == "event":
+        topic = str(payload.get("topic") or "")
+        if topic in ("voice.partial", "voice.final", "voice.wake"):
+            raw_p = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+            return {**payload, "payload": _sanitize_voice_event_payload(topic, raw_p)}
+    if ptype == "welcome":
+        hist = payload.get("history")
+        calls = payload.get("calls")
+        return {
+            **payload,
+            "history": [_sanitize_message_for_dashboard(m) for m in hist] if isinstance(hist, list) else hist,
+            "calls": [_sanitize_call_for_dashboard(c) for c in calls] if isinstance(calls, list) else calls,
+        }
+    return payload
+
+
+def _normalize_progress_event(*args: Any) -> Dict[str, Any]:
+    """Accept both ``cb(topic, payload)`` (AgyDiveController) and ``cb(dict_or_str)``."""
+    if len(args) == 2:
+        topic, payload = str(args[0]), args[1]
+        if isinstance(payload, dict):
+            return {"topic": topic, **payload}
+        return {"topic": topic, "say": str(payload)}
+    if len(args) == 1:
+        ev = args[0]
+        if isinstance(ev, dict):
+            return dict(ev)
+        return {"say": str(ev)}
+    return {}
+
+
+def _safe_eq(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    return hmac.compare_digest(str(a), str(b))
+
+
+class _ClientConn:
+    def __init__(self, ws: WebSocket, client_id: str, client_type: str, device_name: str) -> None:
+        self.ws = ws
+        self.id = client_id
+        self.client_type = client_type
+        self.device_name = device_name
+        self.battery: Optional[int] = None
+        self.connected_at = _now_ms()
+        self.last_seen = _now_ms()
+        self.send_lock = asyncio.Lock()
+
+    async def send_json(self, payload: Dict[str, Any]) -> bool:
+        try:
+            data = json.dumps(payload, ensure_ascii=False)
+            async with self.send_lock:
+                await self.ws.send_text(data)
+            return True
+        except Exception:
+            return False
+
+
+class BridgeServer:
+    """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
+
+    VERSION = "2.0.0"
+
+    def __init__(
+        self,
+        config: Any = None,
+        event_bus: Any = None,
+        identity: Any = None,
+        voice: Any = None,
+        agydive: Any = None,
+        nevada: Any = None,
+        chimes: Any = None,
+        *,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+    ) -> None:
+        self.config = config
+        self.event_bus = event_bus
+        self.identity = identity
+        self.voice = voice
+        self.agydive = agydive
+        self.nevada = nevada
+        self.chimes = chimes
+
+        self.host = host or str(_cfg_get(config, "host", default="0.0.0.0"))
+        self.port = int(port if port is not None else _cfg_get(config, "port", default=8765))
+
+        # Ensure there is ALWAYS a pairing token (never hardcoded in source!)
+        tok = str(_cfg_get(config, "pairing_token", "pairingToken", default="") or "")
+        if not tok:
+            tok = secrets.token_urlsafe(16)
+            if self.config is None:
+                self.config = {"pairing_token": tok, "port": self.port, "host": self.host}
+            else:
+                _cfg_set(self.config, "pairing_token", tok, "pairingToken")
+                _cfg_save(self.config)
+        self._ephemeral_token = tok
+
+        paths = getattr(config, "paths", None)
+        data_dir = Path(getattr(paths, "DATA_DIR", None) or (PROJECT_ROOT / "data"))
+        history_path = Path(getattr(paths, "HISTORY_PATH", None) or (data_dir / "history.json"))
+        tasks_path = Path(getattr(paths, "TASKS_PATH", None) or (data_dir / "tasks.json"))
+        self.apk_path = Path(getattr(paths, "APK_PATH", None) or (PROJECT_ROOT / "AgyPhone.apk"))
+        self.logs_dir = Path(getattr(paths, "LOGS_DIR", None) or (data_dir / "logs"))
+        self.timelapses_dir = Path(getattr(paths, "TIMELAPSES_DIR", None) or (data_dir / "timelapses"))
+        self.vocab_path = data_dir / "personal_vocab.json"
+        self._is_default_data_dir = data_dir.resolve() == (PROJECT_ROOT / "data").resolve()
+        screenshots_dir = Path(getattr(paths, "SCREENSHOTS_DIR", None) or (data_dir / "screenshots"))
+        self.screenshots_dir = screenshots_dir
+
+        self.storage = BridgeStorage(history_path=history_path, tasks_path=tasks_path)
+        self.pc = FastPCController(agydive=agydive, screenshots_dir=screenshots_dir)
+
+        self.clients: Dict[str, _ClientConn] = {}
+        self._active_chat_job: Optional[AgyJob] = None
+        self._event_buffer: deque[Dict[str, Any]] = deque(maxlen=300)
+        self._seen_timelapses: deque[str] = deque(maxlen=60)
+        self._local_timers: Dict[str, Dict[str, Any]] = {}
+        self._timer_tasks: Dict[str, "asyncio.Task[None]"] = {}
+        self._event_unsub: Optional[Callable[[], None]] = None
+
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._uvicorn_server: Optional[uvicorn.Server] = None
+        self._started = threading.Event()
+        self._ping_task: Optional["asyncio.Task[None]"] = None
+        self._started_at = time.time()
+
+        self.calls = CallManager(
+            storage=self.storage,
+            broadcast_all=self.broadcast_all,
+            broadcast_phones=self.broadcast_phones,
+            get_phones=self.get_connected_phones,
+            synthesize_fn=self._synthesize_wav,
+            on_presence_changed=self.broadcast_presence,
+            record_message_fn=self.record_message,
+            send_to_client=self.send_to_client,
+        )
+        self.call_manager = self.calls
+
+        self.app = self._build_app()
+
+    def trigger_agent_call(
+        self,
+        message: str,
+        *,
+        reason: str = "Вызов от Project AGY",
+        actor: str = "nevada",
+        silent: bool = False,
+        continue_conversation: bool = True,
+        queue_if_offline: bool = True,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Thread-safe synchronous entry point used by ``project_agy.py`` / tray / Nevada timers."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            # Persist straight to offline queue so nothing is lost even during startup
+            rec = self.storage.enqueue_pending(
+                {
+                    "type": "incoming_call",
+                    "reason": reason,
+                    "openingMessage": message,
+                    "continueConversation": continue_conversation,
+                    "actor": actor,
+                    "silent": bool(silent),
+                }
+            )
+            return {"ok": False, "status": "queued_offline", "queuedCallId": rec["id"]}
+        fut = asyncio.run_coroutine_threadsafe(
+            self.calls.start_agent_call(
+                reason=reason,
+                opening_message=message,
+                wait_for_answer=False,
+                continue_conversation=continue_conversation,
+                queue_if_offline=queue_if_offline,
+                force=force,
+                actor=actor,
+                silent=bool(silent),
+                target=actor,
+            ),
+            loop,
+        )
+        return fut.result(timeout=10.0)
+
+    # -------- Helpers --------
+
+    def _pairing_token(self) -> str:
+        tok = str(_cfg_get(self.config, "pairing_token", "pairingToken", default="") or "")
+        return tok or self._ephemeral_token
+
+    def _primary_ip(self) -> str:
+        ips = _get_local_ips()
+        return ips[0]["address"] if ips else "127.0.0.1"
+
+    def _base_url(self, override_host: str = "") -> str:
+        if override_host:
+            return f"http://{override_host}:{self.port}"
+        pub = str(_cfg_get(self.config, "public_url", "publicUrl", default="") or "").strip()
+        if pub:
+            return pub.rstrip("/")
+        return f"http://{self._primary_ip()}:{self.port}"
+
+    def _identity_snapshot(self) -> Dict[str, Any]:
+        if self.identity is not None and hasattr(self.identity, "snapshot"):
+            try:
+                snap = self.identity.snapshot()
+                if isinstance(snap, dict):
+                    return snap
+            except Exception:
+                pass
+        return {
+            "actor": "antigravity",
+            "parent": None,
+            "silent": bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", default=False)),
+            "source": "bridge",
+            "state": "idle",
+            "task": "",
+            "step": 0,
+            "total_steps": 0,
+            "updated_at": _now_ms(),
+            "chain_label": "ANTIGRAVITY",
+        }
+
+    def _set_identity(self, **kwargs: Any) -> None:
+        if self.identity is None:
+            return
+        for fn_name in ("set", "update", "set_state"):
+            fn = getattr(self.identity, fn_name, None)
+            if callable(fn):
+                try:
+                    fn(**kwargs)
+                    return
+                except TypeError:
+                    pass
+                except Exception:
+                    return
+
+    def _config_summary(self) -> Dict[str, Any]:
+        return {
+            "chatModel": _cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low"),
+            "voiceModel": _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low"),
+            "voiceName": _cfg_get(self.config, "voice_name", "voiceName", "ru_RU-irina-medium"),
+            "voiceRate": _cfg_get(self.config, "voice_rate", "voiceRate", "+0%"),
+            "sttEngine": _cfg_get(self.config, "stt_engine", "sttEngine", "smart"),
+            "ttsProvider": _cfg_get(self.config, "tts_provider", "ttsProvider", "local_piper"),
+            "agyMode": _cfg_get(self.config, "agy_mode", "agyMode", "accept-edits"),
+            "agydiveMode": _cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"),
+            "allowPcCommands": bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
+            "nevadaSilent": bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False)),
+            "gamingMode": bool(_cfg_get(self.config, "gaming_mode", "gamingMode", False)),
+            "wakeEnabled": bool(_cfg_get(self.config, "wake_enabled", "wakeEnabled", True)),
+            "workspaceDir": str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
+            "publicUrl": str(_cfg_get(self.config, "public_url", "publicUrl", "")),
+            "activeConversationId": str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+            "edition": str(_cfg_get(self.config, "edition", "edition", "agy")),
+            "theme": str(_cfg_get(self.config, "theme", "theme", "agy")),
+            "lowSpec": bool(_cfg_get(self.config, "low_spec", "lowSpec", False)),
+            "disableXhigh": bool(_cfg_get(self.config, "disable_xhigh", "disableXhigh", False)),
+            "reducedEffects": bool(_cfg_get(self.config, "reduced_effects", "reducedEffects", False)),
+            "cpuOnly": bool(_cfg_get(self.config, "cpu_only", "cpuOnly", False)),
+            "enableDenoiser": bool(_cfg_get(self.config, "enable_denoiser", "enableDenoiser", True)),
+        }
+
+    def _get_personal_vocab(self) -> Any:
+        if self.voice is not None and getattr(self.voice, "personal_vocab", None) is not None:
+            return self.voice.personal_vocab
+        from voice.personal_vocab import get_personal_vocab
+
+        if self._is_default_data_dir:
+            return get_personal_vocab()
+        return get_personal_vocab(self.vocab_path)
+
+    def _commentator_status(self) -> Dict[str, Any]:
+        if self.nevada is not None:
+            if hasattr(self.nevada, "commentator_status"):
+                try:
+                    st = self.nevada.commentator_status()
+                    if isinstance(st, dict):
+                        return st
+                except Exception:
+                    pass
+            if hasattr(self.nevada, "status"):
+                try:
+                    ns = self.nevada.status()
+                    if isinstance(ns, dict) and isinstance(ns.get("commentator"), dict):
+                        return dict(ns["commentator"])
+                except Exception:
+                    pass
+        return {"enabled": False, "interval_s": 15.0}
+
+    def _handle_timelapse_event(self, payload: Dict[str, Any]) -> None:
+        raw_fn = str(payload.get("filename") or "").strip()
+        if not raw_fn and payload.get("path"):
+            raw_fn = Path(str(payload["path"])).name
+        if not raw_fn or not _TIMELAPSE_FILENAME_RE.fullmatch(raw_fn) or ".." in raw_fn:
+            return
+        if raw_fn in self._seen_timelapses:
+            return
+        self._seen_timelapses.append(raw_fn)
+        media_type = str(payload.get("mediaType") or ("image/gif" if raw_fn.lower().endswith(".gif") else "video/mp4"))
+        url = f"/api/timelapses/{quote(raw_fn)}"
+        duration_s = float(payload.get("duration_s") or payload.get("durationS") or 0.0)
+        steps = int(payload.get("steps") or 0)
+        ok = bool(payload.get("ok", True))
+        actor = str(payload.get("actor") or "agydive")
+        parent = payload.get("parent")
+        silent = bool(payload.get("silent", False))
+        # Safe neutral caption — never leak raw STT text into PC dashboard or chat!
+        caption = "🎬 Вот что я сделал"
+        extra = {
+            "attachmentUrl": url,
+            "mediaType": media_type,
+            "filename": raw_fn,
+            "durationS": round(duration_s, 2),
+            "steps": steps,
+            "ok": ok,
+        }
+        self.record_message(
+            role="agent",
+            sender="AgyDive",
+            text=caption,
+            actor=actor,
+            parent=parent,
+            silent=silent,
+            chain_label="NEVADA → AGYDIVE" if parent == "nevada" else "AGYDIVE",
+            extra=extra,
+        )
+        self.broadcast_threadsafe(
+            {
+                "type": "agydive_timelapse",
+                "filename": raw_fn,
+                "url": url,
+                "attachmentUrl": url,
+                "mediaType": media_type,
+                "durationS": round(duration_s, 2),
+                "steps": steps,
+                "ok": ok,
+                "caption": caption,
+                "actor": actor,
+                "parent": parent,
+                "silent": silent,
+            }
+        )
+
+    def _voice_health(self) -> Dict[str, Any]:
+        if self.voice is not None and hasattr(self.voice, "health"):
+            try:
+                raw = dict(self.voice.health())
+                giga = raw.get("gigaam") if isinstance(raw.get("gigaam"), dict) else {}
+                whisp = raw.get("whisper") if isinstance(raw.get("whisper"), dict) else {}
+                tts = raw.get("tts") if isinstance(raw.get("tts"), dict) else {}
+                stt_ready = bool(
+                    raw.get("sttReady")
+                    if "sttReady" in raw
+                    else (giga.get("ready") or whisp.get("ready") or giga.get("assets_found"))
+                )
+                tts_ready = bool(
+                    raw.get("ttsReady")
+                    if "ttsReady" in raw
+                    else (
+                        tts.get("local_piper_loaded")
+                        or tts.get("local_piper_assets")
+                        or tts.get("provider") in ("edge", "sapi")
+                    )
+                )
+                raw["sttReady"] = stt_ready
+                raw["ttsReady"] = tts_ready
+                return raw
+            except Exception as exc:
+                return {"ok": False, "sttReady": False, "ttsReady": False, "error": str(exc)}
+        return {"ok": False, "sttReady": False, "ttsReady": False, "note": "voice engine not attached"}
+
+    def _play_chime(self, name: str, *, silent: Optional[bool] = None) -> None:
+        if self.chimes is None:
+            return
+        eff_silent = bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False)) if silent is None else silent
+        play_fn = getattr(self.chimes, "play", None)
+        if callable(play_fn) and not eff_silent:
+            try:
+                play_fn(name)
+            except TypeError:
+                try:
+                    play_fn(name, silent=eff_silent)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+    def _sync_chime_silent(self, silent: bool) -> None:
+        if self.chimes is None:
+            return
+        setter = getattr(self.chimes, "set_silent", None)
+        if callable(setter):
+            try:
+                setter(bool(silent))
+            except Exception:
+                pass
+
+    async def _synthesize_wav(self, text: str) -> Tuple[bytes, str]:
+        if self.voice is None or not hasattr(self.voice, "synthesize_wav_bytes"):
+            return b"", "audio/wav"
+        voice_name = str(_cfg_get(self.config, "voice_name", "voiceName", "ru_RU-irina-medium"))
+        rate = str(_cfg_get(self.config, "voice_rate", "voiceRate", "+0%"))
+        provider = str(_cfg_get(self.config, "tts_provider", "ttsProvider", "local_piper"))
+        res = await asyncio.to_thread(
+            self.voice.synthesize_wav_bytes,
+            text,
+            voice=voice_name,
+            rate=rate,
+            provider=provider,
+        )
+        if isinstance(res, tuple) and len(res) == 2:
+            return bytes(res[0] or b""), str(res[1] or "audio/wav")
+        if isinstance(res, (bytes, bytearray)):
+            return bytes(res), "audio/wav"
+        return b"", "audio/wav"
+
+    async def _transcribe_wav_b64(self, audio_b64: str, language: str = "auto") -> Dict[str, Any]:
+        if self.voice is None or not hasattr(self.voice, "transcribe_wav_bytes"):
+            raise RuntimeError("Голосовой движок не подключён")
+        wav_bytes = base64.b64decode(audio_b64)
+        engine = str(_cfg_get(self.config, "stt_engine", "sttEngine", "smart"))
+        res = await asyncio.to_thread(
+            self.voice.transcribe_wav_bytes,
+            wav_bytes,
+            engine=engine,
+            language=language,
+        )
+        if isinstance(res, dict):
+            return res
+        return {"text": str(getattr(res, "text", "") or ""), "lang": getattr(res, "lang", "")}
+
+    def _emit_bus(self, topic: str, payload: Dict[str, Any]) -> None:
+        evt = {"topic": topic, "payload": payload, "ts": _now_ms()}
+        self._event_buffer.append(evt)
+        if self.event_bus is not None and hasattr(self.event_bus, "emit"):
+            try:
+                self.event_bus.emit(topic, payload)
+            except Exception:
+                pass
+
+    def _subscribe_event_bus(self) -> None:
+        if self.event_bus is None or not hasattr(self.event_bus, "subscribe"):
+            return
+
+        def _on_event(*args: Any) -> None:
+            # Support both cb(topic, payload) and cb(event_obj)
+            if len(args) == 2:
+                topic, payload = str(args[0]), args[1] if isinstance(args[1], dict) else {"value": args[1]}
+            elif len(args) == 1:
+                ev = args[0]
+                topic = str(getattr(ev, "topic", None) or (ev.get("topic") if isinstance(ev, dict) else "event"))
+                payload = getattr(ev, "payload", None) or (ev.get("payload") if isinstance(ev, dict) else {})
+                if not isinstance(payload, dict):
+                    payload = {"value": payload}
+            else:
+                return
+            rec = {"topic": topic, "payload": payload, "ts": _now_ms()}
+            if topic in ("voice.partial", "voice.final", "voice.wake"):
+                rec = {"topic": topic, "payload": _sanitize_voice_event_payload(topic, payload), "ts": _now_ms()}
+            self._event_buffer.append(rec)
+            loop = self._loop
+            if loop is None or loop.is_closed():
+                return
+            if topic == "identity.changed":
+                asyncio.run_coroutine_threadsafe(
+                    self.broadcast_all({"type": "identity_updated", "identity": payload}),
+                    loop,
+                )
+            elif topic in ("agydive.step", "agydive.say", "agydive.screenshot", "agydive.ask"):
+                asyncio.run_coroutine_threadsafe(
+                    self.broadcast_all({"type": "agydive_step", "topic": topic, **payload}),
+                    loop,
+                )
+            elif topic == "agydive.timelapse":
+                self._handle_timelapse_event(payload)
+            elif topic == "nevada.commentator":
+                asyncio.run_coroutine_threadsafe(
+                    self.broadcast_all({"type": "commentator_updated", "commentator": payload}),
+                    loop,
+                )
+            elif topic == "voice.level":
+                asyncio.run_coroutine_threadsafe(
+                    self.broadcast_all({"type": "voice_level", **payload}),
+                    loop,
+                )
+            elif topic in ("voice.partial", "voice.final", "voice.wake"):
+                asyncio.run_coroutine_threadsafe(
+                    self.broadcast_all({"type": "event", "topic": topic, "payload": rec["payload"], "ts": rec["ts"]}),
+                    loop,
+                )
+            else:
+                asyncio.run_coroutine_threadsafe(
+                    self.broadcast_all({"type": "event", "topic": topic, "payload": payload, "ts": rec["ts"]}),
+                    loop,
+                )
+
+        try:
+            self.event_bus.subscribe(_on_event)
+            self._event_unsub = lambda: self.event_bus.unsubscribe(_on_event)
+        except Exception:
+            self._event_unsub = None
+
+    # -------- Auth --------
+
+    def _is_authorized_request(self, request: Request, *, allow_apk_nonce: bool = False) -> bool:
+        client_host = request.client.host if request.client else ""
+        if _is_localhost(client_host):
+            return True
+        auth = request.headers.get("authorization", "")
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        q_tok = request.query_params.get("token", "")
+        token = self._pairing_token()
+        if _safe_eq(bearer, token) or _safe_eq(q_tok, token):
+            return True
+        if allow_apk_nonce:
+            nonce = request.query_params.get("nonce", "")
+            if self.storage.verify_apk_nonce(nonce):
+                return True
+        return False
+
+    # -------- Broadcast / Presence --------
+
+    def get_connected_phones(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "id": c.id,
+                "clientType": c.client_type,
+                "deviceName": c.device_name,
+                "battery": c.battery,
+                "connectedAt": c.connected_at,
+            }
+            for c in list(self.clients.values())
+            if c.client_type in ("android", "webphone")
+        ]
+
+    async def broadcast_all(self, payload: Dict[str, Any]) -> None:
+        conns = list(self.clients.values())
+        if not conns:
+            return
+        dash_payload = _sanitize_for_dashboard(payload)
+        tasks = [
+            c.send_json(dash_payload if c.client_type == "dashboard" else payload)
+            for c in conns
+        ]
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def broadcast_phones(self, payload: Dict[str, Any]) -> None:
+        conns = [c for c in list(self.clients.values()) if c.client_type in ("android", "webphone")]
+        if not conns:
+            return
+        await asyncio.gather(*(c.send_json(payload) for c in conns), return_exceptions=True)
+
+    async def send_to_client(self, client_id: str, payload: Dict[str, Any]) -> bool:
+        conn = self.clients.get(client_id)
+        if conn is None:
+            return False
+        return await conn.send_json(payload)
+
+    def broadcast_threadsafe(self, payload: Dict[str, Any]) -> None:
+        if self._loop and not self._loop.is_closed():
+            asyncio.run_coroutine_threadsafe(self.broadcast_all(payload), self._loop)
+
+    async def broadcast_presence(self) -> None:
+        await self.broadcast_all(
+            {
+                "type": "presence",
+                "phones": self.get_connected_phones(),
+                "activeCall": self.calls.active_call.to_presence() if self.calls.active_call else None,
+                "pendingAsk": (
+                    {"id": self.calls.pending_ask.ask_id, "question": self.calls.pending_ask.question}
+                    if self.calls.pending_ask
+                    else None
+                ),
+                "identity": self._identity_snapshot(),
+                "pendingQueueCount": len(self.storage.get_pending()),
+            }
+        )
+
+    def record_message(self, **kwargs: Any) -> Dict[str, Any]:
+        msg = self.storage.add_message(**kwargs)
+        self.broadcast_threadsafe({"type": "chat_message", "message": msg})
+        return msg
+
+    # -------- Routing (Antigravity / Nevada / Nevada Silent / AgyDive) --------
+
+    async def _handle_user_chat(self, text: str, *, from_voice: bool = False, target: str = "antigravity") -> None:
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            return
+
+        tgt = (target or "antigravity").lower().strip()
+        actor = "nevada" if tgt.startswith("nevada") else ("agydive" if tgt == "agydive" else "antigravity")
+        silent = tgt == "nevada_silent"
+        self.record_message(role="user", text=clean_text, from_voice=from_voice, actor=actor, silent=silent)
+
+        if self.calls.try_answer_pending_ask(clean_text):
+            await self.broadcast_presence()
+            self.record_message(
+                role="agent",
+                sender="Antigravity",
+                text="Принял ответ и передал активной задаче на ПК.",
+                actor="antigravity",
+            )
+            return
+
+        stream_id = make_id("stream")
+        if tgt in ("nevada", "nevada_silent") and self.nevada is not None:
+            await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Передаю в Nevada...", "actor": "nevada", "silent": silent})
+            try:
+                res = await asyncio.to_thread(
+                    self.nevada.handle_command,
+                    clean_text,
+                    source="phone",
+                    silent=silent,
+                    force_target=None,
+                    on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                    wait_dive=True,
+                )
+                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                reply = str((res or {}).get("reply") or "Готово.")
+                r_actor = str((res or {}).get("actor") or "nevada")
+                r_parent = (res or {}).get("parent")
+                r_silent = bool((res or {}).get("silent", silent))
+                chain = f"{r_parent.upper()} → {r_actor.upper()}" if r_parent else r_actor.upper()
+                if r_silent and "ТИХО" not in chain:
+                    chain = f"{chain} (ТИХО)"
+                self.record_message(
+                    role="agent",
+                    sender=chain,
+                    text=reply,
+                    actor=r_actor,
+                    parent=r_parent,
+                    silent=r_silent,
+                    chain_label=chain,
+                    screenshot_b64=(res or {}).get("screenshot_b64"),
+                )
+            except Exception as exc:
+                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                self.record_message(role="agent", sender="Система", text=f"Ошибка Nevada: {exc}", actor="nevada")
+            return
+
+        if tgt == "agydive" and self.agydive is not None:
+            await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Запускаю AgyDive...", "actor": "agydive"})
+            try:
+                dive_mode = str(_cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"))
+                dive_silent = bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))
+                res = await asyncio.to_thread(
+                    self.agydive.run_task,
+                    clean_text,
+                    mode=dive_mode,
+                    silent=dive_silent,
+                    source="phone",
+                    parent="phone",
+                    on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                    wait=True,
+                )
+                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                summary = str((res or {}).get("summary") or "Задача AgyDive завершена.")
+                self.record_message(
+                    role="agent",
+                    sender="AgyDive",
+                    text=summary,
+                    actor="agydive",
+                    parent="phone",
+                    silent=bool((res or {}).get("silent", dive_silent)),
+                    chain_label="PHONE → AGYDIVE",
+                    screenshot_b64=(res or {}).get("screenshot_b64"),
+                )
+            except Exception as exc:
+                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                self.record_message(role="agent", sender="Система", text=f"Ошибка AgyDive: {exc}", actor="agydive")
+            return
+
+        # Default: Antigravity CLI chat
+        if self._active_chat_job is not None:
+            self._active_chat_job.abort()
+            self._active_chat_job = None
+
+        await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Передаю запрос агенту на ПК...", "actor": "antigravity"})
+        self._set_identity(actor="antigravity", state="thinking", task=clean_text[:80], source="phone")
+
+        job = run_agy_prompt(
+            prompt=clean_text,
+            agy_path=str(_cfg_get(self.config, "agy_path", "agyPath", "")),
+            model=str(_cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low")),
+            agy_mode=str(_cfg_get(self.config, "agy_mode", "agyMode", "accept-edits")),
+            allow_pc_commands=bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
+            workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
+            is_voice_call=False,
+            conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+            on_status=lambda lbl, _k: self.broadcast_threadsafe({"type": "chat_status", "streamId": stream_id, "status": lbl}),
+            on_delta=lambda d, full: self.broadcast_threadsafe({"type": "chat_delta", "streamId": stream_id, "delta": d, "fullText": full}),
+            on_conversation_id=self._update_conversation_id,
+        )
+        self._active_chat_job = job
+
+        try:
+            result = await job.wait()
+            if self._active_chat_job is job:
+                self._active_chat_job = None
+            await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+            self.record_message(role="agent", sender="Antigravity", text=result.text, actor="antigravity")
+        except asyncio.CancelledError:
+            await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id, "aborted": True})
+        except Exception as exc:
+            if self._active_chat_job is job:
+                self._active_chat_job = None
+            await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+            self.record_message(role="agent", sender="Система", text=f"Не удалось получить ответ от agy: {exc}", actor="antigravity")
+        finally:
+            self._set_identity(actor="antigravity", state="idle", task="")
+
+    def _update_conversation_id(self, conv_id: str) -> None:
+        if not conv_id:
+            return
+        cur = str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", ""))
+        if conv_id != cur:
+            _cfg_set(self.config, "active_conversation_id", conv_id, "activeConversationId")
+            _cfg_save(self.config)
+
+    async def _handle_call_speech(self, call_id: str, spoken_text: str) -> None:
+        call = self.calls.active_call
+        if call is None or call.call_id != call_id:
+            return
+        clean_text = str(spoken_text or "").strip()
+        if not clean_text:
+            return
+
+        ts = _now_ms()
+        call.transcript.append({"role": "user", "text": clean_text, "ts": ts})
+        await self.broadcast_all({"type": "call_transcript", "callId": call.call_id, "role": "user", "text": clean_text, "ts": ts})
+        self.record_message(role="user", text=f"🎙️ {clean_text}", from_voice=True, actor=call.actor, silent=call.silent)
+
+        if is_hangup_phrase(clean_text):
+            await self.calls.speak_to_call(
+                call,
+                "Хорошо, до связи! Если что — звони.",
+                expect_reply=False,
+                end_after_audio=True,
+            )
+            return
+
+        # Single-turn agent clarification call fast return
+        if call.direction == "agent_to_user" and call.wait_for_answer and not call.continue_conversation:
+            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": "Передаю ответ агенту..."})
+            await self.calls.speak_to_call(
+                call,
+                "Понял, спасибо! Передаю ответ и продолжаю работу.",
+                expect_reply=False,
+                end_after_audio=True,
+            )
+            return
+
+        # Fixed Cyrillic cancel detection!
+        if call.current_job is not None:
+            if is_cancel_phrase(clean_text):
+                call.current_job.abort()
+                call.current_job = None
+                self.calls.stop_progress_ticker(call)
+                await self.calls.speak_to_call(call, "Хорошо, отменил текущую задачу. Что делаем дальше?", expect_reply=True)
+                return
+            step = call.last_status_label or "выполняю задачу на компьютере"
+            await self.broadcast_all(
+                {
+                    "type": "call_status",
+                    "callId": call.call_id,
+                    "status": f"Работаю: {step}",
+                    "softProgress": True,
+                }
+            )
+            await self.calls.speak_to_call(
+                call,
+                f"Я ещё работаю — {step.lower().rstrip('.')}. Скоро отвечу.",
+                expect_reply=True,
+            )
+            return
+
+        if is_cancel_phrase(clean_text) and self.agydive is not None and hasattr(self.agydive, "is_busy"):
+            try:
+                if self.agydive.is_busy() and hasattr(self.agydive, "cancel"):
+                    self.agydive.cancel("voice_cancel")
+                    await self.calls.speak_to_call(call, "Хорошо, остановил AgyDive. Что делаем дальше?", expect_reply=True)
+                    return
+            except Exception:
+                pass
+
+        # Route through Nevada / Nevada Silent when call target is Nevada
+        if call.target in ("nevada", "nevada_silent") and self.nevada is not None:
+            call.last_status_label = "Передаю в Nevada..."
+            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "nevada"})
+            try:
+                res = await asyncio.to_thread(
+                    self.nevada.handle_command,
+                    clean_text,
+                    source="phone",
+                    silent=(call.target == "nevada_silent"),
+                    on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                    wait_dive=True,
+                )
+                reply = str((res or {}).get("reply") or "Готово.")
+                r_actor = str((res or {}).get("actor") or "nevada")
+                r_parent = (res or {}).get("parent")
+                r_silent = bool((res or {}).get("silent", call.silent))
+                chain = f"{r_parent.upper()} → {r_actor.upper()}" if r_parent else r_actor.upper()
+                if r_silent and "ТИХО" not in chain:
+                    chain = f"{chain} (ТИХО)"
+                self.record_message(
+                    role="agent",
+                    sender=chain,
+                    text=reply,
+                    from_voice=True,
+                    actor=r_actor,
+                    parent=r_parent,
+                    silent=r_silent,
+                    chain_label=chain,
+                    screenshot_b64=(res or {}).get("screenshot_b64"),
+                )
+                await self.calls.speak_to_call(call, reply, expect_reply=True, actor=r_actor, parent=r_parent, chain_label=chain)
+            except Exception as exc:
+                await self.calls.speak_to_call(call, f"Ошибка в Nevada: {exc}", expect_reply=True)
+            return
+
+        # Route directly to AgyDive if call target is AgyDive
+        if call.target == "agydive" and self.agydive is not None:
+            call.last_status_label = "Запускаю AgyDive..."
+            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "agydive"})
+            try:
+                res = await asyncio.to_thread(
+                    self.agydive.run_task,
+                    clean_text,
+                    mode=str(_cfg_get(self.config, "agydive_mode", "agydiveMode", "auto")),
+                    silent=bool(call.silent),
+                    source="phone",
+                    parent="phone",
+                    on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                    wait=True,
+                )
+                summary = str((res or {}).get("summary") or "Готово.")
+                self.record_message(
+                    role="agent",
+                    sender="AgyDive",
+                    text=summary,
+                    from_voice=True,
+                    actor="agydive",
+                    parent="phone",
+                    silent=bool((res or {}).get("silent", call.silent)),
+                    chain_label="PHONE → AGYDIVE",
+                    screenshot_b64=(res or {}).get("screenshot_b64"),
+                )
+                await self.calls.speak_to_call(call, summary, expect_reply=True, actor="agydive", parent="phone", chain_label="PHONE → AGYDIVE")
+            except Exception as exc:
+                await self.calls.speak_to_call(call, f"Ошибка в AgyDive: {exc}", expect_reply=True)
+            return
+
+        # Default interactive voice call with fast voiceModel (gemini-helium-low!)
+        call.last_status_label = "Думаю..."
+        await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": "Думаю...", "actor": "antigravity"})
+        self.calls.start_progress_ticker(call, lambda: call.last_status_label or "выполняю задачу на компьютере", interval_s=8.5)
+
+        job = run_agy_prompt(
+            prompt=clean_text,
+            agy_path=str(_cfg_get(self.config, "agy_path", "agyPath", "")),
+            model=str(_cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low")),
+            agy_mode=str(_cfg_get(self.config, "agy_mode", "agyMode", "accept-edits")),
+            allow_pc_commands=bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
+            workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
+            is_voice_call=True,
+            conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+            on_status=lambda lbl, _k: self._on_call_job_status(call, lbl),
+            on_conversation_id=self._update_conversation_id,
+        )
+        call.current_job = job
+
+        try:
+            result = await job.wait()
+            self.calls.stop_progress_ticker(call)
+            call.current_job = None
+            if self.calls.active_call is None or self.calls.active_call.call_id != call.call_id:
+                if result.text:
+                    self.record_message(role="agent", sender="Antigravity (готово)", text=result.text, urgent=True, actor="antigravity")
+                return
+            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": "Говорю...", "actor": "antigravity"})
+            self.record_message(role="agent", sender="Antigravity", text=result.text, from_voice=True, actor="antigravity")
+            await self.calls.speak_to_call(call, result.text, expect_reply=True)
+        except asyncio.CancelledError:
+            self.calls.stop_progress_ticker(call)
+            call.current_job = None
+        except Exception:
+            self.calls.stop_progress_ticker(call)
+            call.current_job = None
+            if self.calls.active_call is not None and self.calls.active_call.call_id == call.call_id:
+                await self.calls.speak_to_call(
+                    call,
+                    "Произошла небольшая ошибка при обращении к агенту. Повтори, пожалуйста.",
+                    expect_reply=True,
+                )
+
+    def _on_call_job_status(self, call: ActiveCall, label: str) -> None:
+        call.last_status_label = label
+        self.broadcast_threadsafe({"type": "call_status", "callId": call.call_id, "status": label, "softProgress": True})
+
+    # -------- Timers --------
+
+    def _list_timers(self) -> List[Dict[str, Any]]:
+        if self.nevada is not None and hasattr(self.nevada, "list_timers"):
+            try:
+                return [_normalize_timer(dict(t)) for t in self.nevada.list_timers()]
+            except Exception:
+                pass
+        return [_normalize_timer(t) for t in self._local_timers.values()]
+
+    def _persist_timers(self) -> None:
+        self.storage.save_timers(self._list_timers())
+
+    def _restore_timers(self) -> None:
+        now = time.time()
+        for raw in self.storage.load_timers():
+            norm = _normalize_timer(raw)
+            remaining = norm["dueAt"] - now
+            if remaining <= 1.0:
+                continue
+            self._add_timer(remaining, norm["label"], call_on_done=norm["callOnDone"])
+
+    def _add_timer(self, seconds: float, label: str, call_on_done: bool = False) -> Dict[str, Any]:
+        sec = max(1.0, min(float(seconds or 60.0), 86400.0))
+        lbl = str(label or "Таймер Project AGY").strip()
+        if self.nevada is not None and hasattr(self.nevada, "add_timer"):
+            try:
+                rec = _normalize_timer(dict(self.nevada.add_timer(sec, lbl, call_on_done=bool(call_on_done))))
+                self._persist_timers()
+                return rec
+            except Exception:
+                pass
+        tid = make_id("tmr")
+        rec = _normalize_timer(
+            {
+                "timerId": tid,
+                "label": lbl,
+                "seconds": sec,
+                "dueAt": time.time() + sec,
+                "callOnDone": bool(call_on_done),
+                "createdAt": _now_ms(),
+            }
+        )
+        self._local_timers[tid] = rec
+        self._persist_timers()
+
+        async def _fire() -> None:
+            try:
+                await asyncio.sleep(sec)
+                self._local_timers.pop(tid, None)
+                self._persist_timers()
+                self.record_message(role="agent", sender="Таймер Project AGY", text=f"⏰ {lbl}", urgent=True, actor="nevada")
+                if call_on_done:
+                    await self.calls.start_agent_call(
+                        reason=f"Таймер: {lbl}",
+                        opening_message=f"Напоминание! Таймер «{lbl}» сработал.",
+                        wait_for_answer=False,
+                        continue_conversation=True,
+                        queue_if_offline=True,
+                        actor="nevada",
+                    )
+                elif self.voice is not None and not _cfg_get(self.config, "nevada_silent", "nevadaSilent", False):
+                    try:
+                        self.voice.speak(f"Таймер {lbl} завершён.", actor="nevada")
+                    except Exception:
+                        pass
+                await self.broadcast_all({"type": "timers_updated", "timers": self._list_timers()})
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._timer_tasks.pop(tid, None)
+
+        if self._loop and not self._loop.is_closed():
+            self._timer_tasks[tid] = self._loop.create_task(_fire())
+        return rec
+
+    def _cancel_timer(self, timer_id: str) -> bool:
+        if self.nevada is not None and hasattr(self.nevada, "cancel_timer"):
+            try:
+                removed = bool(self.nevada.cancel_timer(timer_id))
+                if removed:
+                    self._persist_timers()
+                return removed
+            except Exception:
+                pass
+        t = self._timer_tasks.pop(timer_id, None)
+        if t is not None and not t.done():
+            t.cancel()
+        removed = self._local_timers.pop(timer_id, None) is not None
+        if removed:
+            self._persist_timers()
+        return removed
+
+    # -------- Settings & Mode Apply --------
+
+    def _apply_config_patch(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        changed_keys: set[str] = set()
+        str_map = [
+            ("chatModel", "chat_model"),
+            ("voiceModel", "voice_model"),
+            ("voiceName", "voice_name"),
+            ("voiceRate", "voice_rate"),
+            ("sttEngine", "stt_engine"),
+            ("ttsProvider", "tts_provider"),
+            ("agyMode", "agy_mode"),
+            ("agydiveMode", "agydive_mode"),
+            ("workspaceDir", "workspace_dir"),
+            ("publicUrl", "public_url"),
+            ("theme", "theme"),
+        ]
+        for camel, snake in str_map:
+            val = data.get(camel) if camel in data else data.get(snake)
+            if isinstance(val, str):
+                _cfg_set(self.config, snake, val.strip(), camel)
+                changed_keys.add(snake)
+
+        bool_map = [
+            ("allowPcCommands", "allow_pc_commands"),
+            ("nevadaSilent", "nevada_silent"),
+            ("gamingMode", "gaming_mode"),
+            ("wakeEnabled", "wake_enabled"),
+            ("reducedEffects", "reduced_effects"),
+            ("enableDenoiser", "enable_denoiser"),
+        ]
+        for camel, snake in bool_map:
+            val = data.get(camel) if camel in data else data.get(snake)
+            if isinstance(val, bool):
+                _cfg_set(self.config, snake, val, camel)
+                changed_keys.add(snake)
+
+        _cfg_save(self.config)
+
+        # Hot-apply ONLY changed fields to sibling modules so active actor is never clobbered!
+        if self.voice is not None:
+            for key, fn_name in (
+                ("voice_name", "set_voice"),
+                ("voice_rate", "set_rate"),
+                ("stt_engine", "set_stt_engine"),
+                ("tts_provider", "set_tts_provider"),
+                ("nevada_silent", "set_silent"),
+                ("gaming_mode", "set_gaming_mode"),
+            ):
+                if key in changed_keys:
+                    fn = getattr(self.voice, fn_name, None)
+                    if callable(fn):
+                        try:
+                            fn(_cfg_get(self.config, key))
+                        except Exception:
+                            pass
+            if "wake_enabled" in changed_keys and hasattr(self.voice, "pause_wake"):
+                try:
+                    self.voice.pause_wake(not bool(_cfg_get(self.config, "wake_enabled", default=True)))
+                except Exception:
+                    pass
+
+        if "nevada_silent" in changed_keys:
+            new_silent = bool(_cfg_get(self.config, "nevada_silent", default=False))
+            self._sync_chime_silent(new_silent)
+            if self.nevada is not None and hasattr(self.nevada, "set_silent"):
+                try:
+                    self.nevada.set_silent(new_silent)
+                except Exception:
+                    pass
+            if self.agydive is not None and hasattr(self.agydive, "set_silent"):
+                try:
+                    self.agydive.set_silent(new_silent)
+                except Exception:
+                    pass
+
+        if "gaming_mode" in changed_keys and self.nevada is not None and hasattr(self.nevada, "set_gaming_mode"):
+            try:
+                self.nevada.set_gaming_mode(bool(_cfg_get(self.config, "gaming_mode", default=False)))
+            except Exception:
+                pass
+
+        return self._config_summary()
+
+    # -------- Starlette Routes --------
+
+    def _build_app(self) -> Starlette:
+        routes = [
+            Route("/", self._route_index, methods=["GET"]),
+            Route("/favicon.ico", self._route_favicon, methods=["GET"]),
+            Route("/health", self._route_health, methods=["GET"]),
+            Route("/api/status", self._route_status, methods=["GET"]),
+            Route("/api/qr", self._route_qr, methods=["GET"]),
+            Route("/api/apk", self._route_apk, methods=["GET"]),
+            Route("/api/history", self._route_history, methods=["GET"]),
+            Route("/api/events", self._route_events, methods=["GET"]),
+            Route("/api/logs", self._route_logs, methods=["GET"]),
+            Route("/api/screenshot", self._route_screenshot, methods=["GET"]),
+            Route("/api/timelapses", self._route_timelapses_list, methods=["GET"]),
+            Route("/api/timelapses/{filename}", self._route_timelapse_file, methods=["GET"]),
+            Route("/api/vocab", self._route_vocab_get, methods=["GET"]),
+            Route("/api/vocab", self._route_vocab_post, methods=["POST"]),
+            Route("/api/commentator", self._route_commentator_get, methods=["GET"]),
+            Route("/api/commentator", self._route_commentator_post, methods=["POST"]),
+            Route("/api/config", self._route_config, methods=["POST"]),
+            Route("/api/mode", self._route_mode, methods=["POST"]),
+            Route("/api/panic-stop", self._route_panic_stop, methods=["POST"]),
+            Route("/api/test-chain", self._route_test_chain, methods=["POST"]),
+            Route("/api/nevada/command", self._route_nevada_command, methods=["POST"]),
+            Route("/api/agydive/run", self._route_agydive_run, methods=["POST"]),
+            Route("/api/agydive/cancel", self._route_agydive_cancel, methods=["POST"]),
+            Route("/api/agydive/answer", self._route_agydive_answer, methods=["POST"]),
+            Route("/api/tester", self._route_tester, methods=["POST"]),
+            Route("/api/agent/message", self._route_agent_message, methods=["POST"]),
+            Route("/api/agent/ask", self._route_agent_ask, methods=["POST"]),
+            Route("/api/agent/call", self._route_agent_call, methods=["POST"]),
+            Route("/api/agent/schedule-call", self._route_schedule_call, methods=["POST"]),
+            Route("/api/agent/background-task", self._route_background_task, methods=["POST"]),
+            Route("/api/agent/hangup", self._route_hangup, methods=["POST"]),
+            Route("/api/tts/test", self._route_tts_test, methods=["POST"]),
+            Route("/api/phone/pending", self._route_phone_pending, methods=["GET"]),
+            Route("/api/phone/ack", self._route_phone_ack, methods=["POST"]),
+            Route("/api/timers", self._route_timers_get, methods=["GET"]),
+            Route("/api/timers", self._route_timers_post, methods=["POST"]),
+            Route("/api/timers/{timer_id}", self._route_timers_delete, methods=["DELETE"]),
+            Route("/api/pc/{action}", self._route_pc_action, methods=["POST"]),
+            WebSocketRoute("/ws", self._ws_endpoint),
+        ]
+        if PUBLIC_DIR.exists():
+            routes.append(Mount("/static", StaticFiles(directory=str(PUBLIC_DIR)), name="static"))
+        return Starlette(routes=routes)
+
+    async def _json_body(self, request: Request) -> Dict[str, Any]:
+        try:
+            body = await request.json()
+            return body if isinstance(body, dict) else {}
+        except Exception:
+            return {}
+
+    async def _route_index(self, request: Request) -> Response:
+        idx = PUBLIC_DIR / "index.html"
+        if idx.exists():
+            return FileResponse(str(idx), media_type="text/html; charset=utf-8")
+        return PlainTextResponse("Project AGY Control Center UI not found", status_code=404)
+
+    async def _route_favicon(self, request: Request) -> Response:
+        snap = self._identity_snapshot()
+        actor = str(snap.get("actor") or "antigravity").lower()
+        silent = bool(snap.get("silent"))
+        color = "#64748B" if (actor == "nevada" and silent) else {
+            "antigravity": "#7C5CFC",
+            "nevada": "#00C2A8",
+            "agydive": "#FF8A00",
+        }.get(actor, "#7C5CFC")
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" rx="9" fill="#0b0f17"/>'
+            f'<circle cx="16" cy="16" r="9" fill="{color}"/>'
+            '<circle cx="16" cy="16" r="4" fill="#eef3ff"/></svg>'
+        )
+        return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
+
+    async def _route_test_chain(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        prev = self._identity_snapshot()
+
+        async def _demo() -> None:
+            self._set_identity(actor="nevada", parent=None, silent=True, state="thinking", task="Dry-run: проверка цепочки", source="dashboard")
+            await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
+            await self.broadcast_all({"type": "agydive_step", "step": 1, "totalSteps": 2, "action": "dry_run", "say": "NEVADA (ТИХО) передаёт задачу в AGYDIVE"})
+            await asyncio.sleep(0.8)
+            self._set_identity(actor="agydive", parent="nevada", silent=True, state="acting", task="Dry-run: подсветка без кликов", source="dashboard", step=2, total_steps=2)
+            await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
+            await self.broadcast_all({"type": "agydive_step", "step": 2, "totalSteps": 2, "action": "dry_run_ok", "say": "Цепочка NEVADA (ТИХО) → AGYDIVE проверена!"})
+            await asyncio.sleep(1.5)
+            self._set_identity(
+                actor=str(prev.get("actor") or "antigravity"),
+                parent=prev.get("parent"),
+                silent=bool(prev.get("silent")),
+                state="idle",
+                task="",
+                step=0,
+                total_steps=0,
+            )
+            await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
+
+        asyncio.create_task(_demo())
+        return JSONResponse({"ok": True, "message": "Dry-run цепочка NEVADA (ТИХО) → AGYDIVE запущена."})
+
+    async def _route_health(self, request: Request) -> Response:
+        dive_status = {}
+        if self.agydive is not None and hasattr(self.agydive, "status"):
+            try:
+                dive_status = dict(self.agydive.status())
+            except Exception as exc:
+                dive_status = {"error": str(exc)}
+        nev_status = {}
+        if self.nevada is not None and hasattr(self.nevada, "status"):
+            try:
+                nev_status = dict(self.nevada.status())
+            except Exception as exc:
+                nev_status = {"error": str(exc)}
+        return JSONResponse(
+            {
+                "ok": True,
+                "version": self.VERSION,
+                "uptimeSeconds": round(time.time() - self._started_at, 1),
+                "port": self.port,
+                "identity": self._identity_snapshot(),
+                "voice": self._voice_health(),
+                "phonesOnline": len(self.get_connected_phones()),
+                "phones": self.get_connected_phones(),
+                "activeCall": self.calls.active_call.to_presence() if self.calls.active_call else None,
+                "agydiveBusy": bool(self.agydive.is_busy()) if (self.agydive and hasattr(self.agydive, "is_busy")) else False,
+                "agydive": dive_status,
+                "nevada": nev_status,
+                "commentator": self._commentator_status(),
+                "nevadaSilent": bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False)),
+                "gamingMode": bool(_cfg_get(self.config, "gaming_mode", "gamingMode", False)),
+                "wakeEnabled": bool(_cfg_get(self.config, "wake_enabled", "wakeEnabled", True)),
+                "timersCount": len(self._list_timers()),
+                "pendingQueueCount": len(self.storage.get_pending()),
+                "scheduledCallsCount": len(self.storage.list_scheduled_calls()),
+            }
+        )
+
+    async def _route_status(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        ips = _get_local_ips()
+        apk_exists = self.apk_path.exists()
+        return JSONResponse(
+            {
+                "ok": True,
+                "version": self.VERSION,
+                "port": self.port,
+                "primaryIp": self._primary_ip(),
+                "ips": ips,
+                "baseUrl": self._base_url(),
+                "pairingToken": self._pairing_token(),
+                "apkReady": apk_exists,
+                "apkSizeBytes": self.apk_path.stat().st_size if apk_exists else 0,
+                "phones": self.get_connected_phones(),
+                "activeCall": self.calls.active_call.to_presence() if self.calls.active_call else None,
+                "identity": self._identity_snapshot(),
+                "voice": self._voice_health(),
+                "pendingQueueCount": len(self.storage.get_pending()),
+                "scheduledCalls": self.storage.list_scheduled_calls(),
+                "timers": self._list_timers(),
+                "commentator": self._commentator_status(),
+                "config": self._config_summary(),
+                "availableVoices": AVAILABLE_VOICES,
+            }
+        )
+
+    async def _route_qr(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        host = request.query_params.get("host", "").strip()
+        base_url = self._base_url(host)
+        nonce = self.storage.create_apk_nonce(ttl_seconds=120.0)
+        download_url = f"{base_url}/api/apk?nonce={quote(nonce)}"
+        hosts = [ip["address"] for ip in _get_local_ips()]
+        token_q = quote(self._pairing_token(), safe="")
+        base_q = quote(base_url, safe="")
+        pair_hosts_list = [f"http://{h}:{self.port}" for h in hosts[:3]]
+        pair_uri = f"projectagy://pair?url={base_q}&token={token_q}&hosts={quote(','.join(pair_hosts_list), safe='')}"
+        while len(pair_uri.encode("utf-8")) > 210 and pair_hosts_list:
+            pair_hosts_list.pop()
+            pair_uri = (
+                f"projectagy://pair?url={base_q}&token={token_q}"
+                + (f"&hosts={quote(','.join(pair_hosts_list), safe='')}" if pair_hosts_list else "")
+            )
+        legacy_pair_uri = (
+            f"agyphone://pair?url={quote(base_url, safe='')}"
+            f"&token={quote(self._pairing_token(), safe='')}"
+        )
+        web_phone_url = f"{base_url}/?token={quote(self._pairing_token(), safe='')}&mode=phone"
+        return JSONResponse(
+            {
+                "baseUrl": base_url,
+                "downloadUrl": download_url,
+                "nonceTtlSeconds": 120,
+                "pairUri": pair_uri,
+                "legacyPairUri": legacy_pair_uri,
+                "webPhoneUrl": web_phone_url,
+                "downloadQr": qr_to_data_url(download_url),
+                "pairQr": qr_to_data_url(pair_uri),
+                "webPhoneQr": qr_to_data_url(web_phone_url),
+            }
+        )
+
+    async def _route_apk(self, request: Request) -> Response:
+        # Protected! Requires localhost, Bearer/query token, OR valid 120s QR nonce.
+        if not self._is_authorized_request(request, allow_apk_nonce=True):
+            return JSONResponse({"error": "Unauthorized: token or valid QR nonce required"}, status_code=401)
+        if not self.apk_path.exists():
+            return PlainTextResponse("AgyPhone.apk ещё не собран.", status_code=404)
+        return FileResponse(
+            str(self.apk_path),
+            media_type="application/vnd.android.package-archive",
+            filename="AgyPhone.apk",
+        )
+
+    async def _route_history(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        limit, err = _parse_int_query(request.query_params.get("limit"), 50, 1, 200)
+        if err:
+            return JSONResponse({"error": err}, status_code=400)
+        return JSONResponse(self.storage.get_history(limit=limit or 50))
+
+    async def _route_events(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        limit, err = _parse_int_query(request.query_params.get("limit"), 100, 1, 500)
+        if err:
+            return JSONResponse({"error": err}, status_code=400)
+        topic = request.query_params.get("topic")
+        items = list(self._event_buffer)
+        if self.event_bus is not None and hasattr(self.event_bus, "recent"):
+            try:
+                bus_items = self.event_bus.recent(limit=limit or 100, topic=topic)
+                if bus_items:
+                    items = [
+                        x if isinstance(x, dict) else {"topic": getattr(x, "topic", ""), "payload": getattr(x, "payload", {}), "ts": getattr(x, "ts", 0)}
+                        for x in bus_items
+                    ]
+            except Exception:
+                pass
+        if topic:
+            items = [x for x in items if x.get("topic") == topic]
+        sanitized_items = []
+        for x in items[-(limit or 100) :]:
+            t = str(x.get("topic") or "")
+            if t in ("voice.partial", "voice.final", "voice.wake") and isinstance(x.get("payload"), dict):
+                sanitized_items.append({**x, "payload": _sanitize_voice_event_payload(t, x["payload"])})
+            else:
+                sanitized_items.append(x)
+        return JSONResponse({"events": sanitized_items})
+
+    async def _route_logs(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        lines_n, err = _parse_int_query(request.query_params.get("lines"), 120, 10, 500)
+        if err:
+            return JSONResponse({"error": err}, status_code=400)
+        log_file = self.logs_dir / "project_agy.log"
+        if not log_file.exists():
+            return JSONResponse({"lines": [], "path": str(log_file)})
+        try:
+            content = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            return JSONResponse({"lines": content[-(lines_n or 120) :], "path": str(log_file)})
+        except Exception as exc:
+            return JSONResponse({"lines": [], "error": str(exc)})
+
+    async def _route_screenshot(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        max_edge, err1 = _parse_int_query(request.query_params.get("max_edge"), 1280, 320, 2560)
+        quality, err2 = _parse_int_query(request.query_params.get("quality"), 68, 30, 95)
+        if err1 or err2:
+            return JSONResponse({"error": err1 or err2}, status_code=400)
+        jpeg = await asyncio.to_thread(self.pc.capture_jpeg_bytes, max_edge=max_edge or 1280, quality=quality or 68)
+        if not jpeg:
+            return JSONResponse({"error": "Screenshot unavailable"}, status_code=503)
+        return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    async def _route_timelapses_list(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        items: List[Dict[str, Any]] = []
+        if self.timelapses_dir.exists():
+            files = sorted(
+                (p for p in self.timelapses_dir.iterdir() if p.is_file() and _TIMELAPSE_FILENAME_RE.fullmatch(p.name)),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:15]
+            for p in files:
+                st = p.stat()
+                mtype = "image/gif" if p.suffix.lower() == ".gif" else "video/mp4"
+                items.append(
+                    {
+                        "filename": p.name,
+                        "url": f"/api/timelapses/{quote(p.name)}",
+                        "mediaType": mtype,
+                        "sizeBytes": int(st.st_size),
+                        "mtime": int(st.st_mtime * 1000),
+                    }
+                )
+        return JSONResponse({"ok": True, "timelapses": items})
+
+    async def _route_timelapse_file(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        filename = str(request.path_params.get("filename") or "")
+        if not _TIMELAPSE_FILENAME_RE.fullmatch(filename) or ".." in filename or "/" in filename or "\\" in filename:
+            return JSONResponse({"error": "Invalid timelapse filename"}, status_code=400)
+        base_resolved = self.timelapses_dir.resolve()
+        target = (base_resolved / filename).resolve()
+        if target.parent != base_resolved or not target.is_file():
+            return JSONResponse({"error": "Timelapse not found"}, status_code=404)
+        media_type = "image/gif" if target.suffix.lower() == ".gif" else "video/mp4"
+        return FileResponse(str(target), media_type=media_type, headers={"Cache-Control": "no-store"})
+
+    async def _route_vocab_get(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        try:
+            vocab = self._get_personal_vocab()
+            return JSONResponse({"ok": True, **vocab.list_vocab()})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=503)
+
+    async def _route_vocab_post(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        op = str(data.get("op") or "").strip().lower()
+        try:
+            vocab = self._get_personal_vocab()
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=503)
+        if op == "add_word":
+            word = str(data.get("word") or "").strip()
+            if not word:
+                return JSONResponse({"ok": False, "error": "word is required"}, status_code=400)
+            vocab.add_word(word)
+        elif op == "remove_word":
+            word = str(data.get("word") or "").strip()
+            if not word:
+                return JSONResponse({"ok": False, "error": "word is required"}, status_code=400)
+            vocab.remove_word(word)
+        elif op == "learn_correction":
+            wrong = str(data.get("wrong") or "").strip()
+            right = str(data.get("right") or "").strip()
+            if not wrong or not right:
+                return JSONResponse({"ok": False, "error": "wrong and right are required"}, status_code=400)
+            vocab.learn_correction(wrong, right)
+        elif op == "remove_correction":
+            wrong = str(data.get("wrong") or "").strip()
+            if not wrong:
+                return JSONResponse({"ok": False, "error": "wrong is required"}, status_code=400)
+            if hasattr(vocab, "remove_correction"):
+                vocab.remove_correction(wrong)
+        elif op == "add_wake":
+            alias = str(data.get("alias") or data.get("word") or "").strip()
+            if not alias:
+                return JSONResponse({"ok": False, "error": "alias is required"}, status_code=400)
+            vocab.add_wake_alias(alias)
+        elif op == "remove_wake":
+            alias = str(data.get("alias") or data.get("word") or "").strip()
+            if not alias:
+                return JSONResponse({"ok": False, "error": "alias is required"}, status_code=400)
+            vocab.remove_wake_alias(alias)
+        else:
+            return JSONResponse({"ok": False, "error": f"Unknown vocab op: {op!r}"}, status_code=400)
+        listed = vocab.list_vocab()
+        return JSONResponse({"ok": True, "op": op, "vocab": listed, **listed})
+
+    async def _route_commentator_get(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse({"ok": True, "commentator": self._commentator_status()})
+
+    async def _route_commentator_post(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        if not isinstance(data.get("enabled"), bool):
+            return JSONResponse({"ok": False, "error": "enabled (bool) is required"}, status_code=400)
+        enabled = data["enabled"]
+        raw_interval = data.get("interval_s", data.get("intervalS", 15.0))
+        try:
+            interval_s = max(5.0, min(300.0, float(15.0 if raw_interval is None else raw_interval)))
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": f"Invalid interval_s: {raw_interval!r}"}, status_code=400)
+        if self.nevada is None or not hasattr(self.nevada, "set_commentator"):
+            return JSONResponse({"ok": False, "error": "Commentator not available"}, status_code=503)
+        try:
+            res = self.nevada.set_commentator(enabled, interval_s=interval_s)
+        except TypeError:
+            res = self.nevada.set_commentator(enabled)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        st = dict(res) if isinstance(res, dict) else self._commentator_status()
+        await self.broadcast_all({"type": "commentator_updated", "commentator": st})
+        return JSONResponse({"ok": True, "commentator": st})
+
+    async def _route_config(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        summary = self._apply_config_patch(data)
+        snap = self._identity_snapshot()
+        await self.broadcast_all({
+            "type": "settings_updated",
+            "pcSilent": summary["nevadaSilent"],
+            "gamingMode": summary["gamingMode"],
+            "sttEngine": summary["sttEngine"],
+            "ttsProvider": summary["ttsProvider"],
+            "voiceName": summary["voiceName"],
+            "voiceRate": summary["voiceRate"],
+            "wakeEnabled": summary["wakeEnabled"],
+            "activeActor": snap.get("actor", "antigravity"),
+            "settings": summary,
+            "serverInfo": {**summary, "availableVoices": AVAILABLE_VOICES, "settings": summary},
+        })
+        return JSONResponse({"ok": True, "config": summary})
+
+    async def _route_mode(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        mode = str(data.get("mode", "")).strip().lower()
+        patch: Dict[str, Any] = {}
+        if "silent" in data and isinstance(data["silent"], bool):
+            patch["nevadaSilent"] = data["silent"]
+        if "gamingMode" in data and isinstance(data["gamingMode"], bool):
+            patch["gamingMode"] = data["gamingMode"]
+        if "wakeEnabled" in data and isinstance(data["wakeEnabled"], bool):
+            patch["wakeEnabled"] = data["wakeEnabled"]
+        if "agydiveMode" in data and isinstance(data["agydiveMode"], str):
+            patch["agydiveMode"] = data["agydiveMode"]
+
+        if mode == "antigravity":
+            self._set_identity(actor="antigravity", parent=None, silent=False, state="idle", source="bridge")
+        elif mode == "nevada":
+            if "silent" not in patch:
+                patch["nevadaSilent"] = False
+            self._set_identity(actor="nevada", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+        elif mode == "nevada_silent":
+            patch["nevadaSilent"] = True
+            self._set_identity(actor="nevada", parent=None, silent=True, state="idle", source="bridge")
+        elif mode == "agydive":
+            self._set_identity(actor="agydive", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+        elif mode == "agydive_guide":
+            patch["agydiveMode"] = "guide"
+            self._set_identity(actor="agydive", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+        elif mode == "agydive_auto":
+            patch["agydiveMode"] = "auto"
+            self._set_identity(actor="agydive", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+
+        summary = self._apply_config_patch(patch) if patch else self._config_summary()
+        snap = self._identity_snapshot()
+        await self.broadcast_all({"type": "identity_updated", "identity": snap})
+        await self.broadcast_all({
+            "type": "settings_updated",
+            "pcSilent": summary["nevadaSilent"],
+            "gamingMode": summary["gamingMode"],
+            "sttEngine": summary["sttEngine"],
+            "ttsProvider": summary["ttsProvider"],
+            "voiceName": summary["voiceName"],
+            "voiceRate": summary["voiceRate"],
+            "wakeEnabled": summary["wakeEnabled"],
+            "activeActor": snap.get("actor", "antigravity"),
+            "settings": summary,
+            "serverInfo": {**summary, "availableVoices": AVAILABLE_VOICES, "settings": summary},
+        })
+        return JSONResponse({"ok": True, "mode": mode or snap.get("actor"), "identity": snap, "config": summary})
+
+    async def _route_panic_stop(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if self._active_chat_job is not None:
+            self._active_chat_job.abort()
+            self._active_chat_job = None
+        if self.agydive is not None and hasattr(self.agydive, "cancel"):
+            try:
+                self.agydive.cancel("panic_stop")
+            except Exception:
+                pass
+        if self.nevada is not None and hasattr(self.nevada, "cancel"):
+            try:
+                self.nevada.cancel("panic_stop")
+            except Exception:
+                pass
+        if self.voice is not None and hasattr(self.voice, "stop_speaking"):
+            try:
+                self.voice.stop_speaking()
+            except Exception:
+                pass
+        self.calls.interrupt_active_tts()
+        if self.calls.active_call is not None and self.calls.active_call.current_job is not None:
+            self.calls.active_call.current_job.abort()
+            self.calls.active_call.current_job = None
+            self.calls.stop_progress_ticker(self.calls.active_call)
+        self.calls.resolve_pending_ask_cancel("panic_stop")
+        default_actor = str(_cfg_get(self.config, "active_actor", "activeActor", "antigravity") or "antigravity")
+        keep_silent = bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))
+        self._set_identity(actor=default_actor, parent=None, silent=keep_silent, state="idle", task="")
+        await self.broadcast_presence()
+        return JSONResponse({"ok": True, "message": "Все активные действия остановлены."})
+
+    async def _route_nevada_command(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        text = str(data.get("text") or data.get("command") or "").strip()
+        if not text:
+            return JSONResponse({"error": "text is required"}, status_code=400)
+        if self.nevada is None:
+            return JSONResponse({"ok": False, "error": "Nevada controller not attached"}, status_code=503)
+        silent = data.get("silent") if isinstance(data.get("silent"), bool) else None
+        source = str(data.get("source") or "api")
+        force_target = data.get("force_target") or data.get("forceTarget")
+        wait_dive = bool(data.get("wait_dive", data.get("waitDive", True)))
+        res = await asyncio.to_thread(
+            self.nevada.handle_command,
+            text,
+            source=source,
+            silent=silent,
+            force_target=force_target,
+            on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+            wait_dive=wait_dive,
+        )
+        return JSONResponse(res if isinstance(res, dict) else {"ok": True, "reply": str(res)})
+
+    async def _route_agydive_run(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        goal = str(data.get("goal") or data.get("task") or "").strip()
+        if not goal:
+            return JSONResponse({"error": "goal is required"}, status_code=400)
+        if self.agydive is None:
+            return JSONResponse({"ok": False, "error": "AgyDive controller not attached"}, status_code=503)
+        mode = str(data.get("mode") or _cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"))
+        silent = (
+            data["silent"]
+            if isinstance(data.get("silent"), bool)
+            else bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))
+        )
+        source = str(data.get("source") or "api")
+        parent = data.get("parent")
+        wait = bool(data.get("wait", True))
+        res = await asyncio.to_thread(
+            self.agydive.run_task,
+            goal,
+            mode=mode,
+            silent=silent,
+            source=source,
+            parent=parent,
+            on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+            wait=wait,
+        )
+        return JSONResponse(res if isinstance(res, dict) else {"ok": True, "summary": str(res)})
+
+    async def _route_agydive_cancel(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if self.agydive is not None and hasattr(self.agydive, "cancel"):
+            self.agydive.cancel("api")
+        return JSONResponse({"ok": True})
+
+    async def _route_agydive_answer(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        ans = str(data.get("answer") or "").strip()
+        ok = False
+        if self.agydive is not None and hasattr(self.agydive, "answer_pending_ask"):
+            ok = bool(self.agydive.answer_pending_ask(ans))
+        return JSONResponse({"ok": ok})
+
+    def _save_tester_screenshot(
+        self,
+        raw_bytes: Optional[bytes] = None,
+        b64_data: Optional[str] = None,
+    ) -> Optional[str]:
+        blob: Optional[bytes] = raw_bytes if raw_bytes else None
+        if blob is None and b64_data:
+            try:
+                blob = base64.b64decode(b64_data)
+            except Exception:
+                return None
+        if not blob:
+            return None
+        try:
+            self.screenshots_dir.mkdir(parents=True, exist_ok=True)
+            out_path = self.screenshots_dir / f"tester_{int(time.time() * 1000)}.jpg"
+            tmp_path = out_path.with_suffix(".jpg.tmp")
+            tmp_path.write_bytes(blob)
+            os.replace(tmp_path, out_path)
+            # Keep only the 25 newest tester screenshots so disk stays lean.
+            old_files = sorted(self.screenshots_dir.glob("tester_*.jpg"), key=lambda p: p.stat().st_mtime)
+            for p in old_files[:-25]:
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+            return str(out_path)
+        except Exception as exc:
+            import logging
+            logging.getLogger("project_agy.bridge").warning("Failed to save tester screenshot: %s", exc)
+            return None
+
+    async def _route_tester(self, request: Request) -> Response:
+        """Developer QA / UI-settings controller backed by AgyDive in silent tester mode."""
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if self.agydive is None:
+            return JSONResponse({"ok": False, "error": "AgyDive controller not attached"}, status_code=503)
+
+        data = await self._json_body(request)
+        action = str(data.get("action") or "run").strip().lower()
+        goal = str(data.get("goal") or data.get("task") or "").strip()
+        mode = str(data.get("mode") or "auto").strip().lower()
+        if mode not in ("auto", "guide"):
+            mode = "auto"
+        # Default silent=True during dev testing so AgyDive never talks/chimes over the user.
+        silent = bool(data["silent"]) if isinstance(data.get("silent"), bool) else True
+        keep_open = bool(data.get("keep_open", data.get("keepOpen", True)))
+        wait = bool(data.get("wait", True))
+        include_b64 = bool(data.get("include_image_b64", False))
+        parent = str(data.get("parent") or "antigravity")
+        chain = "ANTIGRAVITY → TESTER (AGYDIVE)"
+
+        if action == "status":
+            st = dict(self.agydive.status()) if hasattr(self.agydive, "status") else {}
+            return JSONResponse({
+                "ok": True,
+                "action": "status",
+                "actor": "agydive",
+                "chain": chain,
+                "session_active": bool(st.get("session_active", False)),
+                "agydive": st,
+            })
+
+        if action == "screenshot":
+            def _grab() -> Optional[bytes]:
+                eng = getattr(self.agydive, "engine", None)
+                if eng is not None and getattr(eng, "capture", None) is not None:
+                    try:
+                        frame = eng.capture.capture_full(max_edge=1280, jpeg_quality=80)
+                        if getattr(frame, "jpeg_bytes", None):
+                            return bytes(frame.jpeg_bytes)
+                    except Exception:
+                        pass
+                if hasattr(self.agydive, "get_last_screenshot_jpeg"):
+                    return self.agydive.get_last_screenshot_jpeg(max_edge=1280, quality=80)
+                return None
+
+            raw_jpeg = await asyncio.to_thread(_grab)
+            shot_path = await asyncio.to_thread(self._save_tester_screenshot, raw_jpeg, None)
+            if not shot_path:
+                return JSONResponse({"ok": False, "action": "screenshot", "error": "Failed to capture screenshot"}, status_code=500)
+            payload: Dict[str, Any] = {
+                "ok": True,
+                "action": "screenshot",
+                "actor": "agydive",
+                "chain": chain,
+                "screenshot_path": shot_path,
+                "hint": "Inspect screenshot_path via read_file to visually verify the current UI state.",
+            }
+            if include_b64 and raw_jpeg:
+                payload["screenshot_b64"] = base64.b64encode(raw_jpeg).decode("ascii")
+            return JSONResponse(payload)
+
+        if action == "answer":
+            ans = str(data.get("answer") or goal).strip()
+            if not ans:
+                return JSONResponse({"ok": False, "error": "answer is required"}, status_code=400)
+            ok = bool(self.agydive.answer_pending_ask(ans)) if hasattr(self.agydive, "answer_pending_ask") else False
+            return JSONResponse({"ok": ok, "action": "answer", "actor": "agydive", "chain": chain})
+
+        if action == "stop":
+            if hasattr(self.agydive, "exit_session"):
+                res = await asyncio.to_thread(self.agydive.exit_session, "tester_stop")
+            else:
+                if hasattr(self.agydive, "cancel"):
+                    self.agydive.cancel("tester_stop")
+                res = {"ok": True, "was_active": False, "session_active": False}
+            return JSONResponse({
+                **(res if isinstance(res, dict) else {"ok": True}),
+                "action": "stop",
+                "actor": "agydive",
+                "chain": chain,
+            })
+
+        if action == "start":
+            if hasattr(self.agydive, "enter_session"):
+                res = await asyncio.to_thread(
+                    self.agydive.enter_session,
+                    mode=mode,
+                    initial_goal=goal or None,
+                    silent=silent,
+                    source="tester",
+                    parent=parent,
+                )
+            else:
+                res = {"ok": True, "mode": mode, "session_active": True, "submitted_goal": goal or None}
+            return JSONResponse({
+                **(res if isinstance(res, dict) else {"ok": True}),
+                "action": "start",
+                "silent": silent,
+                "actor": "agydive",
+                "chain": chain,
+            })
+
+        if action == "run":
+            if not goal:
+                return JSONResponse({"ok": False, "error": "goal is required for action='run'"}, status_code=400)
+            is_busy = bool(self.agydive.is_busy()) if hasattr(self.agydive, "is_busy") else False
+            is_sess = bool(self.agydive.is_session_active()) if hasattr(self.agydive, "is_session_active") else False
+            if keep_open and not is_busy and not is_sess and hasattr(self.agydive, "enter_session"):
+                await asyncio.to_thread(
+                    self.agydive.enter_session,
+                    mode=mode,
+                    initial_goal=None,
+                    silent=silent,
+                    source="tester",
+                    parent=parent,
+                )
+            res = await asyncio.to_thread(
+                self.agydive.run_task,
+                goal,
+                mode=mode,
+                silent=silent,
+                source="tester",
+                parent=parent,
+                on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                wait=wait,
+            )
+            out: Dict[str, Any] = dict(res) if isinstance(res, dict) else {"ok": True, "summary": str(res)}
+            b64_shot = out.get("screenshot_b64")
+            shot_path = await asyncio.to_thread(self._save_tester_screenshot, None, b64_shot) if b64_shot else None
+            if shot_path:
+                out["screenshot_path"] = shot_path
+            if not include_b64:
+                out.pop("screenshot_b64", None)
+            out["action"] = "run"
+            out["chain"] = chain
+            out["session_active"] = bool(self.agydive.is_session_active()) if hasattr(self.agydive, "is_session_active") else False
+            if out["session_active"]:
+                out["hint"] = "Tester session stays open for follow-up checks. Call tester(action='stop') when done."
+            return JSONResponse(out)
+
+        return JSONResponse(
+            {"ok": False, "error": f"Unknown tester action '{action}'. Use: start, run, status, screenshot, answer, stop."},
+            status_code=400,
+        )
+
+    async def _route_agent_message(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        text = str(data.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"error": "text is required"}, status_code=400)
+        actor = str(data.get("actor") or "antigravity")
+        sender = str(data.get("sender") or actor.title())
+        urgent = bool(data.get("urgent", False))
+        phones = self.get_connected_phones()
+        msg = self.record_message(role="agent", sender=sender, text=text, urgent=urgent, actor=actor)
+        if not phones:
+            self.storage.enqueue_pending({"id": msg["id"], "type": "message", "message": msg, "actor": actor, "urgent": urgent})
+            await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
+        return JSONResponse({"ok": True, "deliveredToPhones": len(phones), "queued": len(phones) == 0, "message": msg})
+
+    async def _route_agent_ask(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        q = str(data.get("question") or "").strip()
+        if not q:
+            return JSONResponse({"error": "question is required"}, status_code=400)
+        res = await self.calls.create_ask(
+            question=q,
+            timeout_seconds=float(data.get("timeoutSeconds", 180)),
+            urgent=bool(data.get("urgent", True)),
+            actor=str(data.get("actor") or "antigravity"),
+        )
+        return JSONResponse(res)
+
+    async def _route_agent_call(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        res = await self.calls.start_agent_call(
+            reason=str(data.get("reason") or "Нужно уточнение по задаче"),
+            opening_message=str(data.get("openingMessage") or data.get("opening_message") or ""),
+            wait_for_answer=bool(data.get("waitForAnswer", data.get("wait_for_answer", True))),
+            continue_conversation=bool(data.get("continueConversation", data.get("continue_conversation", False))),
+            ring_timeout_seconds=float(data.get("ringTimeoutSeconds", data.get("ring_timeout_seconds", 45))),
+            queue_if_offline=bool(data.get("queueIfOffline", data.get("queue_if_offline", True))),
+            force=bool(data.get("force", False)),
+            actor=str(data.get("actor") or "antigravity"),
+            parent=data.get("parent"),
+            silent=bool(data.get("silent", False)),
+            target=str(data.get("target") or data.get("actor") or "antigravity"),
+        )
+        return JSONResponse(res)
+
+    async def _route_schedule_call(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        delay = float(data.get("delaySeconds", data.get("delay_seconds", 60)))
+        sid = self.calls.schedule_call(
+            delay_seconds=delay,
+            reason=str(data.get("reason") or "Запланированный звонок"),
+            opening_message=str(data.get("openingMessage") or data.get("opening_message") or "Привет! Звоню, как договаривались."),
+            continue_conversation=bool(data.get("continueConversation", True)),
+            actor=str(data.get("actor") or "antigravity"),
+            queue_if_offline=bool(data.get("queueIfOffline", True)),
+        )
+        return JSONResponse({"ok": True, "scheduleId": sid, "delaySeconds": delay, "message": f"Звонок запланирован через {int(delay)} сек."})
+
+    async def _route_background_task(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        task_text = str(data.get("task") or "").strip()
+        if not task_text:
+            return JSONResponse({"error": "task is required"}, status_code=400)
+        reason = str(data.get("reason") or "Задача выполнена")
+        call_when_done = bool(data.get("callWhenDone", data.get("call_when_done", True)))
+        job_id = make_id("bg")
+        self.storage.upsert_background_task(
+            {"jobId": job_id, "task": task_text, "reason": reason, "status": "running", "createdAt": _now_ms()}
+        )
+
+        async def _bg() -> None:
+            job = run_agy_prompt(
+                prompt=(
+                    "[ФОНОВАЯ ЗАДАЧА ДЛЯ ОТЧЁТА ПО ТЕЛЕФОНУ] Выполни задачу полностью "
+                    f"(проверь реальные файлы и данные на ПК, ничего не выдумывай) и подготовь короткую сводку для озвучки: {task_text}"
+                ),
+                agy_path=str(_cfg_get(self.config, "agy_path", "agyPath", "")),
+                model=str(_cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low")),
+                agy_mode=str(_cfg_get(self.config, "agy_mode", "agyMode", "accept-edits")),
+                allow_pc_commands=bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
+                workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
+                is_voice_call=True,
+                conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+                on_conversation_id=self._update_conversation_id,
+            )
+            try:
+                res = await job.wait()
+                summary = res.text or "Задача выполнена."
+                self.storage.upsert_background_task(
+                    {"jobId": job_id, "task": task_text, "reason": reason, "status": "done", "summary": summary, "finishedAt": _now_ms()}
+                )
+                self.record_message(role="agent", sender="Antigravity (фоновая задача)", text=summary, urgent=True, actor="antigravity")
+                if call_when_done:
+                    self.calls.schedule_call(
+                        delay_seconds=1.0,
+                        reason=reason,
+                        opening_message=summary,
+                        continue_conversation=True,
+                        actor="antigravity",
+                        queue_if_offline=True,
+                    )
+            except Exception as exc:
+                self.storage.upsert_background_task(
+                    {"jobId": job_id, "task": task_text, "reason": reason, "status": "error", "error": str(exc), "finishedAt": _now_ms()}
+                )
+                self.record_message(role="agent", sender="Система", text=f"Фоновая задача завершилась с ошибкой: {exc}", urgent=True)
+
+        asyncio.create_task(_bg())
+        return JSONResponse(
+            {
+                "ok": True,
+                "jobId": job_id,
+                "status": "running_in_background",
+                "message": "Задача запущена в фоне; как только завершится, сервер сам перезвонит (или поставит звонок в очередь, если телефон оффлайн).",
+            }
+        )
+
+    async def _route_hangup(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if self.calls.active_call is not None:
+            await self.calls.finalize_active_call("ended_by_agent", "Агент завершил звонок", abort_job=True)
+        return JSONResponse({"ok": True})
+
+    async def _route_tts_test(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        text = str(data.get("text") or "Привет! Проверка связи с Project AGY.").strip()
+        voice_name = str(data.get("voiceName") or _cfg_get(self.config, "voice_name", "voiceName", "ru_RU-irina-medium"))
+        rate = str(data.get("voiceRate") or _cfg_get(self.config, "voice_rate", "voiceRate", "+0%"))
+        provider = str(data.get("ttsProvider") or _cfg_get(self.config, "tts_provider", "ttsProvider", "local_piper"))
+        if self.voice is None or not hasattr(self.voice, "synthesize_wav_bytes"):
+            return JSONResponse({"ok": False, "error": "Voice engine not attached"}, status_code=503)
+        t0 = time.perf_counter()
+        try:
+            wav, raw_meta = await asyncio.to_thread(
+                self.voice.synthesize_wav_bytes,
+                text,
+                voice=voice_name,
+                rate=rate,
+                provider=provider,
+            )
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            b64 = base64.b64encode(wav).decode("ascii") if wav else ""
+            if raw_meta and "/" in str(raw_meta):
+                mime = str(raw_meta)
+                used_provider = provider
+            else:
+                mime = "audio/wav"
+                used_provider = str(raw_meta or provider)
+            return JSONResponse(
+                {
+                    "ok": bool(wav),
+                    "audioBytes": len(wav),
+                    "elapsedMs": elapsed_ms,
+                    "mimeType": mime,
+                    "ttsProvider": used_provider,
+                    "audioBase64": b64 if data.get("returnAudio") else None,
+                }
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    async def _route_phone_pending(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        items = self.storage.get_pending(max_age_s=3600.0)
+        return JSONResponse({"ok": True, "pending": items, "count": len(items), "identity": self._identity_snapshot()})
+
+    async def _route_phone_ack(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        ids = data.get("ids") or ([data["id"]] if data.get("id") else [])
+        if not isinstance(ids, list):
+            ids = [str(ids)]
+        acked = self.storage.ack_pending([str(x) for x in ids])
+        await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
+        return JSONResponse({"ok": True, "acked": acked, "remaining": len(self.storage.get_pending())})
+
+    async def _route_timers_get(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse({"ok": True, "timers": self._list_timers()})
+
+    async def _route_timers_post(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        rec = self._add_timer(
+            seconds=float(data.get("seconds", 60)),
+            label=str(data.get("label") or "Напоминание"),
+            call_on_done=bool(data.get("callOnDone", data.get("call_on_done", False))),
+        )
+        await self.broadcast_all({"type": "timers_updated", "timers": self._list_timers()})
+        return JSONResponse({"ok": True, "timer": rec})
+
+    async def _route_timers_delete(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        tid = request.path_params["timer_id"]
+        removed = self._cancel_timer(tid)
+        await self.broadcast_all({"type": "timers_updated", "timers": self._list_timers()})
+        return JSONResponse({"ok": removed, "timerId": tid})
+
+    async def _route_pc_action(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        act = request.path_params["action"]
+        data = await self._json_body(request)
+        try:
+            if act == "play_youtube":
+                res = await asyncio.to_thread(self.pc.play_youtube, str(data.get("query") or ""))
+            elif act == "media":
+                res = await asyncio.to_thread(
+                    self.pc.media_control,
+                    str(data.get("action") or "status"),
+                    data.get("volume_percent"),
+                    str(data.get("app_name") or ""),
+                )
+            elif act == "window":
+                res = await asyncio.to_thread(
+                    self.pc.window_control,
+                    str(data.get("action") or "list"),
+                    str(data.get("target") or ""),
+                    data.get("x"),
+                    data.get("y"),
+                    data.get("width"),
+                    data.get("height"),
+                )
+            elif act == "screenshot":
+                res = await asyncio.to_thread(self.pc.take_screenshot, data.get("hover_x"), data.get("hover_y"))
+            elif act == "mouse":
+                scroll_raw = data.get("scroll_amount")
+                scroll_amt = 0 if scroll_raw in (None, "") else int(scroll_raw)
+                res = await asyncio.to_thread(
+                    self.pc.mouse_control,
+                    str(data.get("action") or "click"),
+                    data.get("x"),
+                    data.get("y"),
+                    data.get("x2"),
+                    data.get("y2"),
+                    str(data.get("button") or "left"),
+                    scroll_amt,
+                    str(data.get("focus_target") or ""),
+                )
+            elif act == "keyboard":
+                rep_raw = data.get("repeat")
+                delay_raw = data.get("delay_ms")
+                reps = 1 if rep_raw in (None, "") else int(rep_raw)
+                delay_ms = 30 if delay_raw in (None, "") else int(delay_raw)
+                res = await asyncio.to_thread(
+                    self.pc.keyboard_control,
+                    str(data.get("action") or "press"),
+                    str(data.get("keys") or ""),
+                    str(data.get("text") or ""),
+                    reps,
+                    delay_ms,
+                    str(data.get("focus_target") or ""),
+                )
+            elif act == "clipboard":
+                res = await asyncio.to_thread(self.pc.clipboard_control, str(data.get("action") or "get"), str(data.get("text") or ""))
+            elif act == "app":
+                res = await asyncio.to_thread(self.pc.app_control, str(data.get("action") or "open"), str(data.get("target") or ""), str(data.get("args") or ""))
+            elif act == "shell":
+                t_raw = data.get("timeout_seconds")
+                timeout_s = 30 if t_raw in (None, "") else int(t_raw)
+                res = await asyncio.to_thread(self.pc.run_shell, str(data.get("command") or ""), timeout_s)
+            else:
+                return JSONResponse({"error": f"Unknown PC action: {act}"}, status_code=404)
+            return JSONResponse(res)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    # -------- WebSocket --------
+
+    async def _ws_endpoint(self, ws: WebSocket) -> None:
+        qs = parse_qs(ws.url.query)
+        token = (qs.get("token") or [""])[0]
+        client_type = (qs.get("client") or ["android"])[0]
+        device_name = (qs.get("device") or ["Android Phone" if client_type == "android" else "Web Browser"])[0]
+        remote = ws.client.host if ws.client else ""
+
+        await ws.accept()
+        if not (_is_localhost(remote) and client_type == "dashboard") and not _safe_eq(token, self._pairing_token()):
+            await ws.send_text(json.dumps({"type": "auth_error", "message": "Неверный токен подключения"}, ensure_ascii=False))
+            await ws.close(code=4001, reason="Unauthorized")
+            return
+
+        # Deduplicate previous connection from the same Android device
+        if client_type == "android":
+            for old_id, old in list(self.clients.items()):
+                if old.client_type == "android" and old.device_name == device_name:
+                    try:
+                        await old.ws.close(code=1000, reason="Replaced")
+                    except Exception:
+                        pass
+                    self.clients.pop(old_id, None)
+
+        cid = make_id(client_type)
+        conn = _ClientConn(ws=ws, client_id=cid, client_type=client_type, device_name=device_name)
+        self.clients[cid] = conn
+
+        hist = self.storage.get_history(limit=60)
+        summary = self._config_summary()
+        welcome_payload = {
+            "type": "welcome",
+            "clientId": cid,
+            "version": self.VERSION,
+            "hosts": [f"http://{ip['address']}:{self.port}" for ip in _get_local_ips()],
+            "settings": summary,
+            "serverInfo": {
+                **summary,
+                "availableVoices": AVAILABLE_VOICES,
+                "hosts": [f"http://{ip['address']}:{self.port}" for ip in _get_local_ips()],
+                "settings": summary,
+            },
+            "identity": self._identity_snapshot(),
+            "history": hist["messages"],
+            "calls": hist["calls"][-15:],
+            "timers": self._list_timers(),
+            "commentator": self._commentator_status(),
+        }
+        await conn.send_json(_sanitize_for_dashboard(welcome_payload) if client_type == "dashboard" else welcome_payload)
+
+        # Re-deliver live ringing call OR replay queued offline call on phone connect
+        if client_type in ("android", "webphone"):
+            if self.calls.active_call and self.calls.active_call.state == "ringing" and self.calls.active_call.direction == "agent_to_user":
+                c = self.calls.active_call
+                chain_lbl = f"{c.parent.upper()} → {c.actor.upper()}" if c.parent else c.actor.upper()
+                if c.silent and "ТИХО" not in chain_lbl:
+                    chain_lbl = f"{chain_lbl} (ТИХО)"
+                await conn.send_json(
+                    {
+                        "type": "incoming_call",
+                        "callId": c.call_id,
+                        "reason": c.reason,
+                        "openingMessage": c.opening_message,
+                        "actor": c.actor,
+                        "parent": c.parent,
+                        "silent": c.silent,
+                        "target": c.target,
+                        "chain_label": chain_lbl,
+                    }
+                )
+            else:
+                await self.calls.replay_queued_calls_if_ready()
+
+        await self.broadcast_presence()
+
+        try:
+            while True:
+                raw = await ws.receive_text()
+                conn.last_seen = _now_ms()
+                try:
+                    data = json.loads(raw)
+                except Exception:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                await self._handle_ws_message(conn, data)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            self.clients.pop(cid, None)
+            await self.broadcast_presence()
+
+    async def _handle_ws_message(self, conn: _ClientConn, data: Dict[str, Any]) -> None:
+        mtype = data.get("type")
+        if mtype == "ping":
+            await conn.send_json({"type": "pong", "ts": _now_ms()})
+        elif mtype == "pong":
+            return
+        elif mtype == "device_info":
+            if data.get("deviceName"):
+                conn.device_name = str(data["deviceName"])[:80]
+            if isinstance(data.get("battery"), (int, float)):
+                conn.battery = int(data["battery"])
+            await self.broadcast_presence()
+        elif mtype == "chat_send":
+            target = str(data.get("target") or "antigravity")
+            asyncio.create_task(self._handle_user_chat(str(data.get("text") or ""), from_voice=bool(data.get("fromVoice")), target=target))
+        elif mtype == "chat_audio_in":
+            b64 = data.get("audioBase64")
+            if not b64:
+                return
+            target = str(data.get("target") or "antigravity")
+            lang = str(data.get("language") or _cfg_get(self.config, "language", default="ru"))
+
+            async def _run_chat_stt() -> None:
+                await self.broadcast_all({"type": "chat_status", "status": "Распознаю голос..."})
+                try:
+                    stt = await self._transcribe_wav_b64(str(b64), language=lang)
+                    txt = str(stt.get("text") or "").strip()
+                    if txt:
+                        await self._handle_user_chat(txt, from_voice=True, target=target)
+                    else:
+                        await self.broadcast_all({"type": "chat_stream_end"})
+                except Exception as exc:
+                    await self.broadcast_all({"type": "chat_stream_end"})
+                    self.record_message(role="agent", sender="Система", text=f"Не удалось распознать голос: {exc}")
+
+            asyncio.create_task(_run_chat_stt())
+        elif mtype == "chat_abort":
+            if self._active_chat_job is not None:
+                self._active_chat_job.abort()
+                self._active_chat_job = None
+                await self.broadcast_all({"type": "chat_stream_end", "aborted": True})
+        elif mtype == "new_conversation":
+            _cfg_set(self.config, "active_conversation_id", "", "activeConversationId")
+            _cfg_save(self.config)
+            self.record_message(role="agent", sender="Система", text="Начат новый диалог с Antigravity.")
+        elif mtype == "call_start":
+            await self.calls.start_user_call(
+                client_id=conn.id,
+                call_id=data.get("callId"),
+                target=str(data.get("target") or "antigravity"),
+                skip_greeting=bool(data.get("skipGreeting", False)),
+            )
+        elif mtype == "call_accept":
+            await self.calls.accept_incoming_call(client_id=conn.id, call_id=str(data.get("callId") or ""))
+        elif mtype == "call_decline":
+            await self.calls.decline_incoming_call(call_id=str(data.get("callId") or ""))
+        elif mtype == "call_speech":
+            cid = str(data.get("callId") or (self.calls.active_call.call_id if self.calls.active_call else ""))
+            asyncio.create_task(self._handle_call_speech(cid, str(data.get("text") or "")))
+        elif mtype == "call_audio_in":
+            cid = str(data.get("callId") or (self.calls.active_call.call_id if self.calls.active_call else ""))
+            b64 = data.get("audioBase64")
+            if not self.calls.active_call or self.calls.active_call.call_id != cid or not b64:
+                return
+            lang = str(data.get("language") or _cfg_get(self.config, "language", default="ru"))
+
+            async def _run_call_stt() -> None:
+                await self.broadcast_all({"type": "call_status", "callId": cid, "status": "Распознаю речь..."})
+                try:
+                    stt = await self._transcribe_wav_b64(str(b64), language=lang)
+                    if not self.calls.active_call or self.calls.active_call.call_id != cid:
+                        return
+                    txt = str(stt.get("text") or "").strip()
+                    if txt:
+                        await self._handle_call_speech(cid, txt)
+                    else:
+                        await conn.send_json({"type": "call_resume_listen", "callId": cid})
+                except Exception as exc:
+                    if self.calls.active_call and self.calls.active_call.call_id == cid:
+                        await conn.send_json({"type": "call_resume_listen", "callId": cid, "hint": str(exc)[:120]})
+
+            asyncio.create_task(_run_call_stt())
+        elif mtype == "call_audio_done":
+            self.calls.ack_audio_done(str(data.get("callId") or ""), str(data.get("utteranceId") or ""))
+        elif mtype == "call_interrupt":
+            # Real barge-in! Stop active TTS ack wait & PC speaker immediately.
+            self.calls.interrupt_active_tts(str(data.get("callId") or ""))
+            if self.voice is not None and hasattr(self.voice, "stop_speaking"):
+                try:
+                    self.voice.stop_speaking()
+                except Exception:
+                    pass
+            if data.get("abortTask") and self.calls.active_call and self.calls.active_call.current_job:
+                self.calls.active_call.current_job.abort()
+                self.calls.active_call.current_job = None
+        elif mtype == "call_end":
+            cid = str(data.get("callId") or "")
+            if self.calls.active_call and (not cid or self.calls.active_call.call_id == cid):
+                await self.calls.finalize_active_call("completed", "Звонок завершён пользователем", abort_job=True)
+        elif mtype == "update_settings":
+            summary = self._apply_config_patch(data)
+            snap = self._identity_snapshot()
+            await self.broadcast_all({
+                "type": "settings_updated",
+                "pcSilent": summary["nevadaSilent"],
+                "gamingMode": summary["gamingMode"],
+                "sttEngine": summary["sttEngine"],
+                "ttsProvider": summary["ttsProvider"],
+                "voiceName": summary["voiceName"],
+                "voiceRate": summary["voiceRate"],
+                "wakeEnabled": summary["wakeEnabled"],
+                "activeActor": snap.get("actor", "antigravity"),
+                "settings": summary,
+                "serverInfo": {**summary, "availableVoices": AVAILABLE_VOICES, "settings": summary},
+            })
+
+    async def _ping_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(20.0)
+                cutoff = _now_ms() - 45000
+                dropped = False
+                for cid, conn in list(self.clients.items()):
+                    if conn.last_seen < cutoff:
+                        try:
+                            await conn.ws.close(code=1001, reason="Ping timeout")
+                        except Exception:
+                            pass
+                        self.clients.pop(cid, None)
+                        dropped = True
+                    else:
+                        ok = await conn.send_json({"type": "ping", "ts": _now_ms()})
+                        if not ok:
+                            self.clients.pop(cid, None)
+                            dropped = True
+                if dropped:
+                    await self.broadcast_presence()
+        except asyncio.CancelledError:
+            pass
+
+    # -------- Lifecycle --------
+
+    async def _serve_async(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._subscribe_event_bus()
+        self.calls.restore_persistent_schedules()
+        self._restore_timers()
+        self._ping_task = asyncio.create_task(self._ping_loop())
+
+        uv_cfg = uvicorn.Config(
+            self.app,
+            host=self.host,
+            port=self.port,
+            log_level="warning",
+            ws_max_size=25 * 1024 * 1024,
+            lifespan="off",
+        )
+        self._uvicorn_server = uvicorn.Server(uv_cfg)
+        self._uvicorn_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+
+        async def _mark_ready() -> None:
+            for _ in range(100):
+                if self._uvicorn_server and self._uvicorn_server.started:
+                    self._started.set()
+                    return
+                await asyncio.sleep(0.02)
+            self._started.set()
+
+        asyncio.create_task(_mark_ready())
+        try:
+            await self._uvicorn_server.serve()
+        finally:
+            if self._ping_task is not None and not self._ping_task.done():
+                self._ping_task.cancel()
+            await self.calls.stop()
+            for t in list(self._timer_tasks.values()):
+                t.cancel()
+            self._timer_tasks.clear()
+            if self._event_unsub is not None:
+                try:
+                    self._event_unsub()
+                except Exception:
+                    pass
+                self._event_unsub = None
+
+    def start(self, wait_timeout: float = 5.0) -> None:
+        """Start Uvicorn bridge server cleanly in a background daemon thread."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._started.clear()
+        self._started_at = time.time()
+
+        def _thread_main() -> None:
+            asyncio.run(self._serve_async())
+
+        self._thread = threading.Thread(target=_thread_main, name="project-agy-bridge", daemon=True)
+        self._thread.start()
+        self._started.wait(timeout=wait_timeout)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        if self._uvicorn_server is not None:
+            self._uvicorn_server.should_exit = True
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._thread = None
+        self._uvicorn_server = None
+        self._loop = None

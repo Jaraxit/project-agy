@@ -1,0 +1,47 @@
+# Runtime data, logs, screenshots, timelapses, and personal configs
+data/
+**/data/
+*.log
+*.bak
+
+# Heavy local ML models (download locally or attach via Releases)
+models/
+**/models/
+*.onnx
+*.pt
+*.bin
+
+# Compiled artifacts, installers, archives, and media
+*.apk
+*.aab
+*.zip
+*.tar.bz2
+*.mp4
+*.gif
+*.exe
+
+# Android signing & build outputs (NEVER commit keys!)
+*.jks
+*.keystore
+keystore.properties
+local.properties
+.gradle/
+.kotlin/
+**/build/
+captures/
+
+# Python & Node caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+**/node_modules/
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

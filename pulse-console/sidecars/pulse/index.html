@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="phosphor">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">
+  <title>Pulse Console</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css?v=2">
+</head>
+<body class="crt-on">
+  <div id="crt-overlay" class="crt-overlay" aria-hidden="true"></div>
+
+  <div class="shell">
+    <header class="hud" role="banner">
+      <div class="hud-left">
+        <div class="brand" title="Pulse Console — Realtime Code Stream">
+          <span class="live-dot" id="live-dot" aria-hidden="true"></span>
+          <span class="brand-glyph">▸</span>
+          <span class="brand-name">PULSE</span>
+          <span class="mode-badge" id="mode-badge">AUTO</span>
+        </div>
+
+        <div class="telemetry" aria-live="polite">
+          <span class="stat stat-add" id="tot-add" title="Lines added">+0</span>
+          <span class="stat stat-del" id="tot-del" title="Lines removed">-0</span>
+          <span class="stat stat-speed" id="tot-lps" title="Live lines per second">0.0 L/s</span>
+          <span class="stat stat-tok" id="tot-tps" title="Estimated tokens per second">0 t/s</span>
+          <span class="stat stat-act" id="tot-act" title="Active agents">0 ACT</span>
+        </div>
+
+        <canvas id="sparkline" class="sparkline" width="96" height="22" aria-hidden="true"></canvas>
+      </div>
+
+      <div class="hud-right">
+        <div class="seg" role="group" aria-label="Layout mode">
+          <button type="button" class="btn-seg active" data-mode="auto" title="Auto: Solo, Subagents, or up to 12-pane Swarm">AUTO</button>
+          <button type="button" class="btn-seg" data-mode="active" title="Active only: smoothly shows live working consoles (or thoughts &amp; chat when idle)">ACT</button>
+          <button type="button" class="btn-seg" data-mode="solo" title="Single large console">SOLO</button>
+          <button type="button" class="btn-seg" data-mode="swarm12" title="Up to 12-pane Swarm matrix">12×</button>
+          <button type="button" class="btn-seg" data-mode="all" title="Up to 12 most recently active sessions">ALL</button>
+        </div>
+
+        <div class="seg" role="group" aria-label="Event filter">
+          <button type="button" class="btn-seg active" data-filter="all" title="All events">ALL</button>
+          <button type="button" class="btn-seg" data-filter="diff" title="Code diffs only (+ / -)">±DIFF</button>
+          <button type="button" class="btn-seg" data-filter="cmd" title="Commands &amp; errors only">$CMD</button>
+        </div>
+
+        <button type="button" class="chip on" id="btn-stream" title="Letter-by-letter typewriter &amp; backspace (off = instant)">TYPE</button>
+        <button type="button" class="chip" id="btn-speed" title="Typing speed multiplier (0.3× / 0.5× / 1× / 2× / 4×)">1×</button>
+        <button type="button" class="chip" id="btn-demo" title="Run simulated 12-worker Swarm burst">DEMO</button>
+        <button type="button" class="chip" id="btn-theme" title="Cycle terminal theme (T)">PHOS</button>
+        <button type="button" class="chip on" id="btn-crt" title="Toggle CRT scanlines">CRT</button>
+        <button type="button" class="chip" id="btn-sfx" title="Toggle subtle terminal key-tick sound">SFX</button>
+        <button type="button" class="chip" id="btn-pause" title="Pause live updates (Space)">PAUSE</button>
+        <button type="button" class="chip" id="btn-clear" title="Clear visible output">CLR</button>
+        <button type="button" class="chip" id="btn-reload" title="Force reload UI (bypass cache)">↻</button>
+
+        <div class="pager hidden" id="pager">
+          <button type="button" class="chip" id="pg-prev" title="Previous 12 panes">‹</button>
+          <span class="pg-label" id="pg-label">1-12</span>
+          <button type="button" class="chip" id="pg-next" title="Next 12 panes">›</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="stage-wrap" class="stage-wrap" role="main" aria-label="Live code consoles">
+      <div id="stage" class="stage mode-solo"></div>
+      <section id="idle-lounge" class="idle-lounge" aria-hidden="true" aria-label="Agent thoughts and recent chat">
+        <div class="lounge-head">
+          <span class="lounge-dot" aria-hidden="true"></span>
+          <span class="lounge-title">QUIET LINK · STANDBY</span>
+          <span class="lounge-sub" id="lounge-sub">watching for active writes, diffs &amp; commands…</span>
+        </div>
+        <div class="lounge-grid" id="lounge-grid">
+          <div class="lounge-col" id="lounge-thoughts-col">
+            <div class="lounge-col-title">◌ AGENT THOUGHTS</div>
+            <div class="lounge-list" id="lounge-thoughts"></div>
+          </div>
+          <div class="lounge-col" id="lounge-chat-col">
+            <div class="lounge-col-title" id="lounge-chat-title">⇄ CHAT &amp; BOARD</div>
+            <div class="lounge-list" id="lounge-chat"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer id="ticker" class="ticker hidden" aria-live="polite">
+      <span class="ticker-tag">SWARM BOARD</span>
+      <span class="ticker-text" id="ticker-text">waiting for @mentions…</span>
+      <span class="ticker-seq" id="ticker-seq">#0</span>
+    </footer>
+  </div>
+
+  <script src="/app.js?v=2"></script>
+</body>
+</html>

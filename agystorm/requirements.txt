@@ -1,0 +1,28 @@
+# Project AGY — Python Dependencies (verified on Python 3.15 / Windows 11)
+
+# Bridge HTTP/WS Server & MCP
+starlette>=1.0.0
+uvicorn>=0.50.0
+websockets>=16.0
+httpx>=0.28.0
+aiohttp>=3.14.0
+pydantic>=2.10.0
+mcp>=2.0.0
+
+# Audio, Voice, STT & TTS
+numpy>=2.0.0
+sounddevice>=0.5.0
+sherpa-onnx>=2.0.0
+faster-whisper>=1.2.0
+ctranslate2>=4.8.0
+edge-tts>=7.0.0
+imageio-ffmpeg>=0.6.0
+
+# Tray, Overlay & Windows Integration
+pillow>=12.0.0
+pywin32>=311
+
+# Optional CUDA runtime libraries (installed for RTX 4060 acceleration)
+# nvidia-cublas-cu12
+# nvidia-cuda-nvrtc-cu12
+# nvidia-cudnn-cu12

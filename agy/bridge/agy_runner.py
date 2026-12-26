@@ -1,0 +1,352 @@
+"""Safe async runner for Antigravity CLI (``agy.exe --output-format stream-json``).
+
+Fixes from AgyPhone v1 audit:
+- Always drains stderr concurrently (prevents pipe deadlock).
+- Honors ``agyMode`` properly (``auto``, ``accept-edits``, ``plan``).
+- Never leaks internal tool labels like ``system_message`` into spoken status.
+- Uses ``taskkill /T /F /PID`` on Windows so aborted tasks terminate cleanly.
+- Uses fast voice model default (``gemini-helium-low``) for phone calls.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+STEP_LABELS_RU: dict[str, str] = {
+    "user_input": "Получил запрос...",
+    "planner_response": "Думаю...",
+    "agent_response": "Отвечаю...",
+    "run_command": "Выполняю команду на ПК...",
+    "view_file": "Читаю файлы...",
+    "read_file": "Читаю файлы...",
+    "write_to_file": "Записываю файл...",
+    "write_file": "Записываю файл...",
+    "replace_file_content": "Редактирую код...",
+    "multi_replace_file_content": "Редактирую код...",
+    "edit_file": "Редактирую код...",
+    "search_web": "Ищу в интернете...",
+    "grep_search": "Ищу по проекту...",
+    "find_by_name": "Ищу файлы...",
+    "list_dir": "Просматриваю папку...",
+    "call_mcp_tool": "Вызываю инструмент...",
+}
+
+# Internal step keys that must NEVER be spoken or surfaced verbatim as step text
+_INTERNAL_STEP_KEYS = {
+    "user_input",
+    "system_message",
+    "hidden",
+    "meta",
+    "checkpoint",
+    "thought",
+    "internal",
+}
+
+
+def human_step_label(key: str) -> Optional[str]:
+    if not key:
+        return None
+    low = key.strip().lower()
+    if low in _INTERNAL_STEP_KEYS or low.startswith("system_"):
+        return None
+    if low in STEP_LABELS_RU:
+        return STEP_LABELS_RU[low]
+    if low.startswith("phone_"):
+        return "Работаю с телефоном..."
+    if low.startswith("pc_"):
+        return "Управляю компьютером..."
+    if low.startswith("agydive"):
+        return "Запускаю AgyDive..."
+    if low.startswith("nevada"):
+        return "Передаю в Nevada..."
+    return "Выполняю шаг..."
+
+
+def clean_text_for_speech(text: str, max_chars: int = 700) -> str:
+    if not text:
+        return ""
+    cleaned = str(text)
+    cleaned = re.sub(r"```[\s\S]*?```", " Код я отправил в чат. ", cleaned)
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"https?://\S+", "ссылка в чате", cleaned)
+    cleaned = re.sub(r"[*_~#>|&<]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > max_chars:
+        cut = cleaned[: max_chars - 20]
+        cut = re.sub(r"\s+\S*$", "", cut).strip()
+        cleaned = f"{cut}. Подробности я написал в чате."
+    return cleaned
+
+
+def kill_process_tree(pid: int) -> None:
+    if not pid or pid <= 0:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=6,
+                check=False,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        os.kill(pid, 15)
+    except Exception:
+        pass
+
+
+def detect_agy_path(configured: str = "") -> str:
+    if configured and Path(configured).exists():
+        return configured
+    candidate = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+    if candidate.exists():
+        return str(candidate)
+    import shutil
+
+    found = shutil.which("agy")
+    if found:
+        return found
+    return configured or "agy"
+
+
+def build_agy_prompt(prompt: str, is_voice_call: bool) -> str:
+    if is_voice_call:
+        return (
+            "[ГОЛОСОВОЙ ЗВОНОК С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ (Project AGY)] "
+            "Отвечай естественно, живо и кратко, как по телефону (1–3 коротких предложения, без маркдауна и блоков кода).\n"
+            "ПРАВИЛА:\n"
+            "1. НИКОГДА не выдумывай, что действие выполнено, если инструмент его не подтвердил.\n"
+            "2. Для управления ПК используй быстрые MCP-инструменты: pc_play_youtube, pc_media_control, "
+            "pc_window_control, pc_screenshot, pc_mouse, pc_keyboard, pc_clipboard, pc_app, pc_shell, "
+            "а для сложных визуальных задач — agydive_task или nevada_command(silent=true/false).\n"
+            "3. Для звонков пользователю доступны: phone_status, phone_message, phone_ask, phone_call "
+            "(continue_conversation=true для разговора без таймаута MCP!), phone_schedule_call, "
+            "phone_background_task (ВСЕГДА вызывай, если обещаешь перезвонить, когда закончишь!).\n"
+            "4. Если телефон оффлайн — передавай queue_if_offline=true и продублируй важное в phone_message.\n"
+            f"Реплика пользователя: {prompt}"
+        )
+    return (
+        "[СООБЩЕНИЕ С ТЕЛЕФОНА / ПАНЕЛИ (Project AGY)] "
+        "Отвечай понятно, честно и лаконично. Указывай, кто выполнил задачу (Antigravity / Nevada / AgyDive), "
+        "если делегировал её. Для звонков: phone_call / phone_schedule_call / phone_background_task; "
+        "для управления ПК: pc_* / nevada_command / agydive_task.\n"
+        f"Сообщение пользователя: {prompt}"
+    )
+
+
+@dataclass
+class AgyResult:
+    text: str
+    conversation_id: str
+    denied_actions: list[dict[str, Any]]
+    exit_code: int
+
+
+class AgyJob:
+    def __init__(self, task: "asyncio.Task[AgyResult]", abort_fn: Callable[[], None]) -> None:
+        self._task = task
+        self._abort_fn = abort_fn
+        self.aborted = False
+
+    @property
+    def task(self) -> "asyncio.Task[AgyResult]":
+        return self._task
+
+    def abort(self) -> None:
+        if self.aborted:
+            return
+        self.aborted = True
+        self._abort_fn()
+
+    async def wait(self) -> AgyResult:
+        return await self._task
+
+
+def run_agy_prompt(
+    *,
+    prompt: str,
+    agy_path: str,
+    model: str,
+    agy_mode: str = "accept-edits",
+    allow_pc_commands: bool = True,
+    workspace_dir: str = "",
+    is_voice_call: bool = False,
+    conversation_id: str = "",
+    timeout_seconds: float = 180.0,
+    on_delta: Optional[Callable[[str, str], None]] = None,
+    on_status: Optional[Callable[[str, str], None]] = None,
+    on_conversation_id: Optional[Callable[[str], None]] = None,
+) -> AgyJob:
+    exe = detect_agy_path(agy_path)
+    chosen_model = model or "gemini-helium-low"
+    mode = (agy_mode or "accept-edits").strip().lower()
+
+    args = [
+        exe,
+        "--output-format",
+        "stream-json",
+        "--model",
+        chosen_model,
+    ]
+    if allow_pc_commands:
+        args.append("--dangerously-skip-permissions")
+    elif mode == "auto":
+        # Honor "auto" explicitly instead of silently dropping it!
+        args.append("--dangerously-skip-permissions")
+    elif mode in ("accept-edits", "plan"):
+        args.extend(["--mode", mode])
+
+    if conversation_id:
+        args.extend(["--conversation", conversation_id])
+
+    args.extend(["--print", build_agy_prompt(prompt, is_voice_call=is_voice_call)])
+
+    cwd = workspace_dir if workspace_dir and Path(workspace_dir).exists() else os.getcwd()
+    state: dict[str, Any] = {"proc": None, "aborted": False}
+
+    def _abort() -> None:
+        state["aborted"] = True
+        proc = state.get("proc")
+        if proc is not None and proc.returncode is None:
+            kill_process_tree(proc.pid)
+
+    async def _runner() -> AgyResult:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                cwd=cwd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=creationflags,
+                limit=4 * 1024 * 1024,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Не удалось запустить agy: {exc}") from exc
+
+        state["proc"] = proc
+        stderr_chunks: list[str] = []
+
+        async def _drain_stderr() -> None:
+            assert proc.stderr is not None
+            try:
+                while True:
+                    chunk = await proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    stderr_chunks.append(chunk.decode("utf-8", errors="replace"))
+            except Exception:
+                pass
+
+        stderr_task = asyncio.create_task(_drain_stderr())
+
+        accumulated = ""
+        final_response = ""
+        resolved_conv = conversation_id or ""
+        denied_actions: list[dict[str, Any]] = []
+
+        async def _read_stdout() -> None:
+            nonlocal accumulated, final_response, resolved_conv, denied_actions
+            assert proc.stdout is not None
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or not line.startswith("{"):
+                    continue
+                try:
+                    evt = json.loads(line)
+                except Exception:
+                    continue
+
+                cid = evt.get("conversation_id")
+                if cid and cid != resolved_conv:
+                    resolved_conv = cid
+                    if on_conversation_id:
+                        on_conversation_id(resolved_conv)
+
+                if evt.get("event") == "step_update" and isinstance(evt.get("step_update"), dict):
+                    su = evt["step_update"]
+                    scid = su.get("conversation_id")
+                    if scid and scid != resolved_conv:
+                        resolved_conv = scid
+                        if on_conversation_id:
+                            on_conversation_id(resolved_conv)
+                    key = su.get("tool_name") or su.get("step_type") or ""
+                    label = human_step_label(str(key))
+                    if label and on_status:
+                        on_status(label, str(key))
+                    delta = su.get("text_delta")
+                    if delta:
+                        accumulated += delta
+                        if on_delta:
+                            on_delta(delta, accumulated)
+
+                elif evt.get("event") == "result" and isinstance(evt.get("result"), dict):
+                    res = evt["result"]
+                    rcid = res.get("conversation_id")
+                    if rcid and rcid != resolved_conv:
+                        resolved_conv = rcid
+                        if on_conversation_id:
+                            on_conversation_id(resolved_conv)
+                    if isinstance(res.get("response"), str):
+                        final_response = res["response"].strip()
+                    if isinstance(res.get("denied_actions"), list):
+                        denied_actions = res["denied_actions"]
+
+        try:
+            await asyncio.wait_for(_read_stdout(), timeout=timeout_seconds)
+            rc = await asyncio.wait_for(proc.wait(), timeout=10.0)
+        except asyncio.TimeoutError:
+            _abort()
+            await asyncio.sleep(0.1)
+            raise TimeoutError(f"Превышен таймаут ожидания agy ({int(timeout_seconds)} сек).")
+        finally:
+            if not stderr_task.done():
+                stderr_task.cancel()
+            try:
+                await stderr_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        if state["aborted"]:
+            raise asyncio.CancelledError("Запрос отменён")
+
+        text = (final_response or accumulated).strip()
+        if not text:
+            if denied_actions:
+                names = ", ".join(str(a.get("display_name") or a.get("action") or "?") for a in denied_actions)
+                text = (
+                    f"Чтобы я мог выполнять действия на ПК ({names}), включи "
+                    "разрешение команд на ПК в панели управления Project AGY."
+                )
+            elif rc != 0:
+                err_tail = "".join(stderr_chunks)[:350]
+                raise RuntimeError(f"agy завершился с кодом {rc}: {err_tail}")
+            else:
+                text = "Готово."
+
+        return AgyResult(
+            text=text,
+            conversation_id=resolved_conv,
+            denied_actions=denied_actions,
+            exit_code=rc,
+        )
+
+    task = asyncio.create_task(_runner())
+    return AgyJob(task=task, abort_fn=_abort)

@@ -1,0 +1,2367 @@
+"""Main reactive orchestrator (`AgyDiveApp`) wiring engine, overlay, voice, safety, and LLM."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import queue
+import re
+import threading
+import time
+from typing import Any, Callable, Optional
+
+from ..engine import (
+    CaptureFrame,
+    DesktopEngine,
+    clear_last_input_error,
+    click as engine_click,
+    double_click as engine_double_click,
+    drag as engine_drag,
+    drag_circle as engine_drag_circle,
+    drag_infinity as engine_drag_infinity,
+    drag_path as engine_drag_path,
+    focus_window as engine_focus_window,
+    get_foreground_window as engine_get_foreground_window,
+    hotkey as engine_hotkey,
+    last_input_error,
+    move as engine_move,
+    open_path_verified as engine_open_path_verified,
+    resolve_desktop_item as engine_resolve_desktop_item,
+    right_click as engine_right_click,
+    scroll as engine_scroll,
+    triple_click as engine_triple_click,
+    type_text as engine_type_text,
+    window_action as engine_window_action,
+)
+from ..overlay import OverlayConfig, OverlayController, OverlayMode
+
+from .acp_client import AgyAcpClient, BackendTurnResult, VisionBackend, sanitize_log_text
+from .config import AppConfig
+from .dsl import StreamingDSLParser, resolve_action_coords, resolve_point_to_screen
+from .fast_path import is_stop_command, try_fast_path
+from .events import (
+    AgentState,
+    AgentStateEvent,
+    AgentTurnMetrics,
+    DslAction,
+    EventBus,
+    FrameCapturedEvent,
+    HudMicToggleEvent,
+    HudModeEvent,
+    HudStopEvent,
+    HudSubmitEvent,
+    MicLevelEvent,
+    Mode,
+    SafetyPromptEvent,
+    SpeechStartEvent,
+    SttFinalEvent,
+    SttPartialEvent,
+    UserOverrideEvent,
+)
+from .gemini_direct import GeminiDirectClient
+from .safety import SafetyGate, _hotkey_tokens
+
+SYSTEM_PROMPT_RU = (
+    "Ты — AgyDive. Без размышлений и markdown, только DSL. Координаты 0..1000.\n"
+    "Жёсткий лимит: SAY строго <=5 слов по-русски, затем действия (можно батчем, не-рисующий батч<=12). DONE только когда цель выполнена.\n"
+    "SAY txt | MOVE x y | POINT x y метка | BOX x1 y1 x2 y2 метка | CLICK x y | DCLICK x y | RCLICK x y | "
+    "DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | PATH x1 y1 x2 y2 ... [move] | "
+    "SCROLL x y dy | TYPE txt | KEY combo | ZOOM x y | VOL v | LAUNCH app | FOCUS win | WATCH [с] | ASK msg | DONE\n"
+    "TYPE=Unicode(любая раскладка). CIRCLE/INFINITY r — в долях высоты 0..500 (идеальный круг на 16:9). "
+    "Текст в Paint: DRAG широкую рамку(не CLICK), TYPE фразой без Enter на каждом слове; шрифт/размер меняй до ввода.\n"
+    "Длинный список->SCROLL -40/PageDown. Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
+    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/WATCH/DONE. Опасно->ASK. Мелко->ZOOM."
+)
+
+_CONTINUOUS_GOAL_RE = re.compile(
+    r"(?:прой[дт]и\s+(?:всю|весь|все)"
+    r"|жд(?:и|у|ать)\s+(?:нов\w*|следующ\w*|загрузк\w*|появлен\w*)"
+    r"|не\s+останавливайся|без\s+остановки"
+    r"|выполняй\s+все|все\s+(?:задани\w*|уровн\w*|квест\w*|мисси\w*|этап\w*)"
+    r"|продолжай\s+сам|работай\s+дальше|следи\s+и\s+делай|пока\s+не\s+законч"
+    r"|по\s+очереди|каждый\s+уровень|непрерывн\w*"
+    r"|keep\s+going|continuous|watch\s+for\s+new|wait\s+for\s+next"
+    r"|all\s+(?:levels|quests|tasks|missions)|beat\s+the\s+game)",
+    re.IGNORECASE,
+)
+
+
+def is_continuous_goal(text: str) -> bool:
+    """Return True when the user asked for persistent multi-stage / game-loop execution."""
+    return bool(_CONTINUOUS_GOAL_RE.search(str(text or "")))
+
+_CORRECTION_CUE_RE = re.compile(
+    r"(^\s*нет\b[,!\s]|не\s+так|неверно|неправильно|не\s+собрано|не\s+получилось|не\s+работает"
+    r"|ошибк|переделай|точнее|попробуй\s+ещ[её])",
+    re.IGNORECASE,
+)
+_DENSE_HINT_RE = re.compile(
+    r"(прочитай|текст|мелк|таблиц|код|ошибк|лог|строк|номер|email|почт|read|text|tiny|small|code|table|ближе)",
+    re.IGNORECASE,
+)
+_YES_TOK = (
+    r"(?:да|ага|угу|ок|ok|окей|yes|y|конечно|давай|выполни|выполняй|подтверждаю|делай|продолжай"
+    r"|закрывай|жми|нажимай|впер[её]д)"
+)
+_NO_TOK = r"(?:нет|отмена|отмени|стоп|не\s+надо|не\s+нужно|no|cancel|n)"
+_CONFIRM_YES_RE = re.compile(
+    rf"^\s*{_YES_TOK}(?:[\s,]+{_YES_TOK}){{0,2}}\s*[.!]*\s*$",
+    re.IGNORECASE,
+)
+_CONFIRM_NO_RE = re.compile(
+    rf"^\s*(?:(?:ок|окей|ладно)[\s,]+)?{_NO_TOK}(?:[\s,]+{_NO_TOK}){{0,2}}\s*[.!]*\s*$",
+    re.IGNORECASE,
+)
+_WIN_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_DESKTOP_HIDE_PROMPT_RE = re.compile(
+    r"(?:сверн|скро|вскро|спряч|убер|рабоч\w*\s+стол)",
+    re.IGNORECASE,
+)
+_MULTI_STEP_AFTER_DESKTOP_RE = re.compile(
+    r"(?:откро|запуст|папк|ярлык|файл|на\s+рабоч|потом|затем|перейд|нажм|найд|напиш|\bи\s+)",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_show_desktop_prompt(prompt: str) -> bool:
+    p = (prompt or "").strip()
+    return bool(_DESKTOP_HIDE_PROMPT_RE.search(p)) and not bool(_MULTI_STEP_AFTER_DESKTOP_RE.search(p))
+
+_MUTATING_VERBS: frozenset[str] = frozenset(
+    {"CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG", "SCROLL", "TYPE", "KEY", "VOL", "LAUNCH", "FOCUS"}
+)
+_PHYSICAL_INPUT_VERBS: frozenset[str] = frozenset(
+    {"CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG", "SCROLL", "TYPE", "KEY"}
+)
+_INTERMEDIATE_HOTKEYS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"win", "d"}),
+        frozenset({"win", "m"}),
+        frozenset({"alt", "tab"}),
+        frozenset({"ctrl", "tab"}),
+    }
+)
+
+
+def _split_launch_command(raw: str) -> tuple[str, str]:
+    """Split a DSL `LAUNCH` string into `(target, args)` safe for Windows `ShellExecuteW`."""
+    s = (raw or "").strip()
+    if not s:
+        return ("", "")
+    # Pipe syntax: `LAUNCH target | args`
+    if "|" in s:
+        left, right = s.split("|", 1)
+        return (left.strip().strip('"'), right.strip())
+    # Quoted first token: `"C:\Program Files\App\app.exe" --flag`
+    if s[0] in ('"', "'"):
+        q = s[0]
+        end = s.find(q, 1)
+        if end > 0:
+            return (s[1:end].strip(), s[end + 1 :].strip())
+    # Whole existing path (keeps spaces in folder/file names intact)
+    try:
+        if Path(s).exists():
+            return (s, "")
+    except OSError:
+        pass
+    # Explorer prefix: `explorer C:\Users\...\Desktop` or `explorer shell:Desktop`
+    parts = s.split(None, 1)
+    if len(parts) == 2:
+        head, tail = parts[0], parts[1].strip()
+        head_low = head.lower()
+        if head_low in ("explorer", "explorer.exe"):
+            return ("explorer.exe", tail)
+        if head_low.endswith((".exe", ".bat", ".cmd", ".lnk", ".msc")):
+            return (head, tail)
+        # Keep bare Windows drive paths with spaces intact (`C:\Users\me\My Folder`)
+        if _WIN_PATH_RE.match(s):
+            return (s, "")
+        # URL / URI scheme with optional extra args vs single target
+        if head_low.startswith(("http://", "https://", "ms-", "shell:")):
+            return (head, tail)
+        return (head, tail)
+    return (s, "")
+
+
+@dataclass
+class _PendingConfirmation:
+    action: DslAction
+    frame: CaptureFrame | None
+    reason: str
+
+
+@dataclass
+class _InputBridge:
+    """Thin adapter around zero-spawn `engine.input_ctl` / `windows_audio` (injectable for tests)."""
+
+    click: Callable[..., Any] = engine_click
+    double_click: Callable[..., Any] = engine_double_click
+    triple_click: Callable[..., Any] = engine_triple_click
+    right_click: Callable[..., Any] = engine_right_click
+    drag: Callable[..., Any] = engine_drag
+    drag_circle: Callable[..., Any] = engine_drag_circle
+    drag_infinity: Callable[..., Any] = engine_drag_infinity
+    drag_path: Callable[..., Any] = engine_drag_path
+    move: Callable[..., Any] = engine_move
+    scroll: Callable[..., Any] = engine_scroll
+    type_text: Callable[..., Any] = engine_type_text
+    hotkey: Callable[..., Any] = engine_hotkey
+    launch: Callable[..., Any] = engine_open_path_verified
+    focus_window: Callable[..., Any] = engine_focus_window
+    get_foreground_window: Callable[[], Any] = engine_get_foreground_window
+    window_action: Callable[..., Any] = engine_window_action
+    resolve_desktop_item: Callable[..., Any] = engine_resolve_desktop_item
+
+
+class _GlobalHotkeyThread:
+    """Lightweight non-conflicting Win32 `RegisterHotKey` listener (Ctrl+Alt+Space)."""
+
+    _WM_HOTKEY = 0x0312
+    _WM_QUIT = 0x0012
+    _MOD_ALT = 0x0001
+    _MOD_CONTROL = 0x0002
+    _MOD_SHIFT = 0x0004
+    _MOD_WIN = 0x0008
+    _MOD_NOREPEAT = 0x4000
+    _ID_TOGGLE = 101
+
+    def __init__(self, combo: str, on_toggle: Callable[[], None]) -> None:
+        self.combo = combo
+        self.on_toggle = on_toggle
+        self._thread: threading.Thread | None = None
+        self._tid = 0
+        self._stop = threading.Event()
+        self.registered = False
+
+    @classmethod
+    def _parse(cls, combo: str) -> tuple[int, int] | None:
+        mods = cls._MOD_NOREPEAT
+        vk = 0
+        for raw in combo.lower().split("+"):
+            tok = raw.strip()
+            if tok in ("ctrl", "control"):
+                mods |= cls._MOD_CONTROL
+            elif tok == "alt":
+                mods |= cls._MOD_ALT
+            elif tok == "shift":
+                mods |= cls._MOD_SHIFT
+            elif tok in ("win", "meta", "super"):
+                mods |= cls._MOD_WIN
+            elif tok == "space":
+                vk = 0x20
+            elif tok == "pause":
+                vk = 0x13
+            elif len(tok) == 1 and tok.isalnum():
+                vk = ord(tok.upper())
+            elif tok.startswith("f") and tok[1:].isdigit():
+                n = int(tok[1:])
+                if 1 <= n <= 12:
+                    vk = 0x70 + (n - 1)
+        if vk == 0:
+            return None
+        return (mods, vk)
+
+    def start(self) -> None:
+        parsed = self._parse(self.combo)
+        if parsed is None:
+            return
+        mods, vk = parsed
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._loop, args=(mods, vk), name="agydive-hotkey", daemon=True
+        )
+        self._thread.start()
+
+    def _loop(self, mods: int, vk: int) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        self._tid = int(kernel32.GetCurrentThreadId())
+        if not user32.RegisterHotKey(None, self._ID_TOGGLE, mods, vk):
+            return
+        self.registered = True
+        msg = wintypes.MSG()
+        try:
+            while not self._stop.is_set():
+                ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if ret <= 0 or msg.message == self._WM_QUIT:
+                    break
+                if msg.message == self._WM_HOTKEY and msg.wParam == self._ID_TOGGLE:
+                    try:
+                        self.on_toggle()
+                    except Exception:
+                        pass
+        finally:
+            user32.UnregisterHotKey(None, self._ID_TOGGLE)
+            self.registered = False
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._tid:
+            import ctypes
+
+            ctypes.windll.user32.PostThreadMessageW(self._tid, self._WM_QUIT, 0, 0)
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+        self._tid = 0
+
+
+def _build_default_backend(config: AppConfig, on_status: Callable[[str], None] | None) -> VisionBackend:
+    if config.direct_gemini and config.gemini_api_key:
+        return GeminiDirectClient(
+            api_key=config.gemini_api_key,
+            model=config.direct_gemini_model,
+        )
+    return AgyAcpClient(
+        agy_path=config.agy_path,
+        model=config.model,
+        fallback_model=config.fallback_model,
+        cwd=config.acp_cwd,
+        rotate_every_turns=config.session_rotate_turns,
+        max_images_per_session=config.session_max_images,
+        default_timeout_s=config.acp_timeout_s,
+        on_status=on_status,
+    )
+
+
+class AgyDiveApp:
+    """Main AgyDive reactive application loop."""
+
+    def __init__(
+        self,
+        config: AppConfig | None = None,
+        *,
+        engine: Any | None = None,
+        overlay: Any | None = None,
+        voice: Any | None = None,
+        backend: VisionBackend | None = None,
+        input_bridge: _InputBridge | None = None,
+        event_bus: EventBus | None = None,
+    ) -> None:
+        self.config = config or AppConfig()
+        self.bus = event_bus or EventBus()
+        self._abort_event = threading.Event()
+        self._steer_event = threading.Event()
+        self._shutdown_event = threading.Event()
+        self.safety = SafetyGate(mode=self.config.mode, emergency_stop_event=self._abort_event)
+        self.input = input_bridge or _InputBridge()
+
+        self._owns_engine = engine is None
+        self.engine = engine
+
+        self._owns_overlay = overlay is None and self.config.overlay_enabled
+        self.overlay = overlay
+
+        self._owns_voice = False
+        self.voice = voice
+        self._silent = bool(getattr(self.config, "silent", False))
+        self._on_step_callback: Callable[[dict[str, Any]], None] | None = None
+        self._on_hud_submit_ext: Callable[[str], None] | None = None
+        self._on_hud_silent_ext: Callable[[bool], None] | None = None
+        self._on_hud_stop_ext: Callable[[], None] | None = None
+        self._on_hud_mode_ext: Callable[[str], None] | None = None
+
+        self._owns_backend = backend is None
+        self.backend: VisionBackend = backend or _build_default_backend(
+            self.config, on_status=self._on_backend_status
+        )
+
+        self._turn_queue: queue.Queue[tuple[str, Mode | None] | None] = queue.Queue()
+        self._worker_thread: threading.Thread | None = None
+        self._hotkey_thread: _GlobalHotkeyThread | None = None
+
+        self._lock = threading.RLock()
+        self._turn_seq = 0
+        self._frame_seq = 0
+        self._turn_active = False
+        self._watching = False
+        self._active_goal = ""
+        self._steer_queue: deque[str] = deque()
+        self._steer_paused = False
+        self._mic_active = self.config.voice_enabled
+        self._pre_captured: tuple[CaptureFrame, float] | None = None
+        self._recent_actions: deque[str] = deque(maxlen=5)
+        self._pending_confirm: _PendingConfirmation | None = None
+        self._last_metrics: AgentTurnMetrics | None = None
+        self._last_say_text: str = ""
+        self._last_actions: list[DslAction] = []
+        self._prev_turn_asked_or_failed: bool = False
+        self._started = False
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────────
+
+    def start(self, *, start_worker: bool = True, register_hotkey: bool = True) -> None:
+        """Initialize and warm up engine, overlay, voice, guard, and LLM backend in parallel."""
+        if self._started:
+            return
+        self._shutdown_event.clear()
+
+        # Construct default real subsystems only when not injected
+        if self.engine is None:
+            self.engine = DesktopEngine(
+                capture_backend=self.config.capture_backend,
+                max_edge=self.config.dense_max_edge,
+                jpeg_quality=self.config.dense_quality,
+                on_override=self._handle_user_override,
+                on_emergency_stop=self._handle_emergency_stop,
+                move_threshold_px=self.config.move_threshold_px,
+            )
+
+        if self.overlay is None and self.config.overlay_enabled:
+            model_label = (
+                self.config.direct_gemini_model
+                if getattr(self.backend, "name", "") == "gemini_direct"
+                else self.config.model
+            )
+            self.overlay = OverlayController(
+                OverlayConfig(
+                    target_fps=self.config.target_fps,
+                    exclude_from_capture=self.config.exclude_from_capture,
+                    start_visible=False,
+                    hud_position=self.config.hud_position,
+                    bubble_fade_after_s=self.config.bubble_fade_after_s,
+                    model_label=model_label,
+                    on_submit=self._on_hud_submit,
+                    on_mic_toggle=self._on_hud_mic_toggle,
+                    on_mode_change=self._on_hud_mode_change,
+                    on_stop=self._on_hud_stop,
+                    on_pause_toggle=self._on_hud_pause_toggle,
+                )
+            )
+
+        # Voice is injected from Project AGY's UnifiedVoiceEngine; never import legacy voice directly.
+        if self.voice is not None:
+            for setter, cb in (
+                ("on_level", self._on_voice_level),
+                ("on_speech_start", self._on_voice_speech_start),
+                ("on_partial", self._on_voice_partial),
+                ("on_final", self._on_voice_final),
+            ):
+                if getattr(self.voice, setter, None) is None and hasattr(self.voice, setter):
+                    try:
+                        setattr(self.voice, setter, cb)
+                    except Exception:
+                        pass
+
+        # Start overlay immediately so user sees the HUD while models warm up
+        if self.overlay is not None:
+            self.overlay.start()
+            self.overlay.set_mode(self.config.mode)
+            self.overlay.set_state("watching", "Прогреваю…")
+            self.overlay.set_mic_active(self._mic_active)
+
+        # Parallel warm-up: backend + DXGI capture + voice
+        threads: list[threading.Thread] = []
+        warm_errors: list[str] = []
+
+        def _warm_backend() -> None:
+            try:
+                self.backend.start()
+            except Exception as exc:
+                warm_errors.append(f"backend: {sanitize_log_text(str(exc))}")
+
+        def _warm_capture() -> None:
+            try:
+                edge, q = self.config.scout_profile()
+                self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
+            except Exception as exc:
+                warm_errors.append(f"capture: {sanitize_log_text(str(exc))}")
+
+        threads.append(threading.Thread(target=_warm_backend, name="warm-backend", daemon=True))
+        threads.append(threading.Thread(target=_warm_capture, name="warm-capture", daemon=True))
+        if self.voice is not None and self._owns_voice:
+            def _warm_voice() -> None:
+                try:
+                    self.voice.start(warmup=True, open_mic=True)
+                except Exception as exc:
+                    warm_errors.append(f"voice: {sanitize_log_text(str(exc))}")
+
+            threads.append(threading.Thread(target=_warm_voice, name="warm-voice", daemon=True))
+
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20.0)
+
+        # Start UserOverrideGuard (hooks stay active for emergency stop)
+        guard = getattr(self.engine, "guard", None)
+        if guard is not None:
+            guard.start()
+
+        if register_hotkey and self.config.hotkey_toggle:
+            self._hotkey_thread = _GlobalHotkeyThread(
+                self.config.hotkey_toggle, self._on_hotkey_toggle
+            )
+            self._hotkey_thread.start()
+
+        if start_worker:
+            self._worker_thread = threading.Thread(
+                target=self._worker_loop, name="agydive-turn-worker", daemon=True
+            )
+            self._worker_thread.start()
+
+        self._started = True
+        if warm_errors:
+            self._set_state("error", "Ошибка старта: " + warm_errors[0])
+        else:
+            self._set_state("idle", "Готов")
+
+    def stop(self) -> None:
+        """Cleanly shut down hotkeys, worker, voice, guard, overlay, engine, and backend."""
+        self._shutdown_event.set()
+        self._abort_event.set()
+        self._turn_queue.put(None)
+
+        try:
+            self.backend.cancel()
+        except Exception:
+            pass
+
+        if self._hotkey_thread is not None:
+            self._hotkey_thread.stop()
+            self._hotkey_thread = None
+
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=2.0)
+        self._worker_thread = None
+
+        if self.voice is not None and self._owns_voice:
+            try:
+                self.voice.stop()
+            except Exception:
+                pass
+
+        if self.engine is not None:
+            guard = getattr(self.engine, "guard", None)
+            if guard is not None:
+                try:
+                    guard.disarm()
+                except Exception:
+                    pass
+            if self._owns_engine:
+                try:
+                    self.engine.close()
+                except Exception:
+                    pass
+
+        if self.overlay is not None and self._owns_overlay:
+            try:
+                self.overlay.stop()
+            except Exception:
+                pass
+
+        if self._owns_backend:
+            try:
+                self.backend.close()
+            except Exception:
+                pass
+
+        self._started = False
+
+    def __enter__(self) -> "AgyDiveApp":
+        self.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.stop()
+
+    # ── Public submission API ─────────────────────────────────────────────────
+
+    @property
+    def last_metrics(self) -> AgentTurnMetrics | None:
+        with self._lock:
+            return self._last_metrics
+
+    @property
+    def last_say(self) -> str:
+        with self._lock:
+            return self._last_say_text
+
+    @property
+    def last_actions(self) -> list[DslAction]:
+        with self._lock:
+            return list(self._last_actions)
+
+    def submit(self, text: str, *, mode: Mode | None = None) -> None:
+        """Submit a command or steer/interrupt an active turn immediately (never blocks behind stuck step!)."""
+        clean = (text or "").strip()
+        if not clean:
+            return
+        self.bus.emit(HudSubmitEvent(text=clean, mode=mode))
+
+        # Instant stop command ALWAYS preempts immediately (<20 ms)
+        if is_stop_command(clean):
+            self._trace("STOP", f"instant stop command: {clean!r}")
+            self.cancel_active("user_stop", pause_ui=True, toast="Остановлено")
+            return
+
+        # Live mid-flight steering when a turn is currently running!
+        with self._lock:
+            active = self._turn_active
+            if active:
+                self._steer_queue.append(clean)
+                self._steer_paused = False
+        if active:
+            self._trace("STEER", f"mid-flight steering: {clean!r}")
+            self._steer_event.set()
+            self._abort_event.set()
+            try:
+                self.backend.cancel()
+            except Exception:
+                pass
+            if self.overlay is not None:
+                self.overlay.show_bubble("", status="Уточнение принято", streaming=True, ttl_s=4.0)
+            return
+
+        self._turn_queue.put((clean, mode))
+
+    def set_mode(self, mode: Mode) -> None:
+        self.safety.mode = mode
+        if mode != "pause":
+            self._abort_event.clear()
+        if self.overlay is not None:
+            self.overlay.set_mode(mode)
+        self.bus.emit(HudModeEvent(mode=mode))
+
+    def cancel_active(self, reason: str = "manual_stop", *, pause_ui: bool = True, toast: str | None = None) -> None:
+        """Immediately abort active generation, cursor glide, pending confirmation, steering, and TTS playback."""
+        self._abort_event.set()
+        self._steer_event.clear()
+        with self._lock:
+            self._pending_confirm = None
+            self._active_goal = ""
+            self._steer_queue.clear()
+            self._steer_paused = False
+        try:
+            self.backend.cancel()
+        except Exception:
+            pass
+        if self.voice is not None:
+            try:
+                self.voice.stop_speaking()
+            except Exception:
+                pass
+        guard = getattr(self.engine, "guard", None) if self.engine is not None else None
+        if guard is not None:
+            try:
+                guard.disarm()
+            except Exception:
+                pass
+        self._set_hud_passthrough(False)
+        if pause_ui:
+            self.safety.mode = "pause"
+            if self.overlay is not None:
+                self.overlay.set_mode("pause")
+                self.overlay.set_state("paused", toast or "Пауза")
+                if toast:
+                    self.overlay.show_override_toast(toast, ttl_s=3.0)
+                else:
+                    self.overlay.set_status("Пауза", action="STOP")
+        self.bus.emit(AgentStateEvent(state="paused", mode=self.safety.mode, status_text=toast or reason))
+
+    # ── Event callbacks ───────────────────────────────────────────────────────
+
+    def _on_backend_status(self, text: str) -> None:
+        self._set_state("thinking", text)
+
+    def _on_voice_level(self, level: float) -> None:
+        self.bus.emit(MicLevelEvent(level=level))
+        if self.overlay is not None:
+            self.overlay.set_mic_level(level)
+
+    def _on_voice_speech_start(self) -> None:
+        self.bus.emit(SpeechStartEvent())
+        if self.voice is not None:
+            try:
+                self.voice.stop_speaking()
+            except Exception:
+                pass
+        # Speculative background pre-capture while user is still talking!
+        threading.Thread(target=self._pre_capture_frame, name="agydive-precap", daemon=True).start()
+        if self._is_turn_active():
+            if self.overlay is not None:
+                self.overlay.set_status("Слушаю уточнение…", action="PAUSE")
+        else:
+            self._set_state("listening", "Слушаю…")
+
+    def _on_voice_partial(self, text: str) -> None:
+        self.bus.emit(SttPartialEvent(text=text))
+        clean = (text or "").strip()
+        if not clean:
+            return
+        if self._is_turn_active():
+            # Pause cursor glide & cancel in-flight LLM step once real speech (>=2 chars) arrives,
+            # while keeping `_active_goal` and the warm ACP session intact!
+            if len(clean) >= 2:
+                with self._lock:
+                    already_paused = self._steer_paused
+                    self._steer_paused = True
+                if not already_paused:
+                    self._trace("STEER", f"pausing active step on partial: {clean!r}")
+                    self._steer_event.set()
+                    self._abort_event.set()
+                    try:
+                        self.backend.cancel()
+                    except Exception:
+                        pass
+                    guard = getattr(self.engine, "guard", None) if self.engine is not None else None
+                    if guard is not None:
+                        try:
+                            guard.disarm()
+                        except Exception:
+                            pass
+            if self.overlay is not None:
+                self.overlay.show_bubble("", status="Слушаю уточнение…", streaming=True, ttl_s=4.0)
+            return
+        if self.overlay is not None:
+            self.overlay.show_bubble("", status="Слушаю…", streaming=True, ttl_s=3.0)
+
+    def _on_voice_final(self, text: str) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        self.bus.emit(SttFinalEvent(text=clean))
+        self.submit(clean)
+
+    def _on_hud_submit(self, text: str) -> None:
+        if self._on_hud_submit_ext is not None:
+            self._on_hud_submit_ext(text)
+            return
+        self.submit(text)
+
+    def _on_hud_mode_change(self, mode: OverlayMode | str) -> None:
+        m = mode.value.lower() if hasattr(mode, "value") else str(mode).strip().lower()
+        if m in ("auto", "guide", "action", "pause"):
+            if self._on_hud_mode_ext is not None:
+                self._on_hud_mode_ext(m)
+            self.set_mode(m)  # type: ignore[arg-type]
+
+    def _on_hud_pause_toggle(self, paused: bool) -> None:
+        if paused:
+            self.cancel_active("hud_pause", pause_ui=True, toast="Пауза")
+        else:
+            self.set_mode("auto")
+            self._set_state("idle", "Готов")
+
+    def _on_hud_mic_toggle(self, active: bool) -> None:
+        self._mic_active = bool(active)
+        self.bus.emit(HudMicToggleEvent(active=self._mic_active))
+        if self._on_hud_silent_ext is not None:
+            self._on_hud_silent_ext(not self._mic_active)
+        if self.voice is not None:
+            try:
+                if hasattr(self.voice, "mute"):
+                    self.voice.mute(not self._mic_active)
+            except Exception:
+                pass
+        if self.overlay is not None:
+            self.overlay.set_mic_active(self._mic_active)
+
+    def _on_hud_stop(self) -> None:
+        self.bus.emit(HudStopEvent(reason="hud_button"))
+        if self._on_hud_stop_ext is not None:
+            self._on_hud_stop_ext()
+        self.cancel_active("hud_stop", pause_ui=True, toast="Остановлено")
+
+    def set_silent(self, silent: bool) -> None:
+        self._silent = bool(silent)
+        self.config.silent = self._silent
+        if self._silent and self.voice is not None:
+            try:
+                self.voice.stop_speaking()
+            except Exception:
+                pass
+
+    def answer_pending_ask(self, answer: str) -> bool:
+        """Resolve a pending ASK confirmation dialog programmatically."""
+        return self._handle_pending_confirmation((answer or "").strip())
+
+    def _on_hotkey_toggle(self) -> None:
+        if self._is_turn_active():
+            self.cancel_active("hotkey_stop", pause_ui=True, toast="Пауза")
+            return
+        if self.overlay is not None and hasattr(self.overlay, "set_visible"):
+            try:
+                self.overlay.set_hud_visible(True)
+                self.overlay.set_cursor_visible(True)
+                self.overlay.set_visible(True)
+            except Exception:
+                pass
+        self._on_hud_mic_toggle(not self._mic_active)
+
+    def _handle_user_override(self, reason: str, info: dict[str, int | str]) -> None:
+        """Called instantaneously by `UserOverrideGuard` (`WH_MOUSE_LL`); never blocks hook."""
+        self._abort_event.set()
+        kind = "click" if "click" in reason else "wheel" if "wheel" in reason else "move"
+        dx = int(info.get("x", 0))
+        dy = int(info.get("y", 0))
+
+        def _dispatch() -> None:
+            self.bus.emit(UserOverrideEvent(dx=dx, dy=dy, kind=kind, reason=reason))
+            self.cancel_active(
+                reason,
+                pause_ui=True,
+                toast="Пауза — ты перехватил",
+            )
+
+        threading.Thread(target=_dispatch, name="agydive-override-cancel", daemon=True).start()
+
+    def _handle_emergency_stop(self, hotkey_name: str) -> None:
+        self._abort_event.set()
+
+        def _dispatch() -> None:
+            self.bus.emit(UserOverrideEvent(dx=0, dy=0, kind="hotkey", reason=hotkey_name))
+            self.cancel_active(
+                hotkey_name,
+                pause_ui=True,
+                toast=f"Пауза — {hotkey_name.upper()}",
+            )
+
+        threading.Thread(target=_dispatch, name="agydive-stop-cancel", daemon=True).start()
+
+    # ── Worker loop & turn execution ──────────────────────────────────────────
+
+    def _is_turn_active(self) -> bool:
+        with self._lock:
+            return self._turn_active
+
+    def is_watching(self) -> bool:
+        """True while waiting in persistent WATCH mode for the next quest/screen change."""
+        with self._lock:
+            return self._watching
+
+    def _worker_loop(self) -> None:
+        while not self._shutdown_event.is_set():
+            item = self._turn_queue.get()
+            if item is None:
+                break
+            prompt, mode = item
+            try:
+                self.run_turn(prompt, mode=mode)
+            except Exception as exc:
+                self._set_state("error", f"Ошибка: {sanitize_log_text(str(exc), 80)}")
+
+    def _pre_capture_frame(self) -> None:
+        if self.engine is None or self._shutdown_event.is_set():
+            return
+        try:
+            edge, q = self.config.scout_profile()
+            frame = self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
+            with self._lock:
+                self._pre_captured = (frame, time.monotonic())
+        except Exception:
+            pass
+
+    def _capture_for_step(
+        self,
+        user_prompt: str,
+        *,
+        step_idx: int,
+        zoom_center: tuple[int, int] | None,
+        force_dense: bool = False,
+    ) -> tuple[CaptureFrame, str]:
+        """Adaptively capture scout (800@52), dense (1280@68), or cursor zoom (640x640)."""
+        if zoom_center is not None:
+            zx, zy = zoom_center
+            r = self.config.zoom_radius
+            frame = self.engine.capture.capture_region(
+                zx - r,
+                zy - r,
+                r * 2,
+                r * 2,
+                max_edge=r * 2,
+                jpeg_quality=self.config.zoom_quality,
+            )
+            kind = "cursor_zoom"
+        else:
+            want_dense = bool(force_dense or _DENSE_HINT_RE.search(user_prompt))
+            # Reuse speculative pre-capture on step 0 if still fresh and resolution matches
+            reused: CaptureFrame | None = None
+            if step_idx == 0 and not want_dense:
+                with self._lock:
+                    if self._pre_captured is not None:
+                        cand, ts = self._pre_captured
+                        if (time.monotonic() - ts) <= self.config.pre_capture_ttl_s:
+                            reused = cand
+                        self._pre_captured = None
+            if reused is not None:
+                frame = reused
+                kind = "full"
+            else:
+                edge, q = self.config.dense_profile() if want_dense else self.config.scout_profile()
+                frame = self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
+                kind = "full"
+
+        with self._lock:
+            self._frame_seq += 1
+            fid = self._frame_seq
+        self.bus.emit(
+            FrameCapturedEvent(
+                frame_id=fid,
+                jpeg_size_bytes=frame.size_bytes,
+                image_size=(frame.width, frame.height),
+                screen_rect=(frame.orig_left, frame.orig_top, frame.orig_width, frame.orig_height),
+                cursor_norm=(frame.cursor_norm_x, frame.cursor_norm_y),
+                changed=bool(frame.changed),
+                mse=float(frame.diff_score),
+                capture_ms=float(frame.total_ms),
+                kind=kind,  # type: ignore[arg-type]
+            )
+        )
+        return frame, kind
+
+    def _build_system_prompt_block(self) -> str:
+        """Build the system prompt block injected inside ACP on start, rotation, or restart."""
+        parts = [SYSTEM_PROMPT_RU]
+        extra = (self.config.extra_system_prompt or "").strip()
+        if extra:
+            parts.append(extra)
+        if self._recent_actions:
+            parts.append("Недавние действия: " + "; ".join(self._recent_actions))
+        return "\n".join(parts)
+
+    def _compose_prompt(
+        self,
+        user_prompt: str,
+        *,
+        mode: Mode,
+        step_idx: int,
+        frame: CaptureFrame,
+        frame_kind: str,
+        include_system: bool,
+        prev_action: str = "",
+        prev_error: str = "",
+        steering_note: str = "",
+        correction_guard: bool = False,
+    ) -> str:
+        parts: list[str] = []
+        if include_system:
+            parts.append(self._build_system_prompt_block())
+        parts.append(f"РЕЖИМ: {mode.upper()}")
+        if correction_guard:
+            parts.append(
+                "Пользователь указал на ошибку — НЕ нажимай сброс/обновление; исправь конкретные элементы и проверь результат перед DONE."
+            )
+        if frame_kind == "cursor_zoom":
+            parts.append(
+                f"ВИД: КРОП {frame.orig_width}x{frame.orig_height}px (координаты 0..1000 по этому кропу)."
+            )
+        else:
+            parts.append(
+                f"ВИД: ПОЛНЫЙ ЭКРАН {frame.orig_width}x{frame.orig_height}px (координаты 0..1000 по всему экрану)."
+            )
+        if frame.foreground_title:
+            parts.append(f"Окно: {frame.foreground_title[:80]}")
+        if steering_note:
+            parts.append(f"Уточнение пользователя во время выполнения задачи «{user_prompt}»: {steering_note}")
+        elif step_idx == 0:
+            parts.append(f"Запрос пользователя: {user_prompt}")
+        else:
+            note = f"Шаг {step_idx + 1} задачи «{user_prompt}»."
+            if prev_action:
+                note += f" Выполнено: {prev_action}."
+            if prev_error:
+                note += f" Ошибка: {prev_error}."
+            note += " Проверь новый скриншот. Продолжи до цели или выдай DONE."
+            parts.append(note)
+        return "\n".join(parts)
+
+    def _trace(self, tag: str, msg: str) -> None:
+        if self.config.trace_logs:
+            print(f"[{tag}] {sanitize_log_text(msg, 220)}", flush=True)
+
+    def _handle_pending_confirmation(self, user_prompt: str) -> bool:
+        with self._lock:
+            pending = self._pending_confirm
+        if pending is None:
+            return False
+        if _CONFIRM_NO_RE.match(user_prompt):
+            with self._lock:
+                self._pending_confirm = None
+                self._last_say_text = "Отменено."
+            if self.overlay is not None:
+                self.overlay.show_bubble("Отменено.", status="Готов", ttl_s=2.5)
+            self._set_state("idle", "Отменено")
+            return True
+        if _CONFIRM_YES_RE.match(user_prompt):
+            with self._lock:
+                self._pending_confirm = None
+                self._last_say_text = "Подтверждённое действие выполнено."
+            self._abort_event.clear()
+            if self.safety.mode == "pause":
+                self.safety.mode = "auto"
+                if self.overlay is not None:
+                    self.overlay.set_mode("auto")
+            self._execute_action(pending.action, pending.frame, confirmed=True)
+            self._set_state("idle", "Подтверждённое действие выполнено")
+            return True
+        # Any other new instruction supersedes pending confirmation.
+        with self._lock:
+            self._pending_confirm = None
+        return False
+
+    def run_turn(
+        self,
+        user_prompt: str,
+        *,
+        mode: Mode | None = None,
+        continuous: bool | None = None,
+    ) -> AgentTurnMetrics | None:
+        """Execute one complete reactive user turn (up to `max_steps`, or `continuous_max_steps`)."""
+        clean = (user_prompt or "").strip()
+        if not clean:
+            return None
+
+        if self._handle_pending_confirmation(clean):
+            return None
+
+        if mode is not None:
+            self.set_mode(mode)
+        elif self.safety.mode == "pause":
+            # Explicit new command resumes from pause smoothly.
+            self.set_mode(self.config.mode if self.config.mode != "pause" else "auto")
+
+        # 1. Zero-LLM deterministic fast path (<35 ms, -97% latency!)
+        if self.config.fast_path_enabled:
+            fp = try_fast_path(
+                clean,
+                engine=self.engine,
+                safety=self.safety,
+                resolve_desktop_fn=self.input.resolve_desktop_item,
+                open_path_fn=self.input.launch,
+                window_action_fn=self.input.window_action,
+                foreground_window_fn=self.input.get_foreground_window,
+                hotkey_fn=self.input.hotkey,
+            )
+            if fp.handled:
+                if fp.is_stop:
+                    self.cancel_active("fast_path_stop", pause_ui=True, toast="Остановлено")
+                    return None
+                if fp.needs_confirm and fp.confirm_action is not None:
+                    self._handle_ask(fp.confirm_action, None, fp.blocked_reason)
+                    return None
+                if fp.blocked_reason:
+                    self._trace("SKIP", f"fast_path blocked: {fp.blocked_reason}")
+                    if self.overlay is not None:
+                        self.overlay.set_status(fp.blocked_reason, action="STOP")
+                    return None
+                with self._lock:
+                    self._turn_seq += 1
+                    tid = self._turn_seq
+                    self._last_say_text = fp.say
+                    self._last_actions = []
+                if fp.action_summary:
+                    self._record_action(fp.action_summary)
+                self._trace("FAST", f"{fp.kind} ({fp.latency_ms:.1f} ms): {fp.action_summary} -> {fp.say!r}")
+                metrics = AgentTurnMetrics(
+                    turn_id=tid,
+                    model="fast-path",
+                    backend="acp",
+                    capture_ms=0.0,
+                    ttft_ms=float(fp.latency_ms),
+                    total_ms=float(fp.latency_ms),
+                    actions_executed=1,
+                    escalated=False,
+                )
+                with self._lock:
+                    self._last_metrics = metrics
+                self.bus.emit(metrics)
+                if self.overlay is not None:
+                    self.overlay.set_model_info("fast-path", int(round(fp.latency_ms)))
+                    self.overlay.stream_text(
+                        fp.say,
+                        replace=True,
+                        done=True,
+                        status="Готово",
+                        action=fp.chip,
+                        latency_ms=int(round(fp.latency_ms)),
+                        ttl_s=self.config.bubble_fade_after_s,
+                    )
+                if self.config.tts_enabled and not self._silent and self.voice is not None and fp.say:
+                    try:
+                        self.voice.speak(fp.say)
+                    except Exception:
+                        pass
+                self._set_state("idle", "Готово")
+                return metrics
+
+        active_mode = self.safety.mode
+        self._abort_event.clear()
+        self._steer_event.clear()
+
+        with self._lock:
+            self._turn_seq += 1
+            turn_id = self._turn_seq
+            self._turn_active = True
+            self._active_goal = clean
+            self._steer_queue.clear()
+            self._steer_paused = False
+            self._last_say_text = ""
+            self._last_actions = []
+
+        guard = getattr(self.engine, "guard", None) if self.engine is not None else None
+        # Do NOT arm mouse-move override during initial LLM thinking wait (prevents
+        # accidental hand-nudge cancels right after clicking HUD Send / pressing Enter).
+        # DO mark turn active so `Esc` aborts cleanly during LLM thinking too!
+        if guard is not None and hasattr(guard, "set_turn_active"):
+            try:
+                guard.set_turn_active(True)
+            except Exception:
+                pass
+
+        if self.overlay is not None:
+            self.overlay.clear_annotations()
+
+        zoom_center: tuple[int, int] | None = None
+        unchanged_streak = 0
+        error_streak = 0
+        empty_retries = 0
+        empty_steer_waits = 0
+        step_idx = 0
+        is_correction = bool(_CORRECTION_CUE_RE.search(clean))
+        is_continuous = bool(continuous) if continuous is not None else is_continuous_goal(clean)
+        max_steps_limit = int(self.config.continuous_max_steps if is_continuous else self.config.max_steps)
+        # Tier-1 (dense 1280x720 on fast helium-low) handles corrections/retries cheaply.
+        # Tier-2 (gemini-helium-low (no xhigh)) is reserved strictly as a last resort after repeated failures!
+        dense_mode = bool(is_correction or self._prev_turn_asked_or_failed)
+        escalated_mode = False
+        self._prev_turn_asked_or_failed = False
+        prev_action_note = ""
+        prev_error_note = ""
+        pending_steering = ""
+        total_actions = 0
+        escalated_any = False
+        final_metrics: AgentTurnMetrics | None = None
+        has_provider = bool(getattr(self.backend, "supports_system_prompt_provider", False))
+        self._trace(
+            "TURN",
+            f"#{turn_id} mode={active_mode} continuous={is_continuous} dense={dense_mode} escalated={escalated_mode} prompt={clean!r}",
+        )
+
+        try:
+            while step_idx < max_steps_limit:
+                if self._shutdown_event.is_set():
+                    break
+                # Check if user paused/stopped (not steered!)
+                if self._abort_event.is_set() and not self._steer_event.is_set():
+                    break
+                if self._steer_event.is_set():
+                    with self._lock:
+                        if self._steer_queue:
+                            pending_steering = self._steer_queue.popleft()
+                            self._steer_event.clear()
+                            self._abort_event.clear()
+                            self._steer_paused = False
+                        elif self._steer_paused:
+                            # Wait up to 2.5 s for final STT of the interrupting utterance
+                            pass
+                        else:
+                            self._steer_event.clear()
+                            self._abort_event.clear()
+                    if self._steer_paused and not pending_steering:
+                        self._wait_for_steer_final(timeout_s=2.5)
+                        with self._lock:
+                            if self._steer_queue:
+                                pending_steering = self._steer_queue.popleft()
+                            self._steer_paused = False
+                            self._steer_event.clear()
+                            if self._active_goal:
+                                self._abort_event.clear()
+                            else:
+                                break
+
+                # Tier-1: cheaply upgrade resolution to dense 1280x720 while staying on fast helium-low.
+                if pending_steering and _CORRECTION_CUE_RE.search(pending_steering):
+                    is_correction = True
+                    dense_mode = True
+                if not dense_mode and (unchanged_streak >= 1 or error_streak >= 1 or empty_retries >= 1):
+                    dense_mode = True
+
+                # Tier-2 (last resort): escalate to gemini-helium-low (no xhigh) ONLY after repeated failures/stalls.
+                esc_unchanged_thr = max(2, int(self.config.escalate_after_unchanged))
+                esc_error_thr = max(2, int(getattr(self.config, "escalate_after_errors", 2)))
+                if (
+                    not escalated_mode
+                    and self.config.escalation_model
+                    and (
+                        unchanged_streak >= esc_unchanged_thr
+                        or error_streak >= esc_error_thr
+                        or empty_retries >= 2
+                    )
+                ):
+                    escalated_mode = True
+                    escalated_any = True
+                    dense_mode = True
+                    self._trace(
+                        "ESC",
+                        f"escalating to {self.config.escalation_model} "
+                        f"(unchanged={unchanged_streak}, errors={error_streak}, empty={empty_retries})",
+                    )
+
+                if step_idx >= 11 and unchanged_streak >= 3:
+                    ask_act = DslAction(verb="ASK", text="Продолжать выполнение? Скажи «да» или «нет».")
+                    self._handle_ask(ask_act, frame=None, reason=ask_act.text)
+                    break
+
+                frame, frame_kind = self._capture_for_step(
+                    clean,
+                    step_idx=step_idx,
+                    zoom_center=zoom_center,
+                    force_dense=(dense_mode or escalated_mode),
+                )
+                zoom_center = None
+
+                if self.config.direct_gemini and getattr(self.backend, "name", "") == "gemini_direct":
+                    use_model = self.config.direct_gemini_model
+                elif escalated_mode and self.config.escalation_model:
+                    use_model = self.config.escalation_model
+                else:
+                    use_model = self.config.model
+                req_timeout_s = (
+                    self.config.escalation_timeout_s
+                    if (self.config.escalation_model and use_model == self.config.escalation_model)
+                    else self.config.acp_timeout_s
+                )
+                if escalated_mode and self.overlay is not None:
+                    self.overlay.set_model_info(use_model, None)
+
+                self._set_state("thinking", "Думаю…" if step_idx == 0 else f"Шаг {step_idx + 1}…")
+                if self.overlay is not None and step_idx == 0:
+                    self.overlay.show_bubble("", status="Думаю…", streaming=True, ttl_s=6.0)
+
+                include_sys = (not has_provider) and bool(getattr(self.backend, "needs_system_prompt", False))
+                prompt_text = self._compose_prompt(
+                    clean,
+                    mode=active_mode,
+                    step_idx=step_idx,
+                    frame=frame,
+                    frame_kind=frame_kind,
+                    include_system=include_sys,
+                    prev_action=prev_action_note,
+                    prev_error=prev_error_note,
+                    steering_note=pending_steering,
+                    correction_guard=is_correction,
+                )
+                if pending_steering:
+                    clean = f"{clean}. Уточнение: {pending_steering}"
+                    with self._lock:
+                        self._active_goal = clean
+                    pending_steering = ""
+
+                step_state: dict[str, Any] = {
+                    "first_chunk_ts": None,
+                    "t_req": time.perf_counter(),
+                    "saw_done": False,
+                    "saw_ask": False,
+                    "saw_watch": False,
+                    "watch_ms": 0,
+                    "mutated": False,
+                    "force_continue": False,
+                    "slow_settle": False,
+                    "non_visual_step": False,
+                    "guard_armed": False,
+                    "zoom_target": None,
+                    "actions": 0,
+                    "executed_list": [],
+                    "last_action": "",
+                    "last_action_badge": "",
+                    "last_target_norm": None,
+                    "last_is_click": False,
+                    "last_error": "",
+                    "user_prompt": clean,
+                    "say_started": False,
+                    "say_text": "",
+                    "last_say_for_tts": "",
+                }
+
+                def _on_say_delta(delta: str, full_text: str) -> None:
+                    step_state["say_text"] = full_text
+                    with self._lock:
+                        self._last_say_text = full_text
+                    if self.overlay is not None and not self._abort_event.is_set():
+                        ttft_now = (
+                            int((step_state["first_chunk_ts"] - step_state["t_req"]) * 1000.0)
+                            if step_state["first_chunk_ts"] is not None
+                            else None
+                        )
+                        self.overlay.stream_text(
+                            full_text,
+                            replace=True,
+                            done=False,
+                            status="Отвечаю" if active_mode == "guide" else "Выполняю",
+                            latency_ms=ttft_now,
+                        )
+                        step_state["say_started"] = True
+
+                def _on_action(action: DslAction) -> None:
+                    self.bus.emit(action)
+                    with self._lock:
+                        self._last_actions.append(action)
+                    self._trace("DSL", f"step={step_idx + 1} {action.verb} x={action.x} y={action.y} text={action.text!r}")
+                    if self._abort_event.is_set():
+                        return
+                    if action.verb == "SAY":
+                        step_state["last_say_for_tts"] = action.text
+                        return
+                    if action.verb == "ZOOM":
+                        p1, _ = resolve_action_coords(action, frame)
+                        if p1 is not None:
+                            step_state["zoom_target"] = p1
+                            step_state["force_continue"] = True
+                            step_state["non_visual_step"] = True
+                        return
+                    if action.verb == "WAIT":
+                        step_state["non_visual_step"] = True
+                    if action.verb == "WATCH":
+                        step_state["saw_watch"] = True
+                        step_state["watch_ms"] = max(500, int(action.delta or 5000))
+                        step_state["non_visual_step"] = True
+                        step_state["last_action_badge"] = "WATCH"
+                        self._note_step_action(step_state, f"WATCH {step_state['watch_ms'] // 1000}s")
+                        return
+                    if action.verb == "DONE":
+                        step_state["saw_done"] = True
+                        if action.text and not step_state["last_say_for_tts"]:
+                            step_state["last_say_for_tts"] = action.text
+                        if not step_state["force_continue"] and not is_continuous and self.overlay is not None:
+                            if action.text:
+                                self.overlay.stream_text(
+                                    action.text, replace=True, done=True, status="Готово"
+                                )
+                            else:
+                                self.overlay.set_status("Готово")
+                        return
+                    if action.verb == "ASK":
+                        step_state["saw_ask"] = True
+                        self._handle_ask(action, frame, action.text)
+                        return
+                    # Arm physical-mouse override guard right before real OS input starts
+                    if (
+                        (
+                            action.verb in _PHYSICAL_INPUT_VERBS
+                            or (action.verb in ("MOVE", "CIRCLE", "INFINITY", "PATH") and active_mode in ("auto", "action"))
+                        )
+                        and guard is not None
+                        and active_mode in ("auto", "action")
+                        and not step_state["guard_armed"]
+                    ):
+                        guard.arm()
+                        step_state["guard_armed"] = True
+                    # Brief settle between batched mutating actions so UI registers focus/text
+                    if step_state["actions"] > 0 and action.verb in _MUTATING_VERBS and self.config.settle_delay_ms > 0:
+                        if self._abort_event.wait(0.01):
+                            return
+                    try:
+                        executed = self._execute_action(action, frame, confirmed=False, step_state=step_state)
+                    except Exception as exc:
+                        err = sanitize_log_text(f"{action.verb} failed: {exc}", 140)
+                        self._trace("ERR", err)
+                        step_state["last_error"] = err
+                        step_state["force_continue"] = True
+                        if self.overlay is not None:
+                            self.overlay.set_status("Ошибка действия", action="STOP")
+                        executed = False
+                    if executed:
+                        step_state["actions"] += 1
+                        if action.verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG", "MOVE", "POINT", "BOX", "SCROLL", "TYPE", "KEY", "LAUNCH", "FOCUS", "VOL", "CIRCLE", "INFINITY", "PATH"):
+                            step_state["last_action_badge"] = action.verb
+                            if action.x is not None and action.y is not None:
+                                step_state["last_target_norm"] = (float(action.x), float(action.y))
+                            step_state["last_is_click"] = action.verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG")
+                        if action.verb in _MUTATING_VERBS or (action.verb in ("CIRCLE", "INFINITY", "PATH") and action.hold):
+                            step_state["mutated"] = True
+                    elif self._pending_confirm is not None:
+                        step_state["saw_ask"] = True
+
+                parser = StreamingDSLParser(
+                    turn_id=turn_id,
+                    coord_mode="norm",
+                    on_action=_on_action,
+                    on_say_delta=_on_say_delta,
+                )
+
+                def _on_chunk(delta: str) -> None:
+                    if step_state["first_chunk_ts"] is None:
+                        step_state["first_chunk_ts"] = time.perf_counter()
+                        ttft_now = int((step_state["first_chunk_ts"] - step_state["t_req"]) * 1000.0)
+                        if self.overlay is not None:
+                            self.overlay.set_model_info(use_model, ttft_now)
+                    parser.feed(delta)
+
+                if has_provider:
+                    result: BackendTurnResult = self.backend.prompt_stream(  # type: ignore[call-arg]
+                        prompt_text,
+                        jpeg_bytes=frame.jpeg_bytes,
+                        model=use_model,
+                        on_chunk=_on_chunk,
+                        abort_event=self._abort_event,
+                        timeout_s=req_timeout_s,
+                        allow_rotate=(step_idx == 0),
+                        system_prompt_provider=self._build_system_prompt_block,
+                    )
+                else:
+                    result = self.backend.prompt_stream(
+                        prompt_text,
+                        jpeg_bytes=frame.jpeg_bytes,
+                        model=use_model,
+                        on_chunk=_on_chunk,
+                        abort_event=self._abort_event,
+                        timeout_s=req_timeout_s,
+                    )
+                parser.flush()
+
+                total_actions += int(step_state["actions"])
+                final_metrics = AgentTurnMetrics(
+                    turn_id=turn_id,
+                    model=result.model,
+                    backend=result.backend,
+                    capture_ms=float(frame.total_ms),
+                    ttft_ms=float(result.ttft_ms),
+                    total_ms=float(result.total_ms),
+                    actions_executed=total_actions,
+                    escalated=escalated_any,
+                )
+                with self._lock:
+                    self._last_metrics = final_metrics
+                self.bus.emit(final_metrics)
+
+                if self.overlay is not None and not result.cancelled:
+                    self.overlay.set_model_info(result.model, int(round(result.ttft_ms)))
+
+                if result.error:
+                    self._trace("ERR", f"backend: {result.error}")
+                    self._set_state("error", f"Ошибка: {sanitize_log_text(result.error, 80)}")
+                    if self.overlay is not None:
+                        self.overlay.show_bubble(
+                            sanitize_log_text(result.error, 120),
+                            status="Ошибка",
+                            ttl_s=5.0,
+                        )
+                    break
+
+                # Check mid-flight steering interrupt BEFORE exiting on cancelled!
+                if self._steer_event.is_set() or self._steer_paused:
+                    if self._steer_paused and not self._steer_queue:
+                        self._wait_for_steer_final(timeout_s=2.5)
+                    with self._lock:
+                        if self._steer_queue:
+                            pending_steering = self._steer_queue.popleft()
+                            self._steer_paused = False
+                            self._steer_event.clear()
+                            self._abort_event.clear()
+                            if guard is not None and step_state["guard_armed"]:
+                                try:
+                                    guard.disarm()
+                                except Exception:
+                                    pass
+                            continue
+                        # No steering text arrived (e.g. false voice noise) -> resume cleanly WITHOUT burning max_steps!
+                        self._steer_paused = False
+                        self._steer_event.clear()
+                        if self._active_goal and not self._shutdown_event.is_set():
+                            self._abort_event.clear()
+                            empty_steer_waits += 1
+                            if empty_steer_waits <= 6:
+                                continue
+                            self._trace("STEER", "too many empty voice partial interruptions; proceeding")
+                            step_idx += 1
+                            continue
+                    break
+
+                if result.cancelled or self._abort_event.is_set() or step_state["saw_ask"]:
+                    if step_state["saw_ask"]:
+                        self._prev_turn_asked_or_failed = True
+                    break
+
+                # Empty / zero-action output: 1st retry stays on fast helium-low + dense; 2nd retry escalates to helium-xhigh.
+                no_action_output = (
+                    not result.raw_text.strip()
+                    or (
+                        step_state["actions"] == 0
+                        and not step_state["saw_done"]
+                        and not step_state["saw_ask"]
+                        and not step_state["saw_watch"]
+                        and step_state["zoom_target"] is None
+                    )
+                )
+                if no_action_output and empty_retries < 2 and not step_state["last_error"]:
+                    empty_retries += 1
+                    dense_mode = True
+                    if empty_retries >= 2 and self.config.escalation_model:
+                        escalated_mode = True
+                        escalated_any = True
+                    next_model = self.config.escalation_model if (escalated_mode and self.config.escalation_model) else self.config.model
+                    prev_error_note = "Предыдущий ответ был пустым — выдай следующую команду DSL."
+                    self._trace("RETRY", f"empty/no-action output #{empty_retries}, next={next_model}")
+                    step_idx += 1
+                    continue
+                if not no_action_output:
+                    empty_retries = 0
+
+                # Track error streak; escalate at 2, stop retrying at 3 to prevent infinite loops.
+                if step_state["last_error"]:
+                    error_streak += 1
+                    dense_mode = True
+                    if error_streak >= 3:
+                        step_state["force_continue"] = False
+                        self._trace("ERR", f"stopping after {error_streak} failed attempts: {step_state['last_error']}")
+                else:
+                    error_streak = 0
+
+                ignore_premature_done = bool(step_state["saw_done"] and step_state["force_continue"])
+                if ignore_premature_done:
+                    self._trace(
+                        "SKIP",
+                        f"ignoring premature DONE after {step_state['last_action'] or step_state['last_error'] or 'intermediate step'}",
+                    )
+
+                # Speak short Russian reply only when TTS is explicitly enabled and not silent!
+                if (
+                    self.config.tts_enabled
+                    and not self._silent
+                    and self.voice is not None
+                    and step_state["last_say_for_tts"]
+                    and not ignore_premature_done
+                ):
+                    try:
+                        self.voice.speak(step_state["last_say_for_tts"])
+                    except Exception:
+                        pass
+
+                # Finish bubble streaming cleanly (keep live status when continuing multi-step)
+                if self.overlay is not None and step_state["say_started"]:
+                    if ignore_premature_done or (step_state["force_continue"] and not step_state["saw_done"]):
+                        done_flag = False
+                        st_label = "Дальше…"
+                    else:
+                        done_flag = True
+                        st_label = "Готово" if step_state["saw_done"] else ("Показал" if active_mode == "guide" else "Готово")
+                    self.overlay.stream_text(
+                        step_state["say_text"],
+                        replace=True,
+                        done=done_flag,
+                        status=st_label,
+                        latency_ms=int(round(result.ttft_ms)),
+                        ttl_s=self.config.bubble_fade_after_s,
+                    )
+
+                if self._on_step_callback is not None:
+                    try:
+                        t_norm = step_state["last_target_norm"]
+                        if t_norm is None:
+                            t_norm = (
+                                float(getattr(frame, "cursor_norm_x", 500)),
+                                float(getattr(frame, "cursor_norm_y", 500)),
+                            )
+                        badge = step_state["last_action_badge"] or (
+                            "WATCH" if step_state["saw_watch"] else ("DONE" if step_state["saw_done"] else "STEP")
+                        )
+                        self._on_step_callback(
+                            {
+                                "step": step_idx + 1,
+                                "total_steps": max_steps_limit,
+                                "say": step_state["say_text"] or step_state["last_say_for_tts"],
+                                "action": "; ".join(step_state["executed_list"][-6:]) or step_state["last_action"],
+                                "action_badge": badge,
+                                "target_norm": t_norm,
+                                "is_click": bool(step_state["last_is_click"]),
+                                "model": result.model,
+                                "latency_ms": round(result.total_ms, 1),
+                                "frame_jpeg": frame.jpeg_bytes,
+                                "done": bool(step_state["saw_done"] and not ignore_premature_done and not is_continuous),
+                            }
+                        )
+                    except Exception:
+                        pass
+
+                # Continuous multi-stage / WATCH mode: wait cleanly for screen change instead of quitting!
+                wants_watch = (
+                    (is_continuous and (step_state["saw_done"] or step_state["saw_watch"] or (not step_state["mutated"] and not step_state["force_continue"])))
+                    or (step_state["saw_watch"] and not step_state["saw_done"])
+                )
+                if (
+                    wants_watch
+                    and not self._abort_event.is_set()
+                    and not self._steer_event.is_set()
+                    and not step_state["saw_ask"]
+                    and error_streak < 3
+                    and (step_idx + 1) < max_steps_limit
+                ):
+                    wait_cap = (
+                        float(self.config.watch_timeout_s)
+                        if is_continuous
+                        else min(float(self.config.watch_timeout_s), max(0.5, step_state["watch_ms"] / 1000.0))
+                    )
+                    if guard is not None and step_state["guard_armed"]:
+                        try:
+                            guard.disarm()
+                        except Exception:
+                            pass
+                    woke = self._watch_for_screen_change(
+                        frame,
+                        max_wait_s=wait_cap,
+                        poll_s=float(self.config.watch_poll_interval_s),
+                        settle_s=float(self.config.watch_settle_s),
+                        guard=guard,
+                    )
+                    if woke and not self._abort_event.is_set() and not self._shutdown_event.is_set():
+                        unchanged_streak = 0
+                        empty_retries = 0
+                        escalated_mode = False
+                        dense_mode = False
+                        prev_action_note = "Предыдущий этап завершён; экран обновился — проверь новое задание и продолжай."
+                        prev_error_note = ""
+                        step_idx += 1
+                        continue
+                    break
+
+                if step_state["saw_done"] and not ignore_premature_done:
+                    break
+
+                exec_hist = step_state["executed_list"]
+                prev_action_note = "; ".join(exec_hist[-6:]) if exec_hist else step_state["last_action"]
+                prev_error_note = step_state["last_error"]
+
+                if step_state["zoom_target"] is not None:
+                    zoom_center = step_state["zoom_target"]
+                    step_idx += 1
+                    continue
+
+                # If no mutating action occurred (and no forced retry), one step suffices!
+                if not step_state["mutated"] and not step_state["force_continue"]:
+                    break
+
+                # Wait for UI settle before next capture (longer for win+d / LAUNCH / FOCUS / DCLICK)
+                settle_ms = max(self.config.settle_delay_ms, 320) if step_state["slow_settle"] else self.config.settle_delay_ms
+                if settle_ms > 0:
+                    if self._abort_event.wait(settle_ms / 1000.0) and not self._steer_event.is_set():
+                        break
+                # Disarm guard between steps while thinking on the next frame
+                if guard is not None and step_state["guard_armed"]:
+                    try:
+                        guard.disarm()
+                    except Exception:
+                        pass
+                if not step_state["non_visual_step"]:
+                    if frame.changed:
+                        unchanged_streak = 0
+                        # Recover back to fast gemini-helium-low as soon as real visual progress resumes!
+                        if escalated_mode and not step_state["last_error"] and not no_action_output:
+                            escalated_mode = False
+                            self._trace("ESC", f"progress resumed -> returning to {self.config.model}")
+                    else:
+                        unchanged_streak += 1
+                step_idx += 1
+
+            if not self._abort_event.is_set() and self._pending_confirm is None:
+                self._set_state("idle", "Готово")
+            return final_metrics
+        finally:
+            self._set_hud_passthrough(False)
+            if guard is not None:
+                if hasattr(guard, "set_turn_active"):
+                    try:
+                        guard.set_turn_active(False)
+                    except Exception:
+                        pass
+                try:
+                    guard.disarm()
+                except Exception:
+                    pass
+            with self._lock:
+                self._turn_active = False
+                self._watching = False
+                self._active_goal = ""
+                self._steer_paused = False
+            self._steer_event.clear()
+
+    def _watch_for_screen_change(
+        self,
+        baseline_frame: CaptureFrame,
+        *,
+        max_wait_s: float,
+        poll_s: float,
+        settle_s: float,
+        guard: Any | None,
+    ) -> bool:
+        """Lightweight non-spinning watch loop waiting for next quest/level/UI transition."""
+        with self._lock:
+            self._watching = True
+        self._set_state("watching", "Жду следующее задание…")
+        if self.overlay is not None:
+            self.overlay.set_status("Жду следующее задание…", action="WATCH")
+        self._trace("WATCH", f"entering watch loop (timeout={max_wait_s:.1f}s, poll={poll_s:.2f}s)")
+        base_dhash = getattr(baseline_frame, "dhash", None)
+        deadline = time.monotonic() + max(0.1, float(max_wait_s))
+        eff_poll = max(0.05, min(2.5, float(poll_s)))
+        edge, q = self.config.scout_profile()
+        armed_here = False
+        try:
+            # Physical mouse override, Esc, Stop, exit_session, or "Невада" abort watching immediately!
+            if guard is not None:
+                try:
+                    guard.arm()
+                    armed_here = True
+                except Exception:
+                    pass
+            while time.monotonic() < deadline and not self._shutdown_event.is_set():
+                if self._steer_event.is_set():
+                    return True
+                rem = deadline - time.monotonic()
+                if self._abort_event.wait(min(eff_poll, max(0.02, rem))):
+                    return bool(self._steer_event.is_set())
+                if self._shutdown_event.is_set():
+                    return False
+                if self._steer_event.is_set():
+                    return True
+                try:
+                    cand = self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
+                except Exception:
+                    continue
+                if bool(getattr(cand, "changed", False)):
+                    d_score = float(getattr(cand, "diff_score", 0.0))
+                    c_hash = getattr(cand, "dhash", None)
+                    hash_jump = (
+                        isinstance(base_dhash, int)
+                        and isinstance(c_hash, int)
+                        and (c_hash ^ base_dhash).bit_count() > 3
+                    )
+                    if hash_jump or d_score > 6.0:
+                        self._trace("WATCH", f"screen changed (mse={d_score:.1f}, hash_jump={hash_jump}) — resuming")
+                        if settle_s > 0 and self._abort_event.wait(settle_s):
+                            return bool(self._steer_event.is_set())
+                        return True
+            self._trace("WATCH", f"timeout after {max_wait_s:.1f}s with no new screen change")
+            return False
+        finally:
+            if armed_here and guard is not None:
+                try:
+                    guard.disarm()
+                except Exception:
+                    pass
+            with self._lock:
+                self._watching = False
+
+    def _wait_for_steer_final(self, timeout_s: float = 2.5) -> None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline and not self._shutdown_event.is_set():
+            with self._lock:
+                if self._steer_queue or not self._active_goal:
+                    return
+            time.sleep(0.03)
+
+    # ── Action execution ──────────────────────────────────────────────────────
+
+    def _handle_ask(self, action: DslAction, frame: CaptureFrame | None, reason: str) -> None:
+        with self._lock:
+            self._pending_confirm = _PendingConfirmation(action=action, frame=frame, reason=reason)
+        self.bus.emit(SafetyPromptEvent(action=action, reason=reason, risk="medium"))
+        if self.overlay is not None:
+            self.overlay.set_state("paused", "Нужно подтверждение")
+            self.overlay.show_bubble(
+                f"{reason}\nСкажи «да» или «нет».",
+                status="Подтверди",
+                action="PAUSE",
+                streaming=False,
+                ttl_s=15.0,
+            )
+
+    def _execute_action(
+        self,
+        action: DslAction,
+        frame: CaptureFrame | None,
+        *,
+        confirmed: bool,
+        step_state: dict[str, Any] | None = None,
+    ) -> bool:
+        p1, p2 = (resolve_action_coords(action, frame) if frame is not None else (None, None))
+        active_title = getattr(frame, "foreground_title", "") if frame is not None else ""
+        decision = self.safety.evaluate(
+            action,
+            frame=frame,
+            screen_point=p1,
+            screen_point2=p2,
+            active_window_title=active_title,
+            last_say=self._last_say_text,
+            confirmed=confirmed,
+        )
+        if not decision.allowed:
+            self._trace("SKIP", f"{action.verb} blocked: {decision.reason}")
+            if decision.needs_confirm:
+                self._handle_ask(action, frame, decision.reason)
+            else:
+                if self.overlay is not None:
+                    self.overlay.set_status(decision.reason, action="STOP")
+            return False
+
+        verb = action.verb
+
+        if verb == "MOVE":
+            if p1 is None:
+                return False
+            self._dodge_hud_point(p1[0], p1[1])
+            # Pace sequential MOVE waypoints so figure-8 / curve paths draw smoothly instead of collapsing!
+            move_ms = 0 if self.config.cursor_glide_ms == 0 else max(135, self.config.cursor_glide_ms)
+            if self.overlay is not None:
+                self.overlay.move_cursor(p1[0], p1[1], instant=False, trail=True)
+            if self.safety.mode == "guide":
+                self._trace("EXEC", f"MOVE guide ({p1[0]}, {p1[1]}) pace={move_ms}ms")
+                if move_ms > 0:
+                    self._abort_event.wait(move_ms / 1000.0)
+            else:
+                self._set_state("acting", "MOVE")
+                self._trace("EXEC", f"MOVE ({p1[0]}, {p1[1]}) dur={move_ms}ms")
+                self.input.move(p1[0], p1[1], duration_ms=move_ms, abort_event=self._abort_event)
+            self._note_step_action(step_state, f"MOVE {action.x} {action.y} ok")
+            self._record_action(f"MOVE {action.x} {action.y}")
+            return True
+
+        if verb == "POINT":
+            if p1 is None:
+                return False
+            self._set_state("guiding", action.text or "Показываю")
+            if self.overlay is not None:
+                self.overlay.move_cursor(p1[0], p1[1], instant=False, trail=True)
+                self.overlay.show_ring(
+                    p1[0],
+                    p1[1],
+                    radius=34.0,
+                    label=action.text or None,
+                    ttl_s=max(5.0, self.config.bubble_fade_after_s),
+                    show_arrow=True,
+                )
+                self.overlay.set_status("Показываю", action="POINT")
+            self._record_action(f"POINT {action.x} {action.y} {action.text}".strip())
+            return True
+
+        if verb == "BOX":
+            if p1 is None or p2 is None:
+                return False
+            self._set_state("guiding", action.text or "Область")
+            cx = (p1[0] + p2[0]) * 0.5
+            cy = (p1[1] + p2[1]) * 0.5
+            if self.overlay is not None:
+                self.overlay.move_cursor(cx, cy, instant=False, trail=True)
+                self.overlay.show_highlight(
+                    (p1[0], p1[1], p2[0], p2[1]),
+                    label=action.text or None,
+                    ttl_s=max(5.0, self.config.bubble_fade_after_s),
+                    show_arrow=True,
+                )
+                self.overlay.set_status("Показываю", action="GUIDE")
+            self._record_action(f"BOX {action.x} {action.y} {action.x2} {action.y2}")
+            return True
+
+        if verb == "WAIT":
+            ms = max(0, min(2000, action.delta))
+            self._abort_event.wait(ms / 1000.0)
+            self._note_step_action(step_state, f"WAIT {ms}ms ok")
+            return True
+
+        # Batched fast animation timings: crisp 1st action, blazing follow-up actions (-75% sleep tax!)
+        is_batched = step_state is not None and int(step_state.get("actions", 0)) > 0
+        glide_ms = (
+            0 if self.config.cursor_glide_ms == 0
+            else (min(22, self.config.cursor_glide_ms) if is_batched else self.config.cursor_glide_ms)
+        )
+        drag_ms = 0 if self.config.cursor_glide_ms == 0 else (45 if is_batched else 140)
+        scroll_ms = 0 if self.config.cursor_glide_ms == 0 else (25 if is_batched else 60)
+
+        if verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK"):
+            if p1 is None:
+                return False
+            btn = (
+                "triple"
+                if verb == "TCLICK"
+                else "double"
+                if verb == "DCLICK"
+                else "right"
+                if verb == "RCLICK"
+                else action.button
+            )
+            chip = "TRIPLE" if btn == "triple" else "DOUBLE" if btn == "double" else "RCLICK" if btn == "right" else "CLICK"
+            self._set_state("acting", chip)
+            self._dodge_hud_point(p1[0], p1[1])
+            self._set_hud_passthrough(True)
+            if self.overlay is not None:
+                self.overlay.move_cursor(p1[0], p1[1], instant=is_batched, trail=not is_batched)
+                self.overlay.set_status("Действие", action=chip)
+            clear_last_input_error()
+            try:
+                if btn == "triple":
+                    self._trace("EXEC", f"TCLICK ({p1[0]}, {p1[1]}) glide={glide_ms}ms")
+                    self.input.triple_click(
+                        p1[0], p1[1], duration_ms=glide_ms, abort_event=self._abort_event
+                    )
+                    if step_state is not None:
+                        step_state["slow_settle"] = True
+                    self._note_step_action(step_state, f"TCLICK {action.x} {action.y} ok")
+                elif btn == "double":
+                    self._trace("EXEC", f"DCLICK ({p1[0]}, {p1[1]}) glide={glide_ms}ms")
+                    self.input.double_click(
+                        p1[0], p1[1], duration_ms=glide_ms, abort_event=self._abort_event
+                    )
+                    if step_state is not None:
+                        step_state["slow_settle"] = True
+                    self._note_step_action(step_state, f"DCLICK {action.x} {action.y} ok")
+                elif btn == "right":
+                    self._trace("EXEC", f"RCLICK ({p1[0]}, {p1[1]}) glide={glide_ms}ms")
+                    self.input.right_click(
+                        p1[0], p1[1], duration_ms=glide_ms, abort_event=self._abort_event
+                    )
+                    self._note_step_action(step_state, f"RCLICK {action.x} {action.y} ok")
+                else:
+                    # Debounce consecutive same-coordinate single clicks so Windows doesn't treat them as double-click (#74)
+                    if step_state is not None:
+                        prev_c = step_state.get("last_click")
+                        if prev_c is not None:
+                            lx, ly, lbtn, lts = prev_c
+                            if lbtn == btn and (p1[0] - lx) ** 2 + (p1[1] - ly) ** 2 <= 64:
+                                rem = 0.115 - (time.perf_counter() - lts)
+                                if rem > 0 and self._abort_event.wait(rem):
+                                    return False
+                    self._trace("EXEC", f"CLICK {btn} ({p1[0]}, {p1[1]}) glide={glide_ms}ms")
+                    self.input.click(
+                        p1[0],
+                        p1[1],
+                        button=btn,
+                        duration_ms=glide_ms,
+                        abort_event=self._abort_event,
+                    )
+                    if step_state is not None:
+                        step_state["last_click"] = (p1[0], p1[1], btn, time.perf_counter())
+                    self._note_step_action(step_state, f"CLICK {action.x} {action.y} ok")
+            finally:
+                self._set_hud_passthrough(False)
+            if self._abort_event.is_set():
+                return False
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error(chip, inp_err, step_state)
+                return False
+            if self.overlay is not None:
+                self.overlay.trigger_click(p1[0], p1[1], button="double" if btn == "triple" else btn, label=chip)
+            self._record_action(f"{chip} {action.x} {action.y}")
+            return True
+
+        if verb == "DRAG":
+            if p1 is None or p2 is None:
+                return False
+            self._set_state("acting", "DRAG")
+            self._dodge_hud_rect(p1[0], p1[1], p2[0], p2[1])
+            self._set_hud_passthrough(True)
+            if self.overlay is not None:
+                self.overlay.move_cursor(p1[0], p1[1], instant=is_batched, trail=not is_batched)
+                self.overlay.set_dragging(True)
+                self.overlay.set_status("Перетаскиваю", action="DRAG")
+            clear_last_input_error()
+            try:
+                self._trace("EXEC", f"DRAG ({p1[0]},{p1[1]})->({p2[0]},{p2[1]}) glide={glide_ms}ms drag={drag_ms}ms")
+                self.input.drag(
+                    p1[0],
+                    p1[1],
+                    p2[0],
+                    p2[1],
+                    move_duration_ms=glide_ms,
+                    drag_duration_ms=drag_ms,
+                    abort_event=self._abort_event,
+                )
+                if self.overlay is not None:
+                    self.overlay.move_cursor(p2[0], p2[1], instant=is_batched, trail=not is_batched)
+            finally:
+                self._set_hud_passthrough(False)
+                if self.overlay is not None:
+                    self.overlay.set_dragging(False)
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error("DRAG", inp_err, step_state)
+                return False
+            self._note_step_action(step_state, f"DRAG {action.x} {action.y}->{action.x2} {action.y2} ok")
+            self._record_action(f"DRAG {action.x} {action.y}->{action.x2} {action.y2}")
+            return True
+
+        if verb in ("CIRCLE", "INFINITY"):
+            if p1 is None or action.radius is None or frame is None:
+                return False
+            # `r` is normalized to screen HEIGHT so a circle is mathematically round on 16:9!
+            radius_px = (
+                max(1, int(round(action.radius * frame.orig_height / 1000.0)))
+                if action.coord_mode == "norm"
+                else max(1, int(action.radius))
+            )
+            rx = int(round(radius_px * 1.45)) if verb == "INFINITY" else radius_px
+            ry = int(round(radius_px * 0.95 * 0.5)) if verb == "INFINITY" else radius_px
+            self._dodge_hud_rect(p1[0] - rx, p1[1] - ry, p1[0] + rx, p1[1] + ry)
+            hold = bool(action.hold)
+            dur_ms = 0 if self.config.cursor_glide_ms == 0 else (850 if verb == "CIRCLE" else 950)
+            on_pt = (
+                (lambda px, py: self.overlay.move_cursor(px, py, instant=True, trail=True))
+                if self.overlay is not None
+                else None
+            )
+            if self.safety.mode == "guide" and not hold:
+                # Visual overlay trace only (never steals OS cursor in GUIDE mode)
+                self._trace("EXEC", f"{verb} guide ({p1[0]},{p1[1]}) r={radius_px}px")
+                pts_n = 48
+                pace_s = (dur_ms / 1000.0) / pts_n if dur_ms > 0 else 0.0
+                for i in range(pts_n + 1):
+                    if self._abort_event.is_set():
+                        break
+                    t = (2.0 * math.pi * i) / pts_n
+                    if verb == "CIRCLE":
+                        px = int(round(p1[0] + radius_px * math.cos(t)))
+                        py = int(round(p1[1] + radius_px * math.sin(t)))
+                    else:
+                        px = int(round(p1[0] + radius_px * 1.45 * math.sin(t)))
+                        py = int(round(p1[1] + radius_px * 0.95 * math.sin(2.0 * t) * 0.5))
+                    if on_pt is not None:
+                        on_pt(px, py)
+                    if pace_s > 0 and self._abort_event.wait(pace_s):
+                        break
+                self._note_step_action(step_state, f"{verb} {action.x} {action.y} r={action.radius} move ok")
+                return True
+
+            self._set_state("acting", verb)
+            if hold:
+                self._set_hud_passthrough(True)
+            if self.overlay is not None:
+                self.overlay.set_dragging(hold)
+                self.overlay.set_status("Рисую круг" if verb == "CIRCLE" else "Веду ∞", action="DRAG" if hold else "MOVE")
+            clear_last_input_error()
+            try:
+                self._trace("EXEC", f"{verb} ({p1[0]},{p1[1]}) r={radius_px}px hold={hold} dur={dur_ms}ms")
+                if verb == "CIRCLE":
+                    self.input.drag_circle(
+                        p1[0], p1[1], radius_px,
+                        duration_ms=dur_ms, hold=hold,
+                        abort_event=self._abort_event, on_point=on_pt,
+                    )
+                else:
+                    self.input.drag_infinity(
+                        p1[0], p1[1], radius_px,
+                        duration_ms=dur_ms, hold=hold,
+                        abort_event=self._abort_event, on_point=on_pt,
+                    )
+            finally:
+                if hold:
+                    self._set_hud_passthrough(False)
+                if self.overlay is not None:
+                    self.overlay.set_dragging(False)
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error(verb, inp_err, step_state)
+                return False
+            self._note_step_action(step_state, f"{verb} {action.x} {action.y} r={action.radius} {'drag' if hold else 'move'} ok")
+            self._record_action(f"{verb} {action.x} {action.y} r={action.radius}")
+            return True
+
+        if verb == "PATH":
+            if frame is None or len(action.points) < 2:
+                return False
+            screen_pts = [resolve_point_to_screen(px, py, frame, action.coord_mode) for px, py in action.points]
+            xs = [p[0] for p in screen_pts]
+            ys = [p[1] for p in screen_pts]
+            self._dodge_hud_rect(min(xs), min(ys), max(xs), max(ys))
+            hold = bool(action.hold)
+            dur_ms = 0 if self.config.cursor_glide_ms == 0 else max(350, min(1800, 120 * len(screen_pts)))
+            on_pt = (
+                (lambda px, py: self.overlay.move_cursor(px, py, instant=True, trail=True))
+                if self.overlay is not None
+                else None
+            )
+            if self.safety.mode == "guide" and not hold:
+                self._trace("EXEC", f"PATH guide {len(screen_pts)} pts")
+                pace_s = (dur_ms / 1000.0) / max(1, len(screen_pts) - 1) if dur_ms > 0 else 0.0
+                for px, py in screen_pts:
+                    if self._abort_event.is_set():
+                        break
+                    if on_pt is not None:
+                        on_pt(px, py)
+                    if pace_s > 0 and self._abort_event.wait(pace_s):
+                        break
+                self._note_step_action(step_state, f"PATH {len(screen_pts)}pts move ok")
+                return True
+
+            self._set_state("acting", "PATH")
+            if hold:
+                self._set_hud_passthrough(True)
+            if self.overlay is not None:
+                self.overlay.set_dragging(hold)
+                self.overlay.set_status("Веду траекторию", action="DRAG" if hold else "MOVE")
+            clear_last_input_error()
+            try:
+                self._trace("EXEC", f"PATH {len(screen_pts)} pts hold={hold} dur={dur_ms}ms")
+                self.input.drag_path(
+                    screen_pts, hold=hold, duration_ms=dur_ms,
+                    abort_event=self._abort_event, on_point=on_pt,
+                )
+            finally:
+                if hold:
+                    self._set_hud_passthrough(False)
+                if self.overlay is not None:
+                    self.overlay.set_dragging(False)
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error("PATH", inp_err, step_state)
+                return False
+            self._note_step_action(step_state, f"PATH {len(screen_pts)}pts {'drag' if hold else 'move'} ok")
+            self._record_action(f"PATH {len(screen_pts)}pts")
+            return True
+
+        if verb == "SCROLL":
+            self._set_state("acting", "SCROLL")
+            sx, sy = (p1[0], p1[1]) if p1 is not None else (None, None)
+            if sx is not None and sy is not None:
+                self._dodge_hud_point(sx, sy)
+            self._set_hud_passthrough(True)
+            if self.overlay is not None and sx is not None and sy is not None:
+                self.overlay.move_cursor(sx, sy, instant=is_batched, trail=not is_batched)
+                self.overlay.set_status("Прокручиваю", action="SCROLL")
+            self._trace("EXEC", f"SCROLL dy={action.delta or -3}")
+            clear_last_input_error()
+            try:
+                self.input.scroll(
+                    action.delta or -3,
+                    x=sx,
+                    y=sy,
+                    duration_ms=scroll_ms,
+                    abort_event=self._abort_event,
+                )
+            finally:
+                self._set_hud_passthrough(False)
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error("SCROLL", inp_err, step_state)
+                return False
+            self._note_step_action(step_state, f"SCROLL {action.delta or -3} ok")
+            self._record_action(f"SCROLL {action.delta}")
+            return True
+
+        if verb == "TYPE":
+            self._set_state("acting", "TYPE")
+            self._restore_hud_focus()
+            if self.overlay is not None:
+                self.overlay.set_status("Печатаю", action="TYPE")
+            t_summary = self._summarize_typed_text(action.text)
+            self._trace("EXEC", t_summary)
+            clear_last_input_error()
+            self.input.type_text(action.text)
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error("TYPE", inp_err, step_state)
+                return False
+            self._note_step_action(step_state, f"{t_summary} ok")
+            self._record_action(t_summary)
+            return True
+
+        if verb == "KEY":
+            self._set_state("acting", "HOTKEY")
+            self._restore_hud_focus()
+            if self.overlay is not None:
+                self.overlay.set_status(action.text, action="HOTKEY")
+            self._trace("EXEC", f"KEY {action.text}")
+            clear_last_input_error()
+            self.input.hotkey(action.text)
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error("KEY", inp_err, step_state)
+                return False
+            self._note_step_action(step_state, f"KEY {action.text} ok")
+            if step_state is not None:
+                toks = _hotkey_tokens(action.text)
+                if toks in _INTERMEDIATE_HOTKEYS:
+                    pure_desktop = toks in (frozenset({"win", "d"}), frozenset({"win", "m"})) and _is_pure_show_desktop_prompt(
+                        str(step_state.get("user_prompt", ""))
+                    )
+                    if not pure_desktop:
+                        step_state["force_continue"] = True
+                    step_state["slow_settle"] = True
+            self._record_action(f"KEY {action.text}")
+            return True
+
+        if verb == "VOL":
+            audio = getattr(self.engine, "audio", None)
+            if audio is None:
+                return False
+            self._set_state("acting", "VOL")
+            tok = action.text.strip().lower()
+            if tok == "up":
+                audio.adjust_volume(10)
+            elif tok == "down":
+                audio.adjust_volume(-10)
+            elif tok == "mute":
+                audio.set_mute(True)
+            elif tok == "unmute":
+                audio.set_mute(False)
+            elif tok == "toggle":
+                st = audio.status()
+                audio.set_mute(not st.muted)
+            elif tok.startswith(("+", "-")):
+                audio.adjust_volume(int(tok))
+            else:
+                audio.set_volume(int(tok))
+            if self.overlay is not None:
+                self.overlay.set_status(f"Громкость: {tok}", action="VOL")
+            self._note_step_action(step_state, f"VOL {tok} ok")
+            self._record_action(f"VOL {tok}")
+            return True
+
+        if verb == "LAUNCH":
+            target, args = _split_launch_command(action.text)
+            if not target:
+                return False
+            self._set_state("acting", "LAUNCH")
+            if self.overlay is not None:
+                self.overlay.set_status("Запускаю", action="LAUNCH")
+            before_fg = self._safe_fg_hwnd()
+            self._trace("EXEC", f"LAUNCH target={target!r} args={args!r}")
+            res = self.input.launch(target, args)
+            ok = True if not isinstance(res, dict) else bool(res.get("ok", False))
+            if not ok:
+                code = res.get("code") if isinstance(res, dict) else "?"
+                err = f"LAUNCH failed (code={code}): {target} {args}".strip()
+                self._trace("ERR", err)
+                if self.overlay is not None:
+                    self.overlay.set_status("Не удалось открыть", action="STOP")
+                self._note_step_action(step_state, f"LAUNCH {target[:24]} err")
+                if step_state is not None:
+                    step_state["last_error"] = err
+                    step_state["force_continue"] = True
+                return False
+            if self.config.settle_delay_ms > 0:
+                self._wait_for_new_window(before_fg, timeout_s=1.2)
+            self._note_step_action(step_state, f"LAUNCH {target[:24]} ok")
+            if step_state is not None:
+                step_state["slow_settle"] = True
+            self._record_action(f"LAUNCH {target[:32]}")
+            return True
+
+        if verb == "FOCUS":
+            self._set_state("acting", "FOCUS")
+            if self.overlay is not None:
+                self.overlay.set_status("Фокус", action="FOCUS")
+            self._trace("EXEC", f"FOCUS {action.text!r}")
+            ok_focus = self.input.focus_window(action.text)
+            if ok_focus is False:
+                err = f"FOCUS failed: окно «{action.text}» не найдено"
+                self._trace("ERR", err)
+                if self.overlay is not None:
+                    self.overlay.set_status("Окно не найдено", action="STOP")
+                self._note_step_action(step_state, f"FOCUS {action.text[:20]} err")
+                if step_state is not None:
+                    step_state["last_error"] = err
+                    step_state["force_continue"] = True
+                return False
+            self._note_step_action(step_state, f"FOCUS {action.text[:20]} ok")
+            if step_state is not None:
+                step_state["slow_settle"] = True
+            self._record_action(f"FOCUS {action.text[:32]}")
+            return True
+
+        return False
+
+    def _surface_input_error(self, chip: str, inp_err: dict[str, Any], step_state: dict[str, Any] | None) -> None:
+        msg = str(inp_err.get("message") or "SendInput failed")
+        ui_msg = "Нужны права админа (UIPI)" if inp_err.get("uipi_blocked") else "Ошибка ввода"
+        self._trace("ERR", f"{chip}: {msg}")
+        if self.overlay is not None:
+            self.overlay.set_status(ui_msg, action="STOP")
+        self._note_step_action(step_state, f"{chip} err")
+        if step_state is not None:
+            step_state["last_error"] = f"{chip}: {msg}"
+            # Do not blindly retry UIPI-blocked elevated windows in a tight loop.
+            if not inp_err.get("uipi_blocked"):
+                step_state["force_continue"] = True
+
+    @staticmethod
+    def _summarize_typed_text(text: str) -> str:
+        """Keep char count + head/tail so the model never re-types thinking text was cut off (#63)."""
+        n = len(text)
+        if n > 28:
+            return f"TYPE ({n} симв: '{text[:14]}…{text[-10:]}')"
+        return f"TYPE ({n} симв: '{text}')"
+
+    def _set_hud_passthrough(self, active: bool) -> None:
+        if self.overlay is None:
+            return
+        fn = getattr(self.overlay, "set_hud_passthrough_dim", None)
+        if callable(fn):
+            try:
+                fn(bool(active))
+                return
+            except Exception:
+                pass
+        fn2 = getattr(self.overlay, "set_hud_click_through", None)
+        if callable(fn2):
+            try:
+                fn2(bool(active))
+            except Exception:
+                pass
+
+    def _dodge_hud_point(self, x: float, y: float) -> None:
+        if self.overlay is None:
+            return
+        fn = getattr(self.overlay, "dodge_hud_for_point", None)
+        if callable(fn):
+            try:
+                fn(x, y)
+            except Exception:
+                pass
+
+    def _dodge_hud_rect(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        if self.overlay is None:
+            return
+        fn = getattr(self.overlay, "dodge_hud_for_rect", None)
+        if callable(fn):
+            try:
+                fn(x1, y1, x2, y2)
+            except Exception:
+                pass
+
+    def _restore_hud_focus(self) -> None:
+        if self.overlay is None:
+            return
+        fn = getattr(self.overlay, "restore_hud_focus", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _note_step_action(step_state: dict[str, Any] | None, summary: str) -> None:
+        if step_state is None:
+            return
+        step_state["last_action"] = summary
+        lst = step_state.get("executed_list")
+        if isinstance(lst, list):
+            lst.append(summary)
+
+    def _safe_fg_hwnd(self) -> int:
+        try:
+            fg = self.input.get_foreground_window()
+            return int(getattr(fg, "hwnd", 0)) if fg is not None else 0
+        except Exception:
+            return 0
+
+    def _wait_for_new_window(self, prev_hwnd: int, timeout_s: float = 1.2) -> None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline and not self._abort_event.is_set():
+            if self._abort_event.wait(0.1):
+                return
+            cur = self._safe_fg_hwnd()
+            if cur and cur != prev_hwnd:
+                return
+
+    def _record_action(self, summary: str) -> None:
+        self._recent_actions.append(summary)
+
+    def _set_state(self, state: AgentState, status_text: str = "") -> None:
+        if self.overlay is not None:
+            self.overlay.set_state(state, status_text if status_text else None)
+        self.bus.emit(AgentStateEvent(state=state, mode=self.safety.mode, status_text=status_text))
