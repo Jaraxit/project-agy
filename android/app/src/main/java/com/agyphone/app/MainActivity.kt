@@ -19,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,7 @@ import com.agyphone.app.data.AppUpdater
 import com.agyphone.app.data.BridgeRepository
 import com.agyphone.app.data.CallPhase
 import com.agyphone.app.data.ConnectionState
+import com.agyphone.app.data.PendingImage
 import com.agyphone.app.data.PrefsStore
 import com.agyphone.app.data.ReadinessItem
 import com.agyphone.app.data.ReadinessLevel
@@ -54,38 +56,54 @@ class MainActivity : ComponentActivity() {
     private var showSettings by mutableStateOf(false)
     private var isDictating by mutableStateOf(false)
     private var permissionRevision by mutableStateOf(0)
-    private var pendingImageBytes by mutableStateOf<ByteArray?>(null)
-    private var pendingImageBase64 by mutableStateOf<String?>(null)
+    private var pendingImages by mutableStateOf<List<PendingImage>>(emptyList())
 
     private val imagePickerLauncher = registerForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri == null) return@registerForActivityResult
+        ActivityResultContracts.PickMultipleVisualMedia(6)
+    ) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        val maxSlots = (6 - pendingImages.size).coerceAtLeast(0)
+        if (maxSlots == 0) {
+            Toast.makeText(this, stringsForLang(prefsStore.load().appLanguage).maxImagesToast, Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        val toRead = uris.take(maxSlots)
         Thread {
-            val encoded = runCatching {
-                val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-                val orig = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
-                val maxSide = 1280
-                val scale = minOf(1f, maxSide.toFloat() / maxOf(orig.width, orig.height).coerceAtLeast(1))
-                val bmp = if (scale < 0.99f) {
-                    Bitmap.createScaledBitmap(
-                        orig,
-                        (orig.width * scale).toInt().coerceAtLeast(1),
-                        (orig.height * scale).toInt().coerceAtLeast(1),
-                        true
+            val encodedList = mutableListOf<PendingImage>()
+            for (uri in toRead) {
+                val item = runCatching {
+                    val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                    val orig = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
+                    val maxSide = 1280
+                    val scale = minOf(1f, maxSide.toFloat() / maxOf(orig.width, orig.height).coerceAtLeast(1))
+                    val bmp = if (scale < 0.99f) {
+                        Bitmap.createScaledBitmap(
+                            orig,
+                            (orig.width * scale).toInt().coerceAtLeast(1),
+                            (orig.height * scale).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else orig
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    val bytes = out.toByteArray()
+                    if (bmp !== orig) bmp.recycle()
+                    orig.recycle()
+                    PendingImage(
+                        id = UUID.randomUUID().toString(),
+                        bytes = bytes,
+                        base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                        mime = "image/jpeg"
                     )
-                } else orig
-                val out = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                val bytes = out.toByteArray()
-                if (bmp !== orig) bmp.recycle()
-                orig.recycle()
-                bytes to Base64.encodeToString(bytes, Base64.NO_WRAP)
-            }.getOrNull()
+                }.getOrNull()
+                if (item != null) encodedList.add(item)
+            }
             runOnUiThread {
-                if (encoded != null) {
-                    pendingImageBytes = encoded.first
-                    pendingImageBase64 = encoded.second
+                if (encodedList.isNotEmpty()) {
+                    pendingImages = (pendingImages + encodedList).take(6)
+                    if (uris.size > maxSlots) {
+                        Toast.makeText(this, stringsForLang(prefsStore.load().appLanguage).maxImagesToast, Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     Toast.makeText(this, "Не удалось прочитать изображение", Toast.LENGTH_SHORT).show()
                 }
@@ -232,7 +250,7 @@ class MainActivity : ComponentActivity() {
                         streamingText = streamingText,
                         agentStatus = agentStatus,
                         isDictating = isDictating,
-                        pendingImageBytes = pendingImageBytes,
+                        pendingImages = pendingImages,
                         needsCallReadinessFix = needsFix,
                         updateState = updateState,
                         onInstallUpdate = handleInstallUpdate,
@@ -250,31 +268,37 @@ class MainActivity : ComponentActivity() {
                             BridgeConnectionService.updateRemoteSettings(this, pcSilent = nextSilent)
                         },
                         onSendMessage = { text ->
-                            val imgB64 = pendingImageBase64
+                            val imgs = pendingImages
+                            val s = stringsForLang(settings.appLanguage)
                             val sendText = text.ifBlank {
-                                if (imgB64 != null) stringsForLang(settings.appLanguage).imageAttachedFallback else ""
+                                when (imgs.size) {
+                                    0 -> ""
+                                    1 -> s.imageAttachedFallback
+                                    else -> s.multiImageFallback(imgs.size)
+                                }
                             }
-                            if (sendText.isNotBlank() || imgB64 != null) {
+                            if (sendText.isNotBlank() || imgs.isNotEmpty()) {
                                 BridgeConnectionService.sendChat(
                                     this,
                                     sendText,
                                     fromVoice = false,
                                     target = settings.selectedTarget,
-                                    imageBase64 = imgB64,
-                                    imageMime = "image/jpeg"
+                                    images = imgs.map { it.base64 to it.mime }
                                 )
-                                pendingImageBytes = null
-                                pendingImageBase64 = null
+                                pendingImages = emptyList()
                             }
                         },
                         onPickImage = {
-                            imagePickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            if (pendingImages.size >= 6) {
+                                Toast.makeText(this, stringsForLang(settings.appLanguage).maxImagesToast, Toast.LENGTH_SHORT).show()
+                            } else {
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
                         },
-                        onClearImage = {
-                            pendingImageBytes = null
-                            pendingImageBase64 = null
+                        onRemoveImage = { imgId ->
+                            pendingImages = pendingImages.filterNot { it.id == imgId }
                         },
                         onToggleDictation = { toggleChatDictation() },
                         onStartCall = {

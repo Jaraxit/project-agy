@@ -511,11 +511,20 @@
       ? `<img class="thumb" src="data:image/jpeg;base64,${msg.screenshotBase64}" alt="screen" />`
       : "";
     let attachHtml = "";
-    if (msg.attachmentUrl) {
-      const aUrl = esc(withTokenUrl(msg.attachmentUrl));
-      attachHtml = String(msg.mediaType || "").includes("gif") || String(msg.attachmentUrl).toLowerCase().endsWith(".gif")
-        ? `<img class="thumb" src="${aUrl}" alt="timelapse" />`
-        : `<video class="thumb" controls muted playsinline preload="metadata" src="${aUrl}" style="max-width:100%;border-radius:8px;margin-top:8px"></video>`;
+    const atts = Array.isArray(msg.attachments) && msg.attachments.length > 0
+      ? msg.attachments
+      : (msg.attachmentUrl ? [{ url: msg.attachmentUrl, mediaType: msg.mediaType || "" }] : []);
+    if (atts.length > 0) {
+      const parts = atts.map((att) => {
+        const rawUrl = String(att.url || "");
+        const aUrl = esc(withTokenUrl(rawUrl));
+        const mt = String(att.mediaType || "").toLowerCase();
+        const isVideo = mt.startsWith("video/") || rawUrl.toLowerCase().endsWith(".mp4") || rawUrl.includes("/api/timelapses/");
+        return isVideo
+          ? `<video class="thumb" controls muted playsinline preload="metadata" src="${aUrl}" style="max-width:100%;border-radius:8px;margin-top:8px"></video>`
+          : `<a href="${aUrl}" target="_blank" rel="noopener"><img class="thumb" src="${aUrl}" alt="attachment" style="max-width:140px;max-height:140px;object-fit:cover;border-radius:8px;margin-top:6px" /></a>`;
+      });
+      attachHtml = `<div style="display:flex;flex-wrap:wrap;gap:6px">${parts.join("")}</div>`;
     }
     const shownText = (msg.role === "user" && (msg.fromVoice || msg.masked)) ? t("voice_msg") : msg.text;
     div.innerHTML = `<div class="msg-meta">${esc(msg.chain_label || msg.sender || msg.role)} · ${time}</div><div>${esc(shownText)}</div>${imgHtml}${attachHtml}`;

@@ -4,6 +4,38 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.8] - 2026-12-26
+
+### Fixed
+- **AgyPhone Timelapse Playback & External Sharing (`ChatScreen.kt`, `file_paths.xml`, `AgyPhone 2.2.8`, `versionCode=22`):**
+  - Replaced detached `MediaController` (which floated outside `AlertDialog` at the bottom of the screen) with clean inline Compose controls inside the dialog (Play/Pause, seekbar `Slider`, clock, Restart).
+  - Downloads MP4 timelapses once via authenticated `OkHttpClient` (`Authorization: Bearer`) into `cacheDir/timelapses/` for instant offline-capable local playback.
+  - Added `<cache-path>` entries for `timelapses/` and `images/` in `res/xml/file_paths.xml` and switched **Open externally** to `FileProvider` `content://` URIs with `FLAG_GRANT_READ_URI_PERMISSION`, eliminating the `"Нет подключения к интернету"` error when launching external video players.
+- **Frozen 1-Frame `10s` Timelapses & Smart Recall (`agydive/timelapse.py`, `agydive/facade.py`, `bridge/server.py`):**
+  - Added H.264 `baseline` level `3.1` + 1s GOP (`-g 24 -keyint_min 24 -movflags +faststart`) for reliable Android MediaCodec seeking.
+  - Raised `TimelapseRecorder(max_frames=120)` and captured a post-action `DONE` frame on single-step tasks so they produce a real before → after clip.
+  - Skipped generating/overwriting `_last_timelapse` on pure `DONE` runs without real actions (e.g. `"Нет записи таймлапса"`).
+  - Added smart timelapse recall in `bridge/server.py`: asking `AgyDive` to send/show the timelapse immediately returns the latest saved video instead of launching a pointless 1-step task.
+
+### Added
+- **Multi-Image Attachments in `AgyPhone` (up to 6 photos per message):**
+  - Switched `PickVisualMedia` → `PickMultipleVisualMedia(6)` with background JPEG compression (`1280px`, quality `80`), horizontal thumbnail strip with individual `✕` remove chips, count badge (`N/6`), `+` button, multi-image bubble grid, and full-screen in-app image preview with `FileProvider` external sharing.
+  - Extended `bridge/server.py` WS `chat_send` (`images[]`, keeping `imageBase64` backward compatibility), storing `attachments[]` and passing every image path into `Antigravity` / `Nevada` / `AgyDive` prompts (`read_file`).
+  - Updated `AgyHub` (`bridge/public/app.js`) to render `attachments[]` and `/api/uploads/` images as clickable thumbnails instead of `<video>`.
+- **Stronger Proactive `tester` & MCP Prompts:** Upgraded `bridge/agy_runner.py` (`build_agy_prompt` for both voice calls and chat), `mcp/ANTIGRAVITY_CALL_RULE.md`, `mcp/project_agy_mcp.py` (`SERVER_INSTRUCTIONS`), and `PROMPT_FOR_ANTIGRAVITY.md` to actively drive `tester`, `ui_tree`/`ui_action`, `pc_ocr`, `screen_wait_change`, `pc_run_admin`, `service_ctl`, `system_diag`, `active_context`, `shared_memory`, `pc_checkpoint`, `pc_toast`, and `check-limit`.
+
+---
+
+## [2.2.7] - 2026-12-26
+
+### Added
+- **In-App Timelapse Card & Single-Image Chat Attachments (`AgyPhone 2.2.7`, `versionCode=21`):** Parsed `attachmentUrl`, `mediaType`, `durationS`, and `steps` in `AgyPhone`, added `PickVisualMedia` single-image upload, added authorized `/api/uploads/{filename}` with traversal protection, and extended `AgyDive` timelapses to `10.0s`.
+
+### Fixed
+- Reverted accidental `prompt_text` substitution inside `_handle_call_speech` (`bridge/server.py`).
+
+---
+
 ## [2.2.6] - 2026-12-26
 
 ### Security

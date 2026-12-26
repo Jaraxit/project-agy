@@ -765,7 +765,7 @@ class AgyDiveController:
 
             # Track step count & Director Mode frames locally for exact return value
             step_counter = {"n": 0}
-            recorder = TimelapseRecorder(max_frames=36)
+            recorder = TimelapseRecorder(max_frames=120)
             self._timelapse_recorder = recorder
             orig_cb = self.app._on_step_callback
 
@@ -894,9 +894,30 @@ class AgyDiveController:
 
             tl_info: dict[str, Any] | None = None
             tl_frames = recorder.snapshot()
-            if tl_frames:
+            has_real_action = any(
+                str(tf.action_badge or "").strip().upper() not in ("", "DONE", "IDLE", "START")
+                for tf in tl_frames
+            )
+            if tl_frames and (has_real_action or len(tl_frames) >= 2):
+                # Ensure single-step tasks get a genuine before -> after transition frame.
+                if len(tl_frames) == 1:
+                    try:
+                        post_frame = self.app.engine.capture.capture_full()
+                        post_bytes = bytes(getattr(post_frame, "jpeg_bytes", b"") or b"")
+                        if post_bytes:
+                            recorder.record(
+                                post_bytes,
+                                step=max(2, steps_count + 1),
+                                total_steps=max(2, steps_count + 1),
+                                action_badge="DONE",
+                                target_norm=tl_frames[-1].target_norm,
+                                is_click=False,
+                            )
+                            tl_frames = recorder.snapshot()
+                    except Exception:
+                        pass
                 try:
-                    tl_info = render_timelapse(tl_frames, keep_latest=15)
+                    tl_info = render_timelapse(tl_frames, keep_latest=15, target_duration_s=10.0)
                 except Exception:
                     tl_info = None
             if tl_info is not None:

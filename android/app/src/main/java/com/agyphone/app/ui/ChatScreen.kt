@@ -1,10 +1,10 @@
 package com.agyphone.app.ui
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
-import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,19 +38,23 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,15 +63,19 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,10 +86,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URL
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -88,8 +103,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agyphone.app.data.ActorId
 import com.agyphone.app.data.ActorIdentity
+import com.agyphone.app.data.ChatAttachment
 import com.agyphone.app.data.ChatMessage
 import com.agyphone.app.data.ConnectionState
+import com.agyphone.app.data.PendingImage
 import com.agyphone.app.data.ServerRuntimeSettings
 import com.agyphone.app.data.UpdateState
 import com.agyphone.app.data.UpdateStatus
@@ -122,7 +139,7 @@ fun ChatScreen(
     streamingText: String,
     agentStatus: String,
     isDictating: Boolean,
-    pendingImageBytes: ByteArray? = null,
+    pendingImages: List<PendingImage> = emptyList(),
     needsCallReadinessFix: Boolean,
     updateState: UpdateState,
     onInstallUpdate: () -> Unit,
@@ -130,7 +147,7 @@ fun ChatScreen(
     onTogglePcSilent: () -> Unit,
     onSendMessage: (String) -> Unit,
     onPickImage: () -> Unit = {},
-    onClearImage: () -> Unit = {},
+    onRemoveImage: (String) -> Unit = {},
     onToggleDictation: () -> Unit,
     onStartCall: () -> Unit,
     onNewConversation: () -> Unit,
@@ -499,45 +516,82 @@ fun ChatScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                if (pendingImageBytes != null) {
-                    val previewBmp = remember(pendingImageBytes) {
-                        runCatching { BitmapFactory.decodeByteArray(pendingImageBytes, 0, pendingImageBytes.size)?.asImageBitmap() }.getOrNull()
-                    }
+                if (pendingImages.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 12.dp, end = 12.dp, top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(modifier = Modifier.size(58.dp)) {
-                            if (previewBmp != null) {
-                                Image(
-                                    bitmap = previewBmp,
-                                    contentDescription = s.attachImageCd,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(1.dp, targetAccent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                                )
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            items(pendingImages, key = { it.id }) { img ->
+                                val previewBmp = remember(img.id) {
+                                    runCatching {
+                                        BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size)?.asImageBitmap()
+                                    }.getOrNull()
+                                }
+                                Box(modifier = Modifier.size(58.dp)) {
+                                    if (previewBmp != null) {
+                                        Image(
+                                            bitmap = previewBmp,
+                                            contentDescription = s.attachImageCd,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(1.dp, targetAccent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.8f))
+                                            .clickable { onRemoveImage(img.id) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = s.removeImageCd,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.78f))
-                                    .clickable { onClearImage() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = s.removeImageCd,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp)
-                                )
+                            if (pendingImages.size < 6) {
+                                item(key = "add_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(58.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .border(1.dp, targetAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                            .clickable { onPickImage() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = s.attachImageCd,
+                                            tint = targetAccent,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
+                        Text(
+                            text = "${pendingImages.size}/6",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
                 Row(
@@ -562,18 +616,37 @@ fun ChatScreen(
 
                     Spacer(Modifier.width(6.dp))
 
-                    IconButton(
-                        onClick = onPickImage,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Image,
-                            contentDescription = s.attachImageCd,
-                            tint = targetAccent
-                        )
+                    Box {
+                        IconButton(
+                            onClick = onPickImage,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = s.attachImageCd,
+                                tint = targetAccent
+                            )
+                        }
+                        if (pendingImages.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .background(targetAccent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${pendingImages.size}",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.width(6.dp))
@@ -601,7 +674,7 @@ fun ChatScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = {
                             val t = inputText.trim()
-                            if (t.isNotEmpty() || pendingImageBytes != null) {
+                            if (t.isNotEmpty() || pendingImages.isNotEmpty()) {
                                 onSendMessage(t)
                                 inputText = ""
                             }
@@ -614,12 +687,12 @@ fun ChatScreen(
                     FilledIconButton(
                         onClick = {
                             val t = inputText.trim()
-                            if (t.isNotEmpty() || pendingImageBytes != null) {
+                            if (t.isNotEmpty() || pendingImages.isNotEmpty()) {
                                 onSendMessage(t)
                                 inputText = ""
                             }
                         },
-                        enabled = (inputText.isNotBlank() || pendingImageBytes != null) && connectionState == ConnectionState.CONNECTED,
+                        enabled = (inputText.isNotBlank() || pendingImages.isNotEmpty()) && connectionState == ConnectionState.CONNECTED,
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = targetAccent,
@@ -665,26 +738,268 @@ fun ChatScreen(
     }
 }
 
-private fun buildAuthedMediaUrl(activeHost: String, token: String, path: String): String {
+private val mediaHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+}
+
+private fun buildRawMediaUrl(activeHost: String, path: String): String {
     val cleanPath = path.trim()
-    val full = if (cleanPath.startsWith("http://", true) || cleanPath.startsWith("https://", true)) {
+    return if (cleanPath.startsWith("http://", true) || cleanPath.startsWith("https://", true)) {
         cleanPath
     } else {
         val base = if (activeHost.startsWith("http", true)) activeHost.trimEnd('/') else "http://${activeHost.trimEnd('/')}"
         "$base${if (cleanPath.startsWith("/")) cleanPath else "/$cleanPath"}"
     }
-    if (token.isBlank() || full.contains("token=")) return full
-    val sep = if (full.contains("?")) "&" else "?"
-    return "$full${sep}token=${URLEncoder.encode(token, "UTF-8")}"
+}
+
+private fun safeCacheFileName(pathOrUrl: String, fallbackExt: String): String {
+    val rawName = pathOrUrl.substringBefore("?").substringAfterLast("/").trim()
+    val safe = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    return if (safe.length >= 4 && safe.contains(".")) safe else "media_${pathOrUrl.hashCode().toUInt()}.$fallbackExt"
+}
+
+private fun downloadMediaToCache(
+    ctx: Context,
+    activeHost: String,
+    token: String,
+    pathOrUrl: String,
+    subdir: String,
+    fallbackExt: String
+): File? {
+    val dir = File(ctx.cacheDir, subdir).apply { mkdirs() }
+    val outFile = File(dir, safeCacheFileName(pathOrUrl, fallbackExt))
+    if (outFile.isFile && outFile.length() > 100L) return outFile
+    val url = buildRawMediaUrl(activeHost, pathOrUrl)
+    val reqBuilder = Request.Builder().url(url).get()
+    if (token.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $token")
+    return runCatching {
+        mediaHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val bytes = resp.body?.bytes() ?: return@use null
+            if (bytes.isEmpty()) return@use null
+            val tmp = File(dir, "${outFile.name}.tmp")
+            tmp.writeBytes(bytes)
+            tmp.renameTo(outFile)
+            outFile
+        }
+    }.getOrNull()
+}
+
+private fun shareCachedFileExternally(ctx: Context, file: File, mimeType: String) {
+    runCatching {
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+private fun formatMs(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return String.format(Locale.US, "%02d:%02d", m, s)
+}
+
+@Composable
+private fun TimelapsePlayerDialog(
+    ctx: Context,
+    activeHost: String,
+    pairingToken: String,
+    rawPath: String,
+    mediaType: String,
+    accentColor: Color,
+    onDismiss: () -> Unit
+) {
+    val s = LocalStrings.current
+    val scope = rememberCoroutineScope()
+    var cachedFile by remember(rawPath) { mutableStateOf<File?>(null) }
+    var loading by remember(rawPath) { mutableStateOf(true) }
+    var loadError by remember(rawPath) { mutableStateOf(false) }
+    var retryKey by remember(rawPath) { mutableIntStateOf(0) }
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var posMs by remember { mutableIntStateOf(0) }
+    var durMs by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(rawPath, activeHost, pairingToken, retryKey) {
+        loading = true
+        loadError = false
+        val file = withContext(Dispatchers.IO) {
+            downloadMediaToCache(ctx, activeHost, pairingToken, rawPath, "timelapses", "mp4")
+        }
+        cachedFile = file
+        loading = false
+        if (file == null) loadError = true
+    }
+
+    LaunchedEffect(videoViewRef, isPlaying, cachedFile) {
+        while (true) {
+            val vv = videoViewRef
+            if (vv != null && cachedFile != null) {
+                runCatching {
+                    val d = vv.duration
+                    if (d > 0) durMs = d
+                    posMs = vv.currentPosition.coerceIn(0, durMs.coerceAtLeast(1))
+                    isPlaying = vv.isPlaying
+                }
+            }
+            delay(150L)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0E0E13),
+        title = { Text(s.watchTimelapse, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                when {
+                    loading -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(180.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(color = accentColor, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(s.downloadingVideo, color = TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                    loadError || cachedFile == null -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(s.videoLoadError, color = WarnAmber, fontSize = 13.sp, textAlign = TextAlign.Center)
+                            TextButton(onClick = { retryKey++ }) {
+                                Text(s.retryBtn, color = accentColor, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    else -> {
+                        val file = cachedFile!!
+                        AndroidView(
+                            factory = { c ->
+                                VideoView(c).apply {
+                                    videoViewRef = this
+                                    setVideoURI(Uri.fromFile(file))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        durMs = mp.duration.coerceAtLeast(1)
+                                        start()
+                                        isPlaying = true
+                                    }
+                                    setOnErrorListener { _, _, _ ->
+                                        loadError = true
+                                        true
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black)
+                        )
+                        // Inline controls anchored cleanly inside the dialog!
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Slider(
+                                value = if (durMs > 0) posMs.toFloat() / durMs.toFloat() else 0f,
+                                onValueChange = { frac ->
+                                    val target = (frac * durMs).toInt()
+                                    posMs = target
+                                    runCatching { videoViewRef?.seekTo(target) }
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = accentColor,
+                                    activeTrackColor = accentColor,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(26.dp)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            val vv = videoViewRef ?: return@IconButton
+                                            runCatching {
+                                                if (vv.isPlaying) { vv.pause(); isPlaying = false }
+                                                else { vv.start(); isPlaying = true }
+                                            }
+                                        },
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(accentColor)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val vv = videoViewRef ?: return@IconButton
+                                            runCatching {
+                                                vv.seekTo(0)
+                                                posMs = 0
+                                                vv.start()
+                                                isPlaying = true
+                                            }
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Replay, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                Text(
+                                    text = "${formatMs(posMs)} / ${formatMs(durMs)}",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = cachedFile != null,
+                onClick = {
+                    cachedFile?.let { shareCachedFileExternally(ctx, it, mediaType.ifBlank { "video/mp4" }) }
+                    scope.launch {}
+                }
+            ) {
+                Text(s.openExternal, color = if (cachedFile != null) accentColor else TextSecondary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.closeBtn, color = TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
 private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: String) {
     val s = LocalStrings.current
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isUser = msg.role == "user"
     var showVideoDialog by remember(msg.id) { mutableStateOf(false) }
-    var videoError by remember(msg.id) { mutableStateOf(false) }
+    var previewImageAtt by remember(msg.id) { mutableStateOf<ChatAttachment?>(null) }
     val timeText = remember(msg.timestamp) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
     }
@@ -694,39 +1009,26 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
     } else {
         RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
     }
-    val attUrl = remember(msg.attachmentUrl, activeHost, pairingToken) {
-        msg.attachmentUrl?.takeIf { it.isNotBlank() && activeHost.isNotBlank() }?.let {
-            buildAuthedMediaUrl(activeHost, pairingToken, it)
-        }
-    }
     val isVideoAttachment = remember(msg.attachmentUrl, msg.mediaType) {
         val mt = msg.mediaType.orEmpty().lowercase()
         val u = msg.attachmentUrl.orEmpty().lowercase()
         mt.startsWith("video/") || u.endsWith(".mp4") || u.contains("/api/timelapses/")
     }
-    val isImageAttachment = remember(msg.attachmentUrl, msg.mediaType, isVideoAttachment) {
-        !isVideoAttachment && !msg.attachmentUrl.isNullOrBlank()
+    val imageAttachments = remember(msg.attachments, msg.attachmentUrl, msg.mediaType, isVideoAttachment) {
+        if (isVideoAttachment) emptyList()
+        else if (msg.attachments.isNotEmpty()) msg.attachments
+        else if (!msg.attachmentUrl.isNullOrBlank()) listOf(ChatAttachment(msg.attachmentUrl, msg.mediaType ?: "image/jpeg"))
+        else emptyList()
     }
-    val inlineBitmap by produceState<ImageBitmap?>(initialValue = null, msg.screenshotBase64, attUrl, isImageAttachment) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                when {
-                    !msg.screenshotBase64.isNullOrBlank() -> {
-                        val b = Base64.decode(msg.screenshotBase64, Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
-                    }
-                    isImageAttachment && attUrl != null -> {
-                        val conn = URL(attUrl).openConnection().apply {
-                            connectTimeout = 5000
-                            readTimeout = 8000
-                        }
-                        val b = conn.getInputStream().use { it.readBytes() }
-                        BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
-                    }
-                    else -> null
-                }
-            }.getOrNull()
-        }
+    val screenshotBitmap by produceState<ImageBitmap?>(initialValue = null, msg.screenshotBase64) {
+        value = if (!msg.screenshotBase64.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val b = Base64.decode(msg.screenshotBase64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+        } else null
     }
 
     Row(
@@ -741,7 +1043,7 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
                 else -> MaterialTheme.colorScheme.surfaceVariant
             },
             modifier = Modifier
-                .fillMaxWidth(0.84f)
+                .fillMaxWidth(0.86f)
                 .then(
                     if (!isUser) Modifier.border(0.8.dp, actorColor.copy(alpha = 0.35f), bubbleShape)
                     else Modifier
@@ -768,21 +1070,75 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
                     }
                     Spacer(Modifier.height(3.dp))
                 }
-                if (inlineBitmap != null) {
+                if (screenshotBitmap != null) {
                     Image(
-                        bitmap = inlineBitmap!!,
+                        bitmap = screenshotBitmap!!,
                         contentDescription = null,
                         contentScale = ContentScale.FillWidth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = attUrl != null) {
-                                attUrl?.let {
-                                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-                                }
-                            }
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                     )
                     Spacer(Modifier.height(6.dp))
+                }
+                if (imageAttachments.isNotEmpty() && activeHost.isNotBlank()) {
+                    if (imageAttachments.size == 1) {
+                        val att = imageAttachments[0]
+                        val bmp by produceState<ImageBitmap?>(initialValue = null, att.url, activeHost, pairingToken) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val f = downloadMediaToCache(ctx, activeHost, pairingToken, att.url, "images", "jpg") ?: return@runCatching null
+                                    BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+                                }.getOrNull()
+                            }
+                        }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp!!,
+                                contentDescription = null,
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { previewImageAtt = att }
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    } else {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(imageAttachments, key = { it.url }) { att ->
+                                val bmp by produceState<ImageBitmap?>(initialValue = null, att.url, activeHost, pairingToken) {
+                                    value = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val f = downloadMediaToCache(ctx, activeHost, pairingToken, att.url, "images", "jpg") ?: return@runCatching null
+                                            BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+                                        }.getOrNull()
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(112.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF0E0E13))
+                                        .clickable { previewImageAtt = att },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp!!,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        CircularProgressIndicator(color = actorColor, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
                 }
                 Text(
                     text = msg.text,
@@ -790,11 +1146,11 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
                     fontSize = 15.sp,
                     lineHeight = 21.sp
                 )
-                if (isVideoAttachment && attUrl != null) {
+                if (isVideoAttachment && !msg.attachmentUrl.isNullOrBlank() && activeHost.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     val meta = buildList {
                         if (msg.durationS > 0f) add("${String.format(Locale.US, "%.1f", msg.durationS)}s")
-                        if (msg.attachmentSteps > 0) add("${msg.attachmentSteps} steps")
+                        if (msg.attachmentSteps > 0) add(s.stepsCountLabel(msg.attachmentSteps))
                     }.joinToString(" · ")
                     Row(
                         modifier = Modifier
@@ -802,10 +1158,7 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF0E0E13))
                             .border(1.dp, actorColor.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                            .clickable {
-                                videoError = false
-                                showVideoDialog = true
-                            }
+                            .clickable { showVideoDialog = true }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -839,20 +1192,24 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
                                 )
                             }
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = s.openExternal,
-                            tint = TextSecondary,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable {
-                                    runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(Uri.parse(attUrl), msg.mediaType ?: "video/mp4")
-                                        })
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    val f = withContext(Dispatchers.IO) {
+                                        downloadMediaToCache(ctx, activeHost, pairingToken, msg.attachmentUrl, "timelapses", "mp4")
                                     }
+                                    if (f != null) shareCachedFileExternally(ctx, f, msg.mediaType ?: "video/mp4")
                                 }
-                        )
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = s.openExternal,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -866,56 +1223,57 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
         }
     }
 
-    if (showVideoDialog && attUrl != null) {
+    if (showVideoDialog && !msg.attachmentUrl.isNullOrBlank()) {
+        TimelapsePlayerDialog(
+            ctx = ctx,
+            activeHost = activeHost,
+            pairingToken = pairingToken,
+            rawPath = msg.attachmentUrl,
+            mediaType = msg.mediaType ?: "video/mp4",
+            accentColor = actorColor,
+            onDismiss = { showVideoDialog = false }
+        )
+    }
+
+    if (previewImageAtt != null) {
+        val att = previewImageAtt!!
+        val fullBmp by produceState<ImageBitmap?>(initialValue = null, att.url) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = downloadMediaToCache(ctx, activeHost, pairingToken, att.url, "images", "jpg") ?: return@runCatching null
+                    BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
         AlertDialog(
-            onDismissRequest = { showVideoDialog = false },
+            onDismissRequest = { previewImageAtt = null },
             containerColor = Color(0xFF0E0E13),
-            title = { Text(s.watchTimelapse, color = TextPrimary, fontSize = 16.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (videoError) {
-                        Text(s.videoLoadError, color = WarnAmber, fontSize = 13.sp)
-                    } else {
-                        AndroidView(
-                            factory = { c ->
-                                VideoView(c).apply {
-                                    val mc = MediaController(c)
-                                    mc.setAnchorView(this)
-                                    setMediaController(mc)
-                                    setVideoURI(Uri.parse(attUrl))
-                                    setOnPreparedListener { mp ->
-                                        mp.isLooping = true
-                                        start()
-                                    }
-                                    setOnErrorListener { _, _, _ ->
-                                        videoError = true
-                                        true
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(260.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
+                if (fullBmp != null) {
+                    Image(
+                        bitmap = fullBmp!!,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    )
+                } else {
+                    Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = actorColor)
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    runCatching {
-                        ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(Uri.parse(attUrl), msg.mediaType ?: "video/mp4")
-                        })
+                    scope.launch {
+                        val f = withContext(Dispatchers.IO) {
+                            downloadMediaToCache(ctx, activeHost, pairingToken, att.url, "images", "jpg")
+                        }
+                        if (f != null) shareCachedFileExternally(ctx, f, att.mediaType.ifBlank { "image/jpeg" })
                     }
-                }) {
-                    Text(s.openExternal, color = actorColor)
-                }
+                }) { Text(s.openExternal, color = actorColor) }
             },
             dismissButton = {
-                TextButton(onClick = { showVideoDialog = false }) {
-                    Text(s.closeBtn, color = TextSecondary)
-                }
+                TextButton(onClick = { previewImageAtt = null }) { Text(s.closeBtn, color = TextSecondary) }
             }
         )
     }

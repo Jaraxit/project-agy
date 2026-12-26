@@ -92,6 +92,19 @@ data class AgyDiveStepCard(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+data class ChatAttachment(
+    val url: String,
+    val mediaType: String = "image/jpeg",
+    val filename: String = ""
+)
+
+data class PendingImage(
+    val id: String,
+    val bytes: ByteArray,
+    val base64: String,
+    val mime: String = "image/jpeg"
+)
+
 data class ChatMessage(
     val id: String,
     val role: String, // "user" or "agent" or "dive_step"
@@ -110,7 +123,8 @@ data class ChatMessage(
     val attachmentUrl: String? = null,
     val mediaType: String? = null,
     val durationS: Float = 0f,
-    val attachmentSteps: Int = 0
+    val attachmentSteps: Int = 0,
+    val attachments: List<ChatAttachment> = emptyList()
 )
 
 data class TranscriptLine(

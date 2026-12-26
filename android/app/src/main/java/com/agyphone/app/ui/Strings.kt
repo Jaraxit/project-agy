@@ -91,7 +91,12 @@ data class UiStrings(
     val openExternal: String,
     val closeBtn: String,
     val imageAttachedFallback: String,
-    val videoLoadError: String
+    val videoLoadError: String,
+    val downloadingVideo: String,
+    val retryBtn: String,
+    val maxImagesToast: String,
+    val multiImageFallback: (Int) -> String,
+    val stepsCountLabel: (Int) -> String
 )
 
 private val RU_STRINGS = UiStrings(
@@ -145,7 +150,7 @@ private val RU_STRINGS = UiStrings(
     themeStormSub = "чёрный · #7A14FF",
     iconTitle = "Иконка",
     iconNote = "Обновится на главном экране через пару секунд.",
-    footer = "AgyPhone 2.2.7 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.8 · Project AGY / AGYstorm",
     connectingToast = "Подключаюсь к ПК...",
     invalidQrToast = "Неверный QR-код Project AGY",
     connectedFallback = "На связи",
@@ -188,7 +193,12 @@ private val RU_STRINGS = UiStrings(
     openExternal = "Открыть внешне",
     closeBtn = "Закрыть",
     imageAttachedFallback = "Посмотри это изображение",
-    videoLoadError = "Не удалось загрузить видео внутри приложения."
+    videoLoadError = "Не удалось загрузить видео внутри приложения.",
+    downloadingVideo = "Загружаю видео с ПК...",
+    retryBtn = "Повторить",
+    maxImagesToast = "Можно прикрепить не более 6 фото",
+    multiImageFallback = { n -> "Посмотри эти $n изображения" },
+    stepsCountLabel = { n -> "$n шаг." }
 )
 
 private val EN_STRINGS = UiStrings(
@@ -242,7 +252,7 @@ private val EN_STRINGS = UiStrings(
     themeStormSub = "black · #7A14FF",
     iconTitle = "App icon",
     iconNote = "Updates on your launcher in a few seconds.",
-    footer = "AgyPhone 2.2.7 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.8 · Project AGY / AGYstorm",
     connectingToast = "Connecting to PC...",
     invalidQrToast = "Invalid Project AGY QR code",
     connectedFallback = "Connected",
@@ -285,7 +295,12 @@ private val EN_STRINGS = UiStrings(
     openExternal = "Open externally",
     closeBtn = "Close",
     imageAttachedFallback = "Look at this image",
-    videoLoadError = "Could not load video in-app."
+    videoLoadError = "Could not load video in-app.",
+    downloadingVideo = "Downloading video from PC...",
+    retryBtn = "Retry",
+    maxImagesToast = "Up to 6 photos per message",
+    multiImageFallback = { n -> "Look at these $n images" },
+    stepsCountLabel = { n -> "$n steps" }
 )
 
 fun stringsForLang(lang: String?): UiStrings =

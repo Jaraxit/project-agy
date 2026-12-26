@@ -31,6 +31,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 SERVER_INSTRUCTIONS = """
 Ты подключён к единой системе Project AGY (Antigravity + Nevada + AgyDive + AgyPhone).
+**ЗОЛОТОЕ ПРАВИЛО:** перед тем как гадать, просить пользователя нажать/посмотреть глазами или опрашивать экран скриншотами — проактивно используй `tester` и подходящий из 35 MCP-инструментов (`ui_tree`/`ui_action`, `pc_ocr`, `screen_wait_change`, `system_diag`, `active_context`, `service_ctl`, `shared_memory`, `pc_checkpoint`, `pc_run_admin`, `pc_toast`, `check-limit`)!
 
 ПОЛИТИКА ЗВОНКОВ ПОЛЬЗОВАТЕЛЮ (ВАЖНО — НЕ СТЕСНЯЙСЯ ЗВОНИТЬ!):
 1. НЕ стесняйся вызывать `phone_call`! Если пользователь далеко от ПК, задача долгая/заблокирована,

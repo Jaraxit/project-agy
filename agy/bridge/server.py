@@ -35,6 +35,14 @@ PUBLIC_DIR = Path(__file__).resolve().parent / "public"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _TIMELAPSE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(mp4|gif)$", re.IGNORECASE)
 _UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(jpg|jpeg|png|webp|gif)$", re.IGNORECASE)
+_TIMELAPSE_RECALL_RE = re.compile(
+    r"(тайм[\s\-]?лапс|тйм[\s\-]?лапс|timelapse|покажи\s+видео|отправь\s+(?:мне\s+)?(?:видео|запись|тайм|тйм))",
+    re.IGNORECASE,
+)
+_TIMELAPSE_ACTION_RE = re.compile(
+    r"(нарисуй|открой|запусти|нажми|кликни|удали|создай|перезапусти|закрой|найди|напиши|установи|включи|выключи|draw|open|click|type|run|create)",
+    re.IGNORECASE,
+)
 
 AVAILABLE_VOICES = [
     {"id": "baya", "label": "Бая (Silero v5 RU · жен.)", "lang": "ru-RU"},
@@ -913,6 +921,35 @@ class BridgeServer:
         target.write_bytes(blob)
         return target, f"/api/uploads/{quote(fn)}", mtype
 
+    def _latest_timelapse_info(self) -> Optional[Dict[str, Any]]:
+        if self.agydive is not None and hasattr(self.agydive, "get_last_timelapse"):
+            try:
+                tl = self.agydive.get_last_timelapse()
+                if isinstance(tl, dict) and tl.get("filename") and tl.get("url"):
+                    p = self.timelapses_dir / str(tl["filename"])
+                    if p.is_file():
+                        return dict(tl)
+            except Exception:
+                pass
+        if self.timelapses_dir.exists():
+            files = sorted(
+                (p for p in self.timelapses_dir.iterdir() if p.is_file() and _TIMELAPSE_FILENAME_RE.fullmatch(p.name)),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if files:
+                p = files[0]
+                mtype = "image/gif" if p.suffix.lower() == ".gif" else "video/mp4"
+                return {
+                    "path": str(p),
+                    "filename": p.name,
+                    "url": f"/api/timelapses/{quote(p.name)}",
+                    "mediaType": mtype,
+                    "duration_s": 10.0,
+                    "steps": 0,
+                }
+        return None
+
     async def _handle_user_chat(
         self,
         text: str,
@@ -921,20 +958,49 @@ class BridgeServer:
         target: str = "antigravity",
         image_b64: Optional[str] = None,
         image_mime: str = "image/jpeg",
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         clean_text = str(text or "").strip()
-        saved_img = self._save_chat_image(image_b64, image_mime) if image_b64 else None
-        if not clean_text and saved_img is None:
+        raw_images: List[Tuple[str, str]] = []
+        if isinstance(images, list):
+            for entry in images[:6]:
+                if isinstance(entry, dict) and entry.get("base64"):
+                    raw_images.append((str(entry["base64"]), str(entry.get("mime") or "image/jpeg")))
+        if not raw_images and image_b64:
+            raw_images.append((str(image_b64), str(image_mime or "image/jpeg")))
+
+        saved_imgs: List[Tuple[Path, str, str]] = []
+        for b64_item, mime_item in raw_images[:6]:
+            s = self._save_chat_image(b64_item, mime_item)
+            if s is not None:
+                saved_imgs.append(s)
+
+        if not clean_text and not saved_imgs:
             return
-        if not clean_text and saved_img is not None:
-            clean_text = "Посмотри это изображение"
+        if not clean_text and saved_imgs:
+            clean_text = "Посмотри это изображение" if len(saved_imgs) == 1 else f"Посмотри эти {len(saved_imgs)} изображения"
 
         img_extra: Optional[Dict[str, Any]] = None
         prompt_text = clean_text
-        if saved_img is not None:
-            img_path, img_url, img_mtype = saved_img
-            img_extra = {"attachmentUrl": img_url, "mediaType": img_mtype, "filename": img_path.name}
-            prompt_text = f"{clean_text}\n\n[Прикреплено изображение: {img_path} — открой его через read_file, чтобы посмотреть.]"
+        if saved_imgs:
+            att_list = [
+                {"url": u, "mediaType": mt, "filename": p.name}
+                for (p, u, mt) in saved_imgs
+            ]
+            img_extra = {
+                "attachmentUrl": saved_imgs[0][1],
+                "mediaType": saved_imgs[0][2],
+                "filename": saved_imgs[0][0].name,
+                "attachments": att_list,
+            }
+            if len(saved_imgs) == 1:
+                prompt_text = f"{clean_text}\n\n[Прикреплено изображение: {saved_imgs[0][0]} — открой его через read_file, чтобы посмотреть.]"
+            else:
+                paths_str = "\n".join(f"- {p}" for (p, _u, _mt) in saved_imgs)
+                prompt_text = (
+                    f"{clean_text}\n\n[Прикреплено {len(saved_imgs)} изображений:\n{paths_str}\n"
+                    "— обязательно открой каждое через read_file, чтобы увидеть все фото.]"
+                )
 
         tgt = (target or "antigravity").lower().strip()
         actor = "nevada" if tgt.startswith("nevada") else ("agydive" if tgt == "agydive" else "antigravity")
@@ -991,6 +1057,36 @@ class BridgeServer:
             return
 
         if tgt == "agydive" and self.agydive is not None:
+            # Recall existing timelapse instead of running a pointless 1-step DONE task.
+            if _TIMELAPSE_RECALL_RE.search(clean_text) and not _TIMELAPSE_ACTION_RE.search(clean_text):
+                tl = self._latest_timelapse_info()
+                if tl is not None:
+                    self.record_message(
+                        role="agent",
+                        sender="AgyDive",
+                        text="🎬 Последний таймлапс",
+                        actor="agydive",
+                        parent="phone",
+                        chain_label="PHONE → AGYDIVE",
+                        extra={
+                            "attachmentUrl": tl["url"],
+                            "mediaType": tl.get("mediaType") or "video/mp4",
+                            "filename": tl.get("filename") or "",
+                            "durationS": round(float(tl.get("duration_s") or 0.0), 2),
+                            "steps": int(tl.get("steps") or 0),
+                        },
+                    )
+                else:
+                    self.record_message(
+                        role="agent",
+                        sender="AgyDive",
+                        text="Пока нет сохранённого таймлапса.",
+                        actor="agydive",
+                        parent="phone",
+                        chain_label="PHONE → AGYDIVE",
+                    )
+                return
+
             await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Запускаю AgyDive...", "actor": "agydive"})
             try:
                 dive_mode = str(_cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"))
@@ -2826,6 +2922,7 @@ class BridgeServer:
             target = str(data.get("target") or "antigravity")
             img_b64 = data.get("imageBase64")
             img_mime = str(data.get("imageMime") or "image/jpeg")
+            imgs = data.get("images") if isinstance(data.get("images"), list) else None
             asyncio.create_task(
                 self._handle_user_chat(
                     str(data.get("text") or ""),
@@ -2833,6 +2930,7 @@ class BridgeServer:
                     target=target,
                     image_b64=str(img_b64) if img_b64 else None,
                     image_mime=img_mime,
+                    images=imgs,
                 )
             )
         elif mtype == "chat_audio_in":
