@@ -71,6 +71,8 @@ SYSTEM_PROMPT_RU = (
     "SCROLL x y dy | TYPE txt | KEY combo | ZOOM x y | VOL v | LAUNCH app | FOCUS win | WATCH [с] | ASK msg | DONE\n"
     "TYPE=Unicode(любая раскладка). CIRCLE/INFINITY r — в долях высоты 0..500 (идеальный круг на 16:9). "
     "Текст в Paint: DRAG широкую рамку(не CLICK), TYPE фразой без Enter на каждом слове; шрифт/размер меняй до ввода.\n"
+    "РИСОВАНИЕ В PAINT: снимай выделение фигуры клавишей KEY esc (или выбором инструмента), НИКОГДА не кликай наугад по пустому месту холста при активной Заливке/Кисти/Фигуре — это случайно зальёт фон! "
+    "Не очищай весь холст (ctrl+a + delete) ради мелкой правки; при ошибке делай 1–2 ctrl+z, а не массовый откат.\n"
     "ЗАПУСК ПРИЛОЖЕНИЙ: ВСЕГДА используй LAUNCH (mspaint.exe, notepad.exe, calc.exe, explorer.exe, chrome.exe, taskmgr.exe, ms-settings:) "
     "или FOCUS win / клик по ярлыку/меню Пуск. "
     "ИЗБЕГАЙ подтверждений (да/нет): НЕ вызывай KEY win+r, KEY win+x, KEY ctrl+q, KEY alt+f4, LAUNCH cmd/powershell/pwsh/regedit, "

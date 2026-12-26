@@ -419,7 +419,7 @@ class TestProjectAgyApp(unittest.TestCase):
                 finally:
                     app.voice = v
                 h = app.health()
-                self.assertEqual(h["version"], "2.2.9")
+                self.assertEqual(h["version"], "2.2.9.1")
                 # Config validation: invalid port ignored, wakeWords deduped, agydiveMode normalized
                 changed = cfg.apply_dict({"port": 99999, "agydiveMode": "AUTO", "wakeWords": ["Невада", "невада", "AgyDive"]})
                 self.assertEqual(cfg.port, 18999)
@@ -1061,6 +1061,42 @@ class V229FeaturesTests(unittest.TestCase):
                 self.assertFalse(cnev.comm_enabled)
             finally:
                 app.stop()
+
+    def test_v2291_prompt_sync_and_no_hcursor(self) -> None:
+        from core import prompt_builder as pb
+        import importlib.util
+
+        # 1. win32_layered.py must NOT reference ctypes.wintypes.HCURSOR (missing in Python 3.12!)
+        repo_root = Path(__file__).resolve().parent.parent
+        wl = (repo_root / "agydive" / "overlay" / "win32_layered.py").read_text(encoding="utf-8")
+        self.assertNotIn("wintypes.HCURSOR", wl)
+
+        # 2. assemble_prompt suppresses sections for disabled modules/tools & lists them
+        txt = pb.assemble_prompt(
+            enabled=True,
+            enabled_modules={"agyDive": False, "agyPhone": False},
+            disabled_mcp_tools=["check-limit", "pc_run_admin"],
+        )
+        self.assertNotIn("phone_background_task", txt)
+        self.assertNotIn("Регулярный контроль лимита через `check-limit`", txt)
+        self.assertNotIn("Вызов штатного UAC", txt)
+        self.assertIn("НЕ вызывай!", txt)
+        self.assertIn("agyDive", txt)
+        self.assertIn("check-limit", txt)
+
+        # 3. project_agy_mcp externalizes giant screenshot_b64 & returns rich disabled diagnostics
+        mcp_path = repo_root / "mcp" / "project_agy_mcp.py"
+        spec = importlib.util.spec_from_file_location("project_agy_mcp_v2291", str(mcp_path))
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake_b64 = "A" * 500
+        cleaned = mod._externalize_screenshot_b64({"ok": True, "screenshot_b64": fake_b64, "summary": "ok"})
+        self.assertNotIn("screenshot_b64", cleaned)
+        self.assertTrue(cleaned["screenshot_b64_omitted"])
+        self.assertEqual(cleaned["screenshot_b64_len"], 500)
+        self.assertTrue(cleaned.get("screenshot_path"))
+        Path(cleaned["screenshot_path"]).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

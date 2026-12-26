@@ -4,6 +4,19 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.9.1] - 2026-12-26
+
+### Fixed
+- **Python 3.12 Crash in `AgyDive` (`agydive/overlay/win32_layered.py`):** Replaced `wintypes.HCURSOR` (missing in Python 3.12 `ctypes.wintypes`) with `wintypes.HANDLE` on lines 296, 297, and 299. AST scan confirmed zero remaining missing `wintypes` attributes across the codebase.
+- **UTF-8 `mojibake` in Logs (`project_agy.py`, `Start Project AGY*.bat`):** Reconfigured `sys.stdout` / `sys.stderr` to UTF-8 (`errors="replace"`) on startup and added `PYTHONUTF8=1` + `PYTHONIOENCODING=utf-8` to all launch `.bat` scripts.
+- **Silent Subsystem Import Failures (`project_agy.py`, `bridge/server.py`, `AgyHub`):** Upgraded `_try_build_agydive` / `_try_build_nevada` to log `ERROR` with full tracebacks, store exact `subsystemErrors` in `/health` and `/api/status`, and display a red error banner inside `AgyHub` when a subsystem fails to load. Also logged exit PID + signal/reason cleanly.
+- **Config ↔ System Prompt Desync (`core/prompt_builder.py`, `bridge/server.py`, `mcp/project_agy_mcp.py`):** Automatically suppresses prompt sections whose backing module or MCP tool is disabled (`tester_push`, `calls_policy`, `limit_control`, `admin_no_deflect`, `voice_speak_caution`), appends a crisp disabled list (`НЕ вызывай!`), exposes `blockedReason` badges in `AgyHub → Modules`, and auto-syncs `GEMINI.md` managed markers when modules/tools change.
+- **Rich MCP Diagnostics & Smaller Payloads (`mcp/project_agy_mcp.py`):** `disabled` errors now include the exact `AgyHub` URL (`http://127.0.0.1:<port>/ → Modules`), live `serverOnline` probe, and any `subsystemErrors`. `agydive_task` and `tester` now save inline `screenshot_b64` to `data/screenshots/` and return `screenshot_path` instead of dumping 30+ KB base64 inline (opt-in via `include_screenshot_b64=True`). `agy_switch_mode` can also toggle `agyDive` / `agyPhone` / `agyQuickTask`.
+- **Safer Paint Behavior (`agydive/agent/orchestrator.py`):** Instructed `AgyDive` to deselect shapes via `KEY esc` (never fixed empty-canvas clicks while Fill/Brush/Shape is active), inspect contours before Fill, and avoid wiping the whole canvas with `ctrl+a` + `delete` for small fixes.
+- **Installer Docs & Source-Only GitHub Releases (`INSTALL_WITH_ANTIGRAVITY.md`):** Added tips for Python 3.12+, removing duplicate installer folders, WinRAR `Inaccessible` extraction, `mcp_config.json` paths, and `host: "127.0.0.1"` when `AgyPhone` is unused. Removed the 4 legacy installer zip archives from GitHub Releases (`v2.2.9` & `v2.2.9.1`).
+
+---
+
 ## [2.2.9] - 2026-12-26
 
 ### Added

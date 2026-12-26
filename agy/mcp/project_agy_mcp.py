@@ -228,6 +228,49 @@ def _tool_module(tool_name: str) -> Optional[str]:
     return None
 
 
+def _probe_bridge_health() -> Dict[str, Any]:
+    """Best-effort short probe of local BridgeServer /health for rich MCP diagnostics."""
+    base_url, _ = _read_bridge_config()
+    try:
+        req = urllib.request.Request(f"{base_url}/health", method="GET")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return {
+                "online": True,
+                "url": base_url,
+                "subsystemErrors": raw.get("subsystemErrors") if isinstance(raw, dict) else {},
+            }
+    except Exception as exc:
+        return {"online": False, "url": base_url, "probeError": str(exc)}
+
+
+def _externalize_screenshot_b64(data: Any, *, keep_b64: bool = False) -> Any:
+    """Save large inline screenshot_b64 to disk and return screenshot_path instead."""
+    if not isinstance(data, dict) or keep_b64:
+        return data
+    b64 = data.get("screenshot_b64")
+    if not isinstance(b64, str) or len(b64) < 100:
+        return data
+    out = dict(data)
+    if not out.get("screenshot_path"):
+        try:
+            import base64
+
+            raw = base64.b64decode(b64)
+            ext = ".png" if raw.startswith(b"\x89PNG") else ".jpg"
+            ss_dir = PROJECT_ROOT / "data" / "screenshots"
+            ss_dir.mkdir(parents=True, exist_ok=True)
+            out_path = ss_dir / f"last_agydive_{int(time.time())}{ext}"
+            out_path.write_bytes(raw)
+            out["screenshot_path"] = str(out_path)
+        except Exception:
+            pass
+    out["screenshot_b64_omitted"] = True
+    out["screenshot_b64_len"] = len(b64)
+    out.pop("screenshot_b64", None)
+    return out
+
+
 def _check_tool_allowed(tool_name: str) -> Optional[Dict[str, Any]]:
     """Live stat-cached check against data/config.json (modules + disabledMcpTools)."""
     global _MOD_CACHE
@@ -250,12 +293,28 @@ def _check_tool_allowed(tool_name: str) -> Optional[Dict[str, Any]]:
                 pass
         _MOD_CACHE = (mt, mods, dis)
     _, mods, dis = _MOD_CACHE
-    if tool_name in dis:
-        return {"ok": False, "disabled": True, "error": f"MCP tool '{tool_name}' is disabled in localhost Modules settings."}
     req_mod = _tool_module(tool_name)
-    if req_mod and not mods.get(req_mod, True):
-        return {"ok": False, "disabled": True, "error": f"Module '{req_mod}' is disabled in localhost Modules settings."}
-    return None
+    is_tool_off = tool_name in dis
+    is_mod_off = bool(req_mod and not mods.get(req_mod, True))
+    if not (is_tool_off or is_mod_off):
+        return None
+    health = _probe_bridge_health()
+    hub_url = health.get("url", "http://127.0.0.1:8765")
+    hint_parts = [f"Enable it in AgyHub ({hub_url}/ → Modules)."]
+    if not health.get("online"):
+        hint_parts.append("BridgeServer appears OFFLINE — start 'Start Project AGY.vbs' or 'Start Project AGY.bat' first.")
+    sub_errs = health.get("subsystemErrors") or {}
+    if isinstance(sub_errs, dict) and sub_errs:
+        hint_parts.append(f"Subsystem load errors: {sub_errs}")
+    label = f"Module '{req_mod}'" if is_mod_off else f"MCP tool '{tool_name}'"
+    return {
+        "ok": False,
+        "disabled": True,
+        "serverOnline": bool(health.get("online")),
+        "hubUrl": f"{hub_url}/",
+        "subsystemErrors": sub_errs if isinstance(sub_errs, dict) else {},
+        "error": f"{label} is disabled in localhost Modules settings. " + " ".join(hint_parts),
+    }
 
 
 def _pc_call(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -352,7 +411,7 @@ def _load_dynamic_instructions() -> str:
 
 mcp = MCPServer(
     name="project-agy",
-    version="2.2.9",
+    version="2.2.9.1",
     instructions=_load_dynamic_instructions(),
 )
 
@@ -648,7 +707,20 @@ def agy_switch_mode(
     silent: Optional[bool] = None,
     gaming_mode: Optional[bool] = None,
     wake_enabled: Optional[bool] = None,
+    agydive_enabled: Optional[bool] = None,
+    agyphone_enabled: Optional[bool] = None,
+    agyquicktask_enabled: Optional[bool] = None,
 ) -> str:
+    mod_patch: Dict[str, bool] = {}
+    if agydive_enabled is not None:
+        mod_patch["agyDive"] = bool(agydive_enabled)
+    if agyphone_enabled is not None:
+        mod_patch["agyPhone"] = bool(agyphone_enabled)
+    if agyquicktask_enabled is not None:
+        mod_patch["agyQuickTask"] = bool(agyquicktask_enabled)
+    mod_res: Optional[Dict[str, Any]] = None
+    if mod_patch:
+        mod_res = _bridge_request("/api/modules", "POST", {"modules": mod_patch}, tool_name="agy_switch_mode")
     body: Dict[str, Any] = {}
     if mode is not None:
         body["mode"] = mode
@@ -658,7 +730,10 @@ def agy_switch_mode(
         body["gamingMode"] = gaming_mode
     if wake_enabled is not None:
         body["wakeEnabled"] = wake_enabled
-    return _dump(_bridge_request("/api/mode", "POST", body))
+    res = _bridge_request("/api/mode", "POST", body) if body else {"ok": True}
+    if mod_res is not None:
+        res["modules"] = mod_res.get("modules")
+    return _dump(res)
 
 
 @mcp.tool(
@@ -694,6 +769,7 @@ def agydive_task(
     mode: Literal["auto", "guide"] = "auto",
     silent: bool = False,
     wait: bool = True,
+    include_screenshot_b64: bool = False,
 ) -> str:
     data = _bridge_request(
         "/api/agydive/run",
@@ -701,7 +777,7 @@ def agydive_task(
         {"goal": goal, "mode": mode, "silent": silent, "source": "mcp", "parent": "antigravity", "wait": wait},
         timeout=240.0,
     )
-    return _dump(data)
+    return _dump(_externalize_screenshot_b64(data, keep_b64=include_screenshot_b64))
 
 
 @mcp.tool(
@@ -764,7 +840,7 @@ def tester(
         },
         timeout=req_timeout,
     )
-    return _dump(data)
+    return _dump(_externalize_screenshot_b64(data, keep_b64=include_image_b64))
 
 
 _LIMIT_CACHE: Dict[str, Any] = {"ts": 0.0, "raw": None}

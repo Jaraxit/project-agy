@@ -660,6 +660,17 @@
     applyAssistantNameUi(cfg.assistantName || "Nevada");
     document.getElementById("cfgSilent").checked = Boolean(cfg.nevadaSilent);
     document.getElementById("cfgGaming").checked = Boolean(cfg.gamingMode);
+    const subBanner = document.getElementById("subsystemErrorBanner");
+    if (subBanner) {
+      const errs = statusData?.subsystemErrors || {};
+      const entries = Object.entries(errs);
+      if (entries.length) {
+        subBanner.style.display = "flex";
+        subBanner.textContent = "Ошибка загрузки подсистем: " + entries.map(([k, v]) => `${k}: ${v}`).join(" | ");
+      } else {
+        subBanner.style.display = "none";
+      }
+    }
     const agEl = document.getElementById("cfgAutoGaming");
     if (agEl) agEl.checked = cfg.autoGamingMode !== false;
     document.getElementById("cfgWake").checked = Boolean(cfg.wakeEnabled);
@@ -1564,10 +1575,11 @@
       const curText = (_promptState.promptSectionTexts[s.id] !== undefined) ? _promptState.promptSectionTexts[s.id] : s.text;
       const isCustom = Boolean(_promptState.promptSectionTexts[s.id] && _promptState.promptSectionTexts[s.id].trim() !== s.defaultText.trim());
       const open = _openPromptEditors.has(s.id);
-      return `<div class="prompt-sec${on && _promptState.promptEnabled ? " enabled" : " disabled"}">` +
+      const blocked = s.blockedReason ? `<span class="badge" style="border-color:rgba(245,158,11,0.5);color:#fde68a">${esc(s.blockedReason)}</span>` : "";
+      return `<div class="prompt-sec${on && _promptState.promptEnabled && !s.blockedReason ? " enabled" : " disabled"}">` +
         `<div class="prompt-sec-head">` +
           `<div class="prompt-sec-info">` +
-            `<div class="prompt-sec-title"><strong>${esc(title)}</strong>${isCustom ? `<span class="badge">${esc(t("badge_custom"))}</span>` : ""}</div>` +
+            `<div class="prompt-sec-title"><strong>${esc(title)}</strong>${isCustom ? `<span class="badge">${esc(t("badge_custom"))}</span>` : ""}${blocked}</div>` +
             `<div class="prompt-sec-desc">${esc(desc)}</div>` +
           `</div>` +
           `<div class="row nowrap compact-row">` +

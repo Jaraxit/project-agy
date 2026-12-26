@@ -48,7 +48,11 @@
 
 ### Шаг 2. Проверка и установка базовых программ
 Проверь наличие и при необходимости поставь недостающие компоненты:
-- **Python 3.11–3.15** (`where python`): `winget install -e --id Python.Python.3.12`
+- **Python 3.11–3.15** (`where python`): `winget install -e --id Python.Python.3.12` *(поддерживается `3.12+`; с `v2.2.9.1` исправлен баг `wintypes.HCURSOR` в Python 3.12 и принудительно включён UTF-8 `PYTHONUTF8=1`)*
+- **Архив не открывается в WinRAR (`Inaccessible`):** распаковывай стандартным Проводником Windows или `Expand-Archive` (и при необходимости сними метку блокировки `Unblock-File`).
+- **После копирования** удали временную папку установщика, чтобы на Рабочем столе не было двух копий `Project AGY`.
+- **Путь `mcp_config.json`:** проверь `%USERPROFILE%\.gemini\config\mcp_config.json` (если в твоей сборке используется `%USERPROFILE%\.gemini\antigravity\mcp_config.json` — пропиши туда).
+- **Безопасность (если `AgyPhone` не нужен):** по умолчанию сервер слушает `0.0.0.0:8765` (с обязательным `pairingToken` для любых не-локальных IP). Если телефон не используется, можно задать `"host": "127.0.0.1"` в `data/config.json`.
 - **Git** (`where git`): `winget install -e --id Git.Git`
 - **Node.js LTS** (только если пользователь выбрал установку Electron): `winget install -e --id OpenJS.NodeJS.LTS`
 - **`agy.exe`** (`where agy`):

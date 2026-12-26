@@ -28,14 +28,27 @@ from core import __version__, chimes, config, events, identity, load_monitor, st
 
 
 def _ensure_stdio_for_pythonw() -> None:
-    """Guarantee valid UTF-8 streams under pythonw.exe (where stdio is None).
+    """Guarantee valid UTF-8 streams under pythonw.exe and console Python on Windows.
 
-    Prevents uvicorn/logging formatters from crashing on ``sys.stdout.isatty()``.
+    Prevents uvicorn/logging formatters from crashing on ``sys.stdout.isatty()``
+    and stops UTF-8 -> cp1251 mojibake in captured stdout/stderr logs.
     """
+    os.environ.setdefault("PYTHONUTF8", "1")
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    elif hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    elif hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 
 _dpi_awareness_done = False
@@ -191,11 +204,15 @@ def _try_build_agydive(
     voice: Any | None,
     overlay_enabled: bool,
     logger: Any,
+    errors: dict[str, str] | None = None,
 ) -> Any | None:
     try:
         AgyDiveController = _try_import_agydive()
     except Exception as exc:
-        logger.warning("AgyDive module unavailable (%s); continuing without AgyDive", exc)
+        msg = f"{type(exc).__name__}: {exc}"
+        logger.exception("AgyDive module failed to import (%s); continuing without AgyDive", msg)
+        if errors is not None:
+            errors["agydive"] = msg
         return None
     try:
         return AgyDiveController(
@@ -205,8 +222,11 @@ def _try_build_agydive(
             voice=voice,
             overlay_enabled=overlay_enabled,
         )
-    except Exception:
-        logger.exception("Failed to initialize AgyDiveController")
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        logger.exception("Failed to initialize AgyDiveController (%s)", msg)
+        if errors is not None:
+            errors["agydive"] = msg
         return None
 
 
@@ -219,11 +239,15 @@ def _try_build_nevada(
     chime_player: chimes.ChimePlayer,
     phone_callback: Any,
     logger: Any,
+    errors: dict[str, str] | None = None,
 ) -> Any | None:
     try:
         NevadaController = _try_import_nevada()
     except Exception as exc:
-        logger.warning("Nevada module unavailable (%s); continuing without Nevada", exc)
+        msg = f"{type(exc).__name__}: {exc}"
+        logger.exception("Nevada module failed to import (%s); continuing without Nevada", msg)
+        if errors is not None:
+            errors["nevada"] = msg
         return None
     try:
         return NevadaController(
@@ -235,8 +259,11 @@ def _try_build_nevada(
             phone_callback=phone_callback,
             chimes=chime_player,
         )
-    except Exception:
-        logger.exception("Failed to initialize NevadaController")
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        logger.exception("Failed to initialize NevadaController (%s)", msg)
+        if errors is not None:
+            errors["nevada"] = msg
         return None
 
 
@@ -354,6 +381,8 @@ class ProjectAgyApp:
         self._restart_cooldown_until: float = 0.0
         self._restart_triggered: bool = False
         self._restart_launcher = restart_launcher
+        self._subsystem_errors: dict[str, str] = {}
+        self._exit_reason: str = "normal"
         self.load_monitor = load_monitor.AutoGamingMonitor(
             is_enabled_fn=lambda: bool(getattr(self.cfg, "autoGamingMode", True)),
             is_gaming_fn=lambda: bool(self.cfg.gaming_mode),
@@ -1304,6 +1333,7 @@ class ProjectAgyApp:
             "load": self.load_monitor.status() if hasattr(self, "load_monitor") else {},
             "bridge_running": self.bridge is not None,
             "tray_running": self.tray is not None,
+            "subsystemErrors": dict(self._subsystem_errors),
         }
 
     def start(self) -> None:
@@ -1317,7 +1347,7 @@ class ProjectAgyApp:
             self.voice = _try_build_voice(self.cfg, self.bus, self.logger)
         if self.agydive is None:
             self.agydive = _try_build_agydive(
-                self.cfg, self.bus, self.identity, self.voice, not self.no_overlay, self.logger
+                self.cfg, self.bus, self.identity, self.voice, not self.no_overlay, self.logger, self._subsystem_errors
             )
         if self.nevada is None:
             self.nevada = _try_build_nevada(
@@ -1329,6 +1359,7 @@ class ProjectAgyApp:
                 self.chimes,
                 self._phone_callback,
                 self.logger,
+                self._subsystem_errors,
             )
         if self.bridge is None:
             self.bridge = _try_build_bridge(
@@ -1341,6 +1372,11 @@ class ProjectAgyApp:
                 self.chimes,
                 self.logger,
             )
+        if self.bridge is not None:
+            try:
+                setattr(self.bridge, "subsystem_errors", self._subsystem_errors)
+            except Exception:
+                pass
 
         self._wire_callbacks()
 
@@ -1455,7 +1491,8 @@ class ProjectAgyApp:
         self.start()
 
         def _handle_sig(signum: int, _frame: Any) -> None:
-            self.logger.info("Received signal %s; shutting down", signum)
+            self._exit_reason = f"signal_{signum}"
+            self.logger.warning("Received signal %s (pid=%d); shutting down", signum, os.getpid())
             self._stop_event.set()
 
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -1472,6 +1509,7 @@ class ProjectAgyApp:
         except KeyboardInterrupt:
             pass
         finally:
+            self.logger.info("Project AGY exiting (pid=%d, reason=%s, restart=%s)", os.getpid(), self._exit_reason, self._restart_requested)
             self.stop()
 
         return self._restart_requested

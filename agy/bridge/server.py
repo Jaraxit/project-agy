@@ -313,7 +313,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.2.9"
+    VERSION = "2.2.9.1"
 
     def __init__(
         self,
@@ -542,6 +542,8 @@ class BridgeServer:
             modules=_cfg_get(self.config, "prompt_modules", "promptModules", None),
             section_texts=_cfg_get(self.config, "prompt_section_texts", "promptSectionTexts", None),
             custom_text=str(_cfg_get(self.config, "prompt_custom_text", "promptCustomText", "") or ""),
+            enabled_modules=self._modules_dict(),
+            disabled_mcp_tools=self._disabled_mcp_list(),
             is_voice_call=is_voice_call,
         )
 
@@ -554,11 +556,15 @@ class BridgeServer:
         custom = str(_cfg_get(self.config, "prompt_custom_text", "promptCustomText", "") or "")
         mods = _pb.normalize_prompt_modules(raw_mods)
         overrides = _pb.normalize_section_texts(raw_texts)
+        sys_mods = self._modules_dict()
+        dis_tools = self._disabled_mcp_list()
         assembled = _pb.assemble_prompt(
             enabled=enabled,
             modules=mods,
             section_texts=overrides,
             custom_text=custom,
+            enabled_modules=sys_mods,
+            disabled_mcp_tools=dis_tools,
         )
         gmd = _pb.default_gemini_md_path()
         return {
@@ -567,7 +573,12 @@ class BridgeServer:
             "promptModules": mods,
             "promptSectionTexts": overrides,
             "promptCustomText": custom,
-            "sections": _pb.get_sections_payload(prompt_modules=mods, section_texts=overrides),
+            "sections": _pb.get_sections_payload(
+                prompt_modules=mods,
+                section_texts=overrides,
+                enabled_modules=sys_mods,
+                disabled_mcp_tools=dis_tools,
+            ),
             "assembled": assembled,
             "geminiMdPath": str(gmd),
             "geminiMdExists": gmd.exists(),
@@ -1761,6 +1772,7 @@ class BridgeServer:
                 "agydiveBusy": bool(self.agydive.is_busy()) if (self.agydive and hasattr(self.agydive, "is_busy")) else False,
                 "agydive": dive_status,
                 "nevada": nev_status,
+                "subsystemErrors": dict(getattr(self, "subsystem_errors", {}) or {}),
                 "commentator": self._commentator_status(),
                 "nevadaSilent": bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False)),
                 "gamingMode": bool(_cfg_get(self.config, "gaming_mode", "gamingMode", False)),
@@ -1796,6 +1808,7 @@ class BridgeServer:
                 "timers": self._list_timers(),
                 "commentator": self._commentator_status(),
                 "config": self._config_summary(),
+                "subsystemErrors": dict(getattr(self, "subsystem_errors", {}) or {}),
                 "availableVoices": AVAILABLE_VOICES,
             }
         )
@@ -3285,6 +3298,17 @@ class BridgeServer:
             _cfg_set(self.config, "disabled_mcp_tools", clean, "disabledMcpTools")
         _cfg_save(self.config)
         summary = self._config_summary()
+        # Keep GEMINI.md managed block in sync automatically when markers already exist.
+        try:
+            from core import prompt_builder as _pb
+
+            gmd = _pb.default_gemini_md_path()
+            if gmd.exists():
+                existing = gmd.read_text(encoding="utf-8", errors="ignore")
+                if _pb.MARKER_START in existing and _pb.MARKER_END in existing:
+                    _pb.sync_to_gemini_md(gmd, self._prompt_config_payload()["assembled"])
+        except Exception:
+            pass
         await self.broadcast_all({"type": "settings_updated", "settings": summary, "modules": summary["modules"]})
         return JSONResponse({"ok": True, "modules": summary["modules"], "disabledMcpTools": summary["disabledMcpTools"]})
 

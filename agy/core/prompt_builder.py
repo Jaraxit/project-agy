@@ -172,10 +172,39 @@ def normalize_section_texts(raw: Any) -> dict[str, str]:
     return out
 
 
+def _section_blocked_reason(
+    sid: str,
+    enabled_modules: dict[str, bool] | None,
+    disabled_mcp_tools: list[str] | set[str] | None,
+) -> str:
+    """Return non-empty reason if a prompt section contradicts disabled modules/tools."""
+    mods = enabled_modules or {}
+    dis = {str(x).strip() for x in (disabled_mcp_tools or ()) if str(x).strip()}
+    if sid == "tester_push":
+        if mods.get("agyDive") is False:
+            return "module agyDive disabled"
+        if "tester" in dis:
+            return "tool tester disabled"
+    elif sid == "calls_policy":
+        if mods.get("agyPhone") is False:
+            return "module agyPhone disabled"
+        if "phone_call" in dis:
+            return "tool phone_call disabled"
+    elif sid == "limit_control" and "check-limit" in dis:
+        return "tool check-limit disabled"
+    elif sid == "admin_no_deflect" and "pc_run_admin" in dis:
+        return "tool pc_run_admin disabled"
+    elif sid == "voice_speak_caution" and "voice_speak" in dis:
+        return "tool voice_speak disabled"
+    return ""
+
+
 def get_sections_payload(
     *,
     prompt_modules: dict[str, bool] | None = None,
     section_texts: dict[str, str] | None = None,
+    enabled_modules: dict[str, bool] | None = None,
+    disabled_mcp_tools: list[str] | set[str] | None = None,
 ) -> list[dict[str, Any]]:
     mods = normalize_prompt_modules(prompt_modules)
     overrides = normalize_section_texts(section_texts)
@@ -183,6 +212,7 @@ def get_sections_payload(
     for sec in PROMPT_SECTIONS:
         sid = sec["id"]
         is_custom = sid in overrides
+        blocked = _section_blocked_reason(sid, enabled_modules, disabled_mcp_tools)
         result.append(
             {
                 "id": sid,
@@ -191,6 +221,8 @@ def get_sections_payload(
                 "descRu": sec["desc_ru"],
                 "descEn": sec["desc_en"],
                 "enabled": mods.get(sid, True),
+                "effectiveEnabled": bool(mods.get(sid, True)) and not blocked,
+                "blockedReason": blocked,
                 "defaultText": sec["text"],
                 "text": overrides[sid] if is_custom else sec["text"],
                 "isCustomized": is_custom,
@@ -205,8 +237,16 @@ def assemble_prompt(
     modules: dict[str, bool] | None = None,
     section_texts: dict[str, str] | None = None,
     custom_text: str = "",
+    enabled_modules: dict[str, bool] | None = None,
+    disabled_mcp_tools: list[str] | set[str] | None = None,
 ) -> str:
-    """Assemble active prompt sections + optional custom text into clean Markdown."""
+    """Assemble active prompt sections + optional custom text into clean Markdown.
+
+    When ``enabled_modules`` or ``disabled_mcp_tools`` are provided, any prompt
+    section whose underlying module/tool is disabled is automatically suppressed
+    and a concise list of disabled modules/tools is appended so the model never
+    wastes calls on disabled tools.
+    """
     if not enabled:
         return ""
     mods = normalize_prompt_modules(modules)
@@ -216,9 +256,22 @@ def assemble_prompt(
         sid = sec["id"]
         if not mods.get(sid, True):
             continue
+        if _section_blocked_reason(sid, enabled_modules, disabled_mcp_tools):
+            continue
         body = (overrides.get(sid) or sec["text"]).strip()
         if body:
             parts.append(body)
+
+    off_mods = sorted(k for k, v in (enabled_modules or {}).items() if v is False)
+    off_tools = sorted({str(x).strip() for x in (disabled_mcp_tools or ()) if str(x).strip()})
+    if off_mods or off_tools:
+        lines = ["## Сейчас отключено в AgyHub → Модули (НЕ вызывай!)"]
+        if off_mods:
+            lines.append(f"- Отключённые модули: {', '.join(f'`{m}`' for m in off_mods)}.")
+        if off_tools:
+            lines.append(f"- Отключённые MCP-инструменты ({len(off_tools)} шт.): {', '.join(f'`{t}`' for t in off_tools)}.")
+        parts.append("\n".join(lines))
+
     extra = str(custom_text or "").strip()
     if extra:
         parts.append("## Дополнительные инструкции пользователя\n" + extra)
@@ -234,6 +287,8 @@ def build_runner_prefix(
     modules: dict[str, bool] | None = None,
     section_texts: dict[str, str] | None = None,
     custom_text: str = "",
+    enabled_modules: dict[str, bool] | None = None,
+    disabled_mcp_tools: list[str] | set[str] | None = None,
     is_voice_call: bool = False,
 ) -> str:
     """Build compact runner prompt prefix for ``bridge/agy_runner.py``."""
@@ -243,6 +298,8 @@ def build_runner_prefix(
         modules=modules,
         section_texts=section_texts,
         custom_text=custom_text,
+        enabled_modules=enabled_modules,
+        disabled_mcp_tools=disabled_mcp_tools,
     )
     if not body:
         return head
@@ -274,11 +331,15 @@ def load_prompt_from_config(config_path: str | Path | None = None) -> tuple[bool
     mods = normalize_prompt_modules(raw.get("promptModules"))
     overrides = normalize_section_texts(raw.get("promptSectionTexts"))
     custom = str(raw.get("promptCustomText") or "").strip()
+    enabled_modules = raw.get("modules") if isinstance(raw.get("modules"), dict) else None
+    disabled_tools = raw.get("disabledMcpTools") if isinstance(raw.get("disabledMcpTools"), list) else None
     assembled = assemble_prompt(
         enabled=enabled,
         modules=mods,
         section_texts=overrides,
         custom_text=custom,
+        enabled_modules=enabled_modules,
+        disabled_mcp_tools=disabled_tools,
     )
     return enabled, assembled
 
