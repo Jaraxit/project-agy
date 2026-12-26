@@ -1,33 +1,159 @@
 # Changelog
 
-All notable changes to **Project AGY**, **Project AGYstorm**, and **AgyPhone**.
+Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhone** — including pre-GitHub releases and the original standalone projects.
+
+---
+
+## [2.1.4] - 2026-12-26 *(local build; not yet pushed to `main` source)*
+
+### Removed
+- **Edge TTS completely removed** across `Project AGY`, `Project AGYstorm`, and `AgyPhone`:
+  - Uninstalled `edge-tts`, dropped from `requirements.txt`, removed `_synthesize_edge`, `_resolve_edge_voice`, Edge circuit breaker/cooldown logic, and Edge tests from `voice/tts_unified.py` and `voice/selftest.py`.
+  - Removed Edge voices (`SvetlanaNeural`, `DmitryNeural`, `AndrewNeural`) from `bridge/server.py` (`AVAILABLE_VOICES`), `<option value="edge">` from Control Center `index.html`, and Edge chips from `AgyPhone 2.1.4` (`versionCode=13`).
+  - Kept a safe 1-line legacy redirect in `UnifiedTTS._normalize_provider()` so stale `data/config.json` files with `"edge"` fall back cleanly to offline `"auto"`.
+  - Updated `core/test_core.py`, `bridge/test_bridge.py`, `README.md`, and installer prompt (`PROMPT_FOR_ANTIGRAVITY.md`).
+
+---
 
 ## [2.1.3] - 2026-12-26
 
 ### Added
 - **Customizable Assistant Name (`assistantName`, default `"Nevada"`):**
-  - Hot-swap wake word name from the Control Center or `AgyPhone` without restarting (Russian case declensions, fuzzy single-word matching, Whisper `hotwords` update, dynamic tray/badge labels).
-  - Automatic ACP session reset (`request_session_reset()`) on name change plus explicit prompt rule so the LLM immediately adopts the new name and stops referring to itself as `Nevada`.
-  - Dynamic assistant name in `whoami`, `status`, `CALL_PHONE` fallback, bare wake, and `AgyDive` exit checks.
+  - Automatic ACP session reset (`request_session_reset()`) on rename plus explicit prompt rule so the LLM immediately adopts the new name and stops calling itself `Nevada`.
+  - Dynamic name propagated to `whoami`, `status`, `CALL_PHONE` fallback, bare wake detection, and `AgyDive` exit checks.
 - **Full `RU / EN` Localization:**
-  - Control Center (`http://127.0.0.1:8765/`) header toggle (`RU | EN`) persisted in `localStorage` and `data/config.json` (`uiLanguage`).
-  - `AgyPhone 2.1.3` (`versionCode=12`) complete in-app `RU / EN` switcher (`Strings.kt`, persisted in `PrefsStore`).
-- **GitHub README Assets:** Clean, privacy-safe Control Center screenshots (EN / RU), launcher icon previews, and a Third-Party Licenses & Commercial Use matrix (`Silero v5_ru` CC BY-NC 4.0, `GigaAM v3` MIT, `Piper Irina` Unknown, `edge-tts` ToS, `Antigravity` BYOA).
+  - Control Center (`http://127.0.0.1:8765/`) header switcher (`RU | EN`), persisted in `localStorage` and `data/config.json` (`uiLanguage`).
+  - `AgyPhone 2.1.3` (`versionCode=12`) complete in-app `RU / EN` localization (`Strings.kt`, persisted in `PrefsStore`).
+- **GitHub Repository Refresh:**
+  - Privacy-safe headless Chrome Control Center screenshots (EN / RU) and launcher icon previews (`docs/assets/`).
+  - Bilingual `Third-Party Licenses & Commercial Use` table (`MIT`, `Silero v5_ru` CC BY-NC 4.0, `GigaAM v3` MIT, `Piper Irina` Unknown, `edge-tts` ToS, `Antigravity` BYOA).
+  - Restored `*.example` config templates with `assistantName` and `uiLanguage`.
+  - Signed **`AgyPhone.apk` v2.1.3** attached to GitHub Release `v2.1.3`.
 
 ### Changed
-- **Renamed `Nevada Silent` → `AgyQuickTask`** across the Control Center, identity chain labels (`PHONE → AGYQUICKTASK → AGYDIVE`), tray menu, AgyDive overlay, MCP tool descriptions, and `AgyPhone` (`Nevada` is now solely the default customizable voice assistant name).
+- **Renamed `Nevada Silent` → `AgyQuickTask`** across the Control Center, identity chain labels (`PHONE → AGYQUICKTASK → AGYDIVE`), tray menu, `AgyDive` overlay, MCP tool descriptions, and `AgyPhone`. **`Nevada`** is now solely the default customizable voice assistant name.
 - **Decluttered Control Center (`http://127.0.0.1:8765/`):** Removed redundant header controls/debug buttons, streamlined to 3 mode cards (`Antigravity`, `AgyQuickTask`, `AgyDive`) and 5 crisp tabs (`Overview`, `Settings`, `Phone`, `AgyDive`, `System`), fixed duplicate `loadLogs()`, and unified `AgyDive` red accent (`#E61C1D`).
-- **Simplified `AgyPhone 2.1.3`:** Removed the non-silent `Nevada` mode option; kept 3 clean modes (`Antigravity`, `AgyQuickTask`, `AgyDive`) without the "silent" suffix and without mutating the PC's global speaker toggle.
+- **Simplified `AgyPhone 2.1.3`:** Removed the non-silent `Nevada` mode option; kept 3 modes (`Antigravity`, `AgyQuickTask`, `AgyDive`) without the "silent" suffix and without mutating the PC's global speaker toggle.
+
+### Fixed
+- Stripped 7 residual `"gemini-helium-xhigh"` fallback literals in `agystorm/` (`facade.py`, `acp_client.py`, `brain.py`) caught by GitHub Actions CI.
+
+---
+
+## [2.1.2] - 2026-12-26
+
+### Added
+- **Initial Hot-Swappable Assistant Name (`assistantName`):**
+  - Added `assistantName` field/alias/env (`PROJECT_AGY_ASSISTANT_NAME`) in `core/config.py`, dynamic display labels in `core/identity.py` & `core/tray.py`.
+  - Generated Russian case/declension wake-word variants and single-word fuzzy matching (`>=5` chars) in `voice/wake.py`, disabling default `"Невада"` triggers while a custom name is set.
+  - Added hot-reload `set_assistant_name()` in `voice/engine.py` (updating wake detector + Whisper `hotwords`), `nevada/brain.py`, and `bridge/server.py` (UTF-8 `/api/config` hot-swap).
+  - Added **Assistant Name** input field in Control Center (`#cfgAssistantName`) and `AgyPhone 2.1.2` (`versionCode=11`).
+
+### Fixed
+- Updated stale TTS default assertions in `core/test_core.py` (`silero` / `baya` / `+0%`).
+
+---
 
 ## [2.1.1] - 2026-12-26
 
 ### Added
-- **Project AGYstorm** (`agystorm/`) — lightweight CPU-only edition tuned for low-spec PCs (Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3):
+- **Project AGYstorm (`agystorm/`):** Lightweight CPU-only edition tuned for weak PCs (*Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*):
   - `GigaAM v3 int8` ONNX STT (`0 MB VRAM`, `3` CPU threads, denoiser disabled by default).
-  - Offline female **`Piper Irina`** (`ru_RU-irina-medium`, `~84 ms` warm on CPU).
-  - **`gemini-helium-low` only** — all `xhigh` escalation paths completely stripped.
-  - Reduced-effects UI (no blur/animations), `20 FPS` overlay, `640×360` turbo / `960px` dense frames, `#7A14FF` purple accent.
-- **Unified `AgyPhone 2.1.1` (`versionCode=10`)**: theme switcher (`AGY` / `AGYstorm`), 3 launcher icons (`Default`, `Fancy`, `AGYstorm`), updated voice selector (`Silero v5` + `Piper Irina`).
-- **Offline `Silero TTS v5_ru` (`baya`)** as default voice in `Project AGY` (`48 kHz`, `~350 ms` warm CPU).
-- **Lossless optimizations backported to `Project AGY`**: legacy/low-VRAM CUDA guard, `ProjectAgyConfig` propagation into `AgyDiveController`, and explicit `disableXhigh` support.
-- **Earlier v2.x additions**: Win32 `window_control`, `wake`/`done`/`restart 1.3×` dial-up cues, quiet simple commands, AgyDive `WATCH` mode, Screen Commentator, Personal STT Vocabulary, MP4/GIF timelapses, `check-limit` `15%` rule, `tester`, `pc_run_admin` (**24 MCP tools**), and updated `Pulse Console`.
+  - Official `sherpa-onnx` female **`Piper Irina`** (`ru_RU-irina-medium`, `~84 ms` warm on CPU; male `dmitri` replaced).
+  - **`gemini-helium-low` only** — `xhigh` escalation disabled (`disableXhigh=True`, `fallbackModel=""`).
+  - Reduced-effects UI (no blur/animations), `20 FPS` overlay, `640×360` turbo / `960px` dense capture, purple **`#7A14FF`** accent.
+  - Dedicated Desktop launch shortcut (`Project AGYstorm.lnk`) and minimal `requirements-storm.txt` (no `torch`, no CUDA).
+- **Offline `Silero TTS v5_ru` (`baya`)** as default voice in `Project AGY` (`48 kHz`, CPU, `~350 ms` warm, `0 MB VRAM`), replacing unreliable Edge Read Aloud timeouts.
+- **Voice Audition Tool:** Created standalone HTML voice picker with 9 embedded live female audio players and measured latencies (`Silero v5`, `Silero v4`, `Piper Irina`, `SAPI Irina`).
+- **Unified `AgyPhone 2.1.1` (`versionCode=10`):** Shared APK for both `Project AGY` and `Project AGYstorm` with live theme switcher (`AGY` / `AGYstorm`), 3 launcher icons (`Default`, `Fancy`, `AGYstorm`), and updated voice chips (`Silero v5 Baya/Kseniya/Xenia`, `Piper Irina`).
+- **Lossless Optimizations Backported to `Project AGY`:** Legacy/low-VRAM CUDA guard (`<3.5 GB VRAM` or `CC < 6.0`), fixed `ProjectAgyConfig` propagation into `AgyDiveController`, and explicit `disableXhigh` support.
+- **Upgraded Release Packaging & Installer Prompt:** Rebuilt all 4 release zips (`Recommended` + `Manual` for both editions) with synced `Pulse Console`, base Python/Git/`agy.exe` installation steps, and in-place upgrade instructions preserving `data/`.
+- **Motion Diff Video:** `Project AGY - New & AGYstorm.mp4` (`96.8s`, `1080p30`, stereo SFX) highlighting new features and the purple `AGYstorm` edition.
+- **Private GitHub Repository:** Initial sanitized publish to `Jaraxit/project-agy` (`PRIVATE`, MIT license, issue templates, `.github/workflows/ci.yml`, bilingual `README.md`).
+
+---
+
+## [2.1.0] - 2026-12-25
+
+### Added
+- **`pc_run_admin` MCP Tool (24 tools total):** Runs elevated Windows admin commands through official UAC prompt (`Yes`/`No`) instead of asking the user to open PowerShell manually.
+- **`check-limit` `15%` Per-Action Rule:** Automatically switches to checking remaining `5h` quota after every action between `5–15%` (`after_every_action`) and stops polling in `minimal` (`<5%`).
+- **Instant Win32 `window_control` Route:** Sub-15 ms restore/maximize/focus/minimize/close targeting apps including `Antigravity`, with tray/launch fallback and Whisper mishearing normalization.
+- **Audio Cue Overhaul & Quiet Actions:**
+  - `wake` = dial-up cue (former `tripleN`), `done` = reversed `wake`, `restart` = `1.3×` accelerated dial-up (`Dial Up Internet`).
+  - Simple successful commands stay quiet and play only the `done` chime (no verbose TTS chatter); TTS speaks strictly when an answer/explanation/confirmation/error is needed.
+- **Triple-Name Full Restart:** Repeating the assistant's wake word 3× restarts all of `Project AGY` with its distinct cue (fixed double/triple false-trigger race).
+- **Persistent `AgyDive` `WATCH` Mode:** Keeps `AgyDive` alive between stages for multi-step games/quests instead of exiting immediately.
+- **Instant Close/Interrupt inside `AgyDive`:** Bare wake name exits `AgyDive` (waits 4 s for follow-up command; executes immediately if one follows).
+- **Screen Commentator:** Speaks short periodic commentary about what's on screen (`15s` in `AGY`, `25s` in `AGYstorm`).
+- **Personal STT Vocabulary:** User-editable hotwords, wake aliases, and voice-driven error corrections (`"я сказал X, а не Y"`).
+
+### Changed
+- Unified brand palette: **Black (`#050507`) + Signal Red (`#E61C1D`)** across `Project AGY` web panel, `AgyDive` overlay (replaced orange `#FF8A00`), and `AgyPhone`.
+
+### Fixed
+- Stabilized Screen Commentator stop/freeze bug and tightened wake-word detection sensitivity.
+- Resolved `Antigravity` window-restore failures when hidden to tray.
+
+---
+
+## [2.0.3] - 2026-12-25
+
+### Added
+- **`tester` MCP Tool (`ANTIGRAVITY → TESTER (AGYDIVE)`):** Launches silent live-UI `AgyDive` sessions during development so the agent can test windows, overlays, DPI, clicks, and Windows settings autonomously and inspect screenshots.
+- **`check-limit` MCP Tool:** Wraps official `agy usage --json` to report remaining `5h` and `weekly` quotas with 3 pacing modes: `quality` (`>=10%` 5h), `economy` (`5–9.9%` 5h), and `minimal` (`<5%` 5h).
+- **Post-Install Agent Summary:** Updated `PROMPT_FOR_ANTIGRAVITY.md` so Antigravity summarizes all MCP tools and clearly introduces the assistant, `AgyPhone`, and `AgyDive` after installation.
+
+### Fixed
+- Added explicit `agy.exe` availability check and official install instructions to the Recommended installer prompt.
+- Fixed voice synthesis dropouts and restored live TTS speech path.
+
+---
+
+## [2.0.2] - 2026-12-24
+
+### Changed
+- **Default Model Routing:** Switched both `Nevada` and `AgyDive` to **`gemini-helium-low`** by default with fallback escalation to **`gemini-helium-xhigh`** (removed slow `gemini-neon`).
+- **Tuned Escalation Sensitivity:** Reduced overly frequent switches to `xhigh` inside `AgyDive`.
+- **Masked Raw Heard STT Text:** Removed display of raw recognized speech across PC dashboard/overlays/logs (kept full transcript only inside `AgyPhone`).
+
+### Fixed
+- Comprehensive STT & input overhaul: upgraded `smart` mode (`GigaAM v3 int8` wake + `Whisper large-v3` CUDA rescue/commands, `GTCRN` denoiser, `Silero VAD`), fixed double-click (`WM_LBUTTONDBLCLK`) and Russian Unicode keyboard input bugs.
+- Rebuilt both installer packages (`Recommended` & `Manual`).
+
+---
+
+## [2.0.1] - 2026-12-24
+
+### Added
+- **Two Distribution Packages:**
+  1. `1. AGY Install (Recommended).zip` — minimal bundle + guided `PROMPT_FOR_ANTIGRAVITY.md` so Antigravity deploys/configures everything.
+  2. `2. Manual Install.zip` — standalone installer wizard for manual setup.
+- **Optional `Pulse Console` Integration:** Prompted confirmation in Recommended installer and optional checkbox in Manual installer, with description of what Pulse Console does.
+- **Dual `AgyPhone` Launcher Icons:** `Default` (block letters) and `Fancy` (interlocking letters) switchable inside Settings.
+- **Motion Promo Video:** Minimalist black/red animated overview of `Project AGY` with SFX, fast slide transitions, OpenAI Skydive comparison, `Nevada` vs `AgyDive` examples, `Pulse Console`, and installer flow (compressed under `19 MB`).
+
+### Changed
+- Simplified `Nevada` audio cues to 2 crisp sounds (start & finish) and made `Nevada → AgyDive` handoff enter full standalone `AgyDive` mode (closable via `Nevada`).
+
+---
+
+## [2.0.0] - 2026-12-24
+
+### Added
+- **Unified Project AGY Architecture:** Merged 3 previously separate projects (**AgyPhone**, **AgySkydive → AgyDive**, and **Nevada**) into a **single Windows background process** (`project_agy.py`) with Windows autostart (`Start Project AGY.vbs`).
+- **Unified Control Center (`http://127.0.0.1:8765/`):** Web dashboard with QR pairing, chat, calls, live activity, timers, screenshots, diagnostics, and logs.
+- **Transparent Actor Identity:** Unified color-coded chain display across tray, overlay, Control Center, and `AgyPhone` (e.g., `PHONE → NEVADA (ТИХО) → AGYDIVE`).
+- **Proactive Calling Rule:** Global Antigravity rule & MCP instructions encouraging `phone_call`, `phone_background_task`, `phone_schedule_call`, `phone_message`, and `phone_ask` whenever decisions or notifications matter.
+- **Silent HUD by Default:** Changed `AgyDive` overlay window so it stays completely hidden when idle and only appears during active `AgyDive` tasks.
+- **Best-of-3 Voice & Fast-Path Synthesis:** Combined the strongest STT/wake/fast-path techniques from all three precursor projects into `voice/` and `nevada/router.py`.
+- **Signed `AgyPhone` Android Client:** Kotlin + Jetpack Compose client with QR pairing (`projectagy://pair`), incoming/outgoing voice calls, and live remote mode switching.
+
+---
+
+## [1.0.0] - Pre-Merge Standalone Projects
+
+Three separate precursor tools prior to **Project AGY**:
+- **Nevada:** Voice-triggered Windows desktop assistant.
+- **AgySkydive** *(later renamed **AgyDive**)*: Visual Computer Use overlay inspired by OpenAI Skydive.
+- **AgyPhone:** Bidirectional Android calling and chat bridge for Antigravity.
