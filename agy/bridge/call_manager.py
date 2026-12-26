@@ -761,9 +761,7 @@ class CallManager:
         if not queued:
             return None
         item = queued[0]
-        self.storage.ack_pending([item["id"], item.get("callId", "")])
-        await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
-        return await self.start_agent_call(
+        res = await self.start_agent_call(
             reason=item.get("reason", "Пропущенный запрос"),
             opening_message=item.get("openingMessage", ""),
             wait_for_answer=False,
@@ -776,6 +774,12 @@ class CallManager:
             target=item.get("target", "antigravity"),
             chain_label=item.get("chain_label"),
         )
+        if isinstance(res, dict) and (
+            res.get("ok") or res.get("status") in ("ringing", "answered", "completed")
+        ):
+            self.storage.ack_pending([item["id"], item.get("callId", "")])
+            await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
+        return res
 
     # -------- Persistent Scheduled Calls --------
 

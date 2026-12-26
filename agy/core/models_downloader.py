@@ -212,12 +212,19 @@ class ModelDownloader:
                     ext_dir = Path(td) / "ext"
                     ext_dir.mkdir()
                     with tarfile.open(arc, "r:bz2") as tf:
+                        ext_root = ext_dir.resolve()
+                        safe_members = []
                         for member in tf.getmembers():
-                            # Safe path traversal guard
+                            if member.issym() or member.islnk() or member.isdev():
+                                raise RuntimeError(f"Unsafe archive link/device entry: {member.name}")
                             mp = (ext_dir / member.name).resolve()
-                            if not str(mp).startswith(str(ext_dir.resolve())):
+                            if not mp.is_relative_to(ext_root):
                                 raise RuntimeError(f"Unsafe archive entry: {member.name}")
-                        tf.extractall(ext_dir)
+                            safe_members.append(member)
+                        try:
+                            tf.extractall(ext_dir, members=safe_members, filter="data")
+                        except TypeError:
+                            tf.extractall(ext_dir, members=safe_members)
                     top_dirs = [p for p in ext_dir.iterdir() if p.is_dir()]
                     src_root = top_dirs[0] if len(top_dirs) == 1 else ext_dir
                     dest = self.models_dir / meta["dest_rel"]
@@ -226,11 +233,15 @@ class ModelDownloader:
                     shutil.copytree(src_root, dest)
                     # Rename GigaAM model if upstream uses model.int8.onnx under any subfolder
                     if mid == "gigaam" and not (dest / "model.int8.onnx").exists():
+                        target_onnx = (dest / "model.int8.onnx").resolve()
                         for cand in dest.rglob("*.int8.onnx"):
-                            shutil.copy2(cand, dest / "model.int8.onnx")
+                            if cand.resolve() != target_onnx:
+                                shutil.copy2(cand, target_onnx)
                             break
+                        target_tok = (dest / "tokens.txt").resolve()
                         for cand in dest.rglob("tokens.txt"):
-                            shutil.copy2(cand, dest / "tokens.txt")
+                            if cand.resolve() != target_tok:
+                                shutil.copy2(cand, target_tok)
                             break
             self._set_job(mid, "done", 1.0)
             log.info("Model downloaded cleanly: %s", mid)

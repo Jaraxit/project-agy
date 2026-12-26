@@ -1111,10 +1111,22 @@ class NevadaController:
     def _handle_window_control(self, action: str, target: str, result: dict[str, Any]) -> dict[str, Any]:
         """Instant Win32 window restore/maximize/focus/minimize/close with tray/launch fallback."""
         result["action_type"] = "window_control"
-        eng = getattr(self.agydive, "engine", None)
-        if eng is not None and hasattr(eng, "windows"):
+        win_mod = getattr(getattr(self.agydive, "engine", None), "windows", None)
+        win_action_fn = getattr(win_mod, "window_action", None)
+        open_verified_fn = getattr(win_mod, "open_path_verified", None)
+        if win_action_fn is None or open_verified_fn is None:
             try:
-                res = eng.windows.window_action(action, target)
+                from agydive import engine as _eng_mod
+                if win_action_fn is None:
+                    win_action_fn = getattr(_eng_mod, "window_action", None)
+                if open_verified_fn is None:
+                    open_verified_fn = getattr(_eng_mod, "open_path_verified", None)
+            except Exception as exc:
+                log.debug("agydive.engine window helpers unavailable: %s", exc)
+
+        if callable(win_action_fn):
+            try:
+                res = win_action_fn(action, target)
                 if isinstance(res, dict) and res.get("ok"):
                     result["ok"] = True
                     result["reply"] = f"Окно «{target}»: {action}."
@@ -1122,24 +1134,23 @@ class NevadaController:
             except Exception as exc:
                 log.warning("window_action(%s, %r) failed: %s", action, target, exc)
 
-            # If hidden to tray or not yet open during restore/maximize, launch shortcut/app cleanly!
-            if action in ("restore", "maximize", "focus") and hasattr(eng.windows, "open_path_verified"):
-                try:
-                    open_res = eng.windows.open_path_verified(target)
-                    if isinstance(open_res, dict) and open_res.get("ok"):
-                        if action == "maximize":
-                            time.sleep(0.55)
-                            try:
-                                eng.windows.window_action("maximize", target)
-                            except Exception:
-                                pass
-                        result["ok"] = True
-                        result["reply"] = f"Открываю «{target}»."
-                        return result
-                except Exception as exc:
-                    log.warning("open_path_verified(%r) fallback failed: %s", target, exc)
+        # If hidden to tray or not yet open during restore/maximize, launch shortcut/app cleanly!
+        if action in ("restore", "maximize", "focus") and callable(open_verified_fn):
+            try:
+                open_res = open_verified_fn(target)
+                if isinstance(open_res, dict) and open_res.get("ok"):
+                    if action == "maximize" and callable(win_action_fn):
+                        time.sleep(0.55)
+                        try:
+                            win_action_fn("maximize", target)
+                        except Exception:
+                            pass
+                    result["ok"] = True
+                    result["reply"] = f"Открываю «{target}»."
+                    return result
+            except Exception as exc:
+                log.warning("open_path_verified(%r) fallback failed: %s", target, exc)
 
-        # Standalone fallback without AgyDive engine attached
         result["ok"] = False
         result["reply"] = f"Окно «{target}» не найдено."
         return result
@@ -1156,15 +1167,27 @@ class NevadaController:
             except Exception:
                 pass
         eng = getattr(self.agydive, "engine", None)
-        if eng is not None and hasattr(eng, "capture_jpeg"):
-            try:
-                jpg = eng.capture_jpeg()
-                if jpg:
-                    result["screenshot_b64"] = base64.b64encode(jpg).decode("ascii")
-                    result["reply"] = "Скриншот готов."
-                    return result
-            except Exception:
-                pass
+        if eng is not None:
+            if hasattr(eng, "capture_jpeg"):
+                try:
+                    jpg = eng.capture_jpeg()
+                    if jpg:
+                        result["screenshot_b64"] = base64.b64encode(jpg).decode("ascii")
+                        result["reply"] = "Скриншот готов."
+                        return result
+                except Exception:
+                    pass
+            cap = getattr(eng, "capture", None)
+            if cap is not None and hasattr(cap, "capture_full"):
+                try:
+                    frame = cap.capture_full()
+                    jpg = getattr(frame, "jpeg_bytes", None)
+                    if jpg:
+                        result["screenshot_b64"] = base64.b64encode(jpg).decode("ascii")
+                        result["reply"] = "Скриншот готов."
+                        return result
+                except Exception:
+                    pass
         result["ok"] = False
         result["reply"] = "Захват экрана сейчас недоступен."
         return result

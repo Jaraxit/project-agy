@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "AgyConsole",
-  "description": "Realtime console-style code diff stream for the current agent, subagents, or a 6-pane native Swarm matrix.",
+  "description": "Realtime console-style code diff, thoughts, file reads, waits, and 12-pane Swarm matrix for Antigravity.",
   "has_web_ui": true,
   "ui_config": {
     "display_name": "AgyConsole",

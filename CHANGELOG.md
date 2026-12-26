@@ -4,6 +4,18 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.6] - 2026-12-26
+
+### Security
+- **Cloudflare Quick Tunnel Auth Bypass / RCE (`bridge/server.py`):** Added `_is_direct_localhost()` rejecting proxy headers (`CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Forwarded-Host`) and non-loopback `Host` headers on both HTTP and WebSocket auth.
+- **`allowPcCommands=False` Bypass (`bridge/agy_runner.py`):** Never pass `--dangerously-skip-permissions` when `allowPcCommands=False`, even when `agyMode="auto"`.
+
+### Fixed
+- **14 Audit Bugs + 3 Minors (`AgyPhone 2.2.6`, `versionCode=20`):** Fixed `/api/pc/voice_speak` `self.cfg` HTTP 500; `project_agy.py` `on_toggle_silent` 1-arg `TypeError`; `nevada/brain.py` window control & `capture_full` fallback; `exit_session("module_disabled")` on disabling `agyDive`; `pcSilent`/`nevadaSilent` Android↔server mismatch; `models_downloader.py` `is_relative_to` + link rejection + `tokens.txt` same-file copy guard; `CloudflareTunnelManager` cancellation, watchdog timeout, exit code handling & `publicUrl` preservation; exact `tool_name` gating in `mcp/project_agy_mcp.py`; `AgyDiveController._busy` cleanup in `try/finally`; `wakeEnabled=False` preserved on module toggle; `call_manager.py` `ack_pending()` moved after successful call start; `SharedMemoryStore` cross-process lock + unique temp files; Android `call_ended` `callId` check + real `PackageInfo.versionName`; and Silero TTS thread lock + SSML `rate`.
+- **Live IDE Plugin Labels:** Renamed `displayName`, `sidecar.json`, and `index.html` header inside the plugin to **`AgyConsole` / `AGYCONSOLE`**.
+
+---
+
 ## [2.2.5] - 2026-12-26
 
 ### Fixed

@@ -14,7 +14,6 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 from typing import Any, Callable
 import urllib.request
 
@@ -37,10 +36,12 @@ class CloudflareTunnelManager:
         self.on_url = on_url
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[str] | None = None
-        self._reader: threading.Thread | None = None
+        self._cancel_event = threading.Event()
+        self._run_gen: int = 0
         self._state: str = "stopped"  # stopped | downloading | starting | running | error
         self._url: str = ""
         self._error: str = ""
+        self._last_emitted_url: str = ""
 
     @staticmethod
     def _bin_path() -> Path:
@@ -54,9 +55,22 @@ class CloudflareTunnelManager:
         cand = self._bin_path()
         return cand if cand.is_file() and cand.stat().st_size > 1_000_000 else None
 
+    @staticmethod
+    def _kill_proc(proc: subprocess.Popen[str] | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=3.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
     def status(self) -> dict[str, Any]:
         with self._lock:
-            alive = self._proc is not None and self._proc.poll() is None
+            alive = self._proc is not None and self._proc.poll() is not None and False or (self._proc is not None and self._proc.poll() is None)
             if self._state == "running" and not alive:
                 self._state = "stopped"
                 self._url = ""
@@ -74,38 +88,44 @@ class CloudflareTunnelManager:
                 return {"ok": True, **self.status()}
             if self._state == "downloading":
                 return {"ok": True, **self.status()}
+            self._cancel_event = threading.Event()
+            cancel_ev = self._cancel_event
+            self._run_gen += 1
+            gen = self._run_gen
             self._error = ""
             self._url = ""
             self._state = "starting" if self._find_binary() else "downloading"
 
-        t = threading.Thread(target=self._worker, name="agy-cloudflare-tunnel", daemon=True)
+        t = threading.Thread(
+            target=self._worker,
+            args=(gen, cancel_ev),
+            name="agy-cloudflare-tunnel",
+            daemon=True,
+        )
         t.start()
         return {"ok": True, **self.status()}
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
+            self._cancel_event.set()
+            self._run_gen += 1
             proc = self._proc
             self._proc = None
+            prev_url = self._last_emitted_url or self._url
             self._url = ""
+            self._last_emitted_url = ""
             self._state = "stopped"
             self._error = ""
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=3.0)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-        if self.on_url:
+        self._kill_proc(proc)
+        # Only notify clear if this manager actually emitted a trycloudflare URL!
+        if prev_url and self.on_url:
             try:
                 self.on_url("")
             except Exception:
                 pass
         return {"ok": True, **self.status()}
 
-    def _ensure_binary(self) -> Path:
+    def _ensure_binary(self, cancel_ev: threading.Event) -> Path:
         exe = self._find_binary()
         if exe is not None:
             return exe
@@ -116,14 +136,28 @@ class CloudflareTunnelManager:
         req = urllib.request.Request(_CF_URL, headers={"User-Agent": "ProjectAGY/2.2"})
         with urllib.request.urlopen(req, timeout=180) as resp:
             with open(tmp, "wb") as out:
-                shutil.copyfileobj(resp, out, length=256 * 1024)
+                while True:
+                    if cancel_ev.is_set():
+                        raise InterruptedError("Tunnel start cancelled during download")
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+        if cancel_ev.is_set():
+            tmp.unlink(missing_ok=True)
+            raise InterruptedError("Tunnel start cancelled during download")
         os.replace(tmp, dest)
         return dest
 
-    def _worker(self) -> None:
+    def _worker(self, gen: int, cancel_ev: threading.Event) -> None:
+        proc: subprocess.Popen[str] | None = None
+        watchdog: threading.Timer | None = None
+        timed_out = threading.Event()
         try:
-            exe = self._ensure_binary()
+            exe = self._ensure_binary(cancel_ev)
             with self._lock:
+                if cancel_ev.is_set() or self._run_gen != gen:
+                    return
                 self._state = "starting"
             cmd = [
                 str(exe),
@@ -142,16 +176,36 @@ class CloudflareTunnelManager:
                 creationflags=_CREATE_NO_WINDOW,
             )
             with self._lock:
+                if cancel_ev.is_set() or self._run_gen != gen:
+                    self._kill_proc(proc)
+                    return
                 self._proc = proc
-            deadline = time.monotonic() + 30.0
+
             found_url = ""
+
+            def _on_timeout() -> None:
+                if not found_url and not cancel_ev.is_set():
+                    timed_out.set()
+                    self._kill_proc(proc)
+
+            watchdog = threading.Timer(30.0, _on_timeout)
+            watchdog.daemon = True
+            watchdog.start()
+
             assert proc.stdout is not None
             for line in proc.stdout:
+                if cancel_ev.is_set():
+                    break
                 m = _TRYCF_RE.search(line)
                 if m and not found_url:
                     found_url = m.group(0).rstrip("/")
+                    if watchdog is not None:
+                        watchdog.cancel()
                     with self._lock:
+                        if cancel_ev.is_set() or self._run_gen != gen:
+                            break
                         self._url = found_url
+                        self._last_emitted_url = found_url
                         self._state = "running"
                     log.info("Cloudflare Tunnel live: %s", found_url)
                     if self.on_url:
@@ -159,21 +213,43 @@ class CloudflareTunnelManager:
                             self.on_url(found_url)
                         except Exception:
                             pass
-                if not found_url and time.monotonic() > deadline:
-                    raise TimeoutError("Timed out waiting for trycloudflare.com URL")
+
+            if watchdog is not None:
+                watchdog.cancel()
             rc = proc.wait()
+            if timed_out.is_set() and not found_url:
+                raise TimeoutError("Timed out waiting for trycloudflare.com URL")
             with self._lock:
-                if self._proc is proc:
+                if self._run_gen == gen and self._proc is proc:
                     self._proc = None
-                    if self._state == "running":
+                    if cancel_ev.is_set():
                         self._state = "stopped"
                         self._url = ""
-                    elif not self._error and rc not in (0, -15, 1):
+                    elif self._state == "running":
+                        self._state = "stopped"
+                        self._url = ""
+                    elif rc != 0:
                         self._state = "error"
                         self._error = f"cloudflared exited with code {rc}"
+                    else:
+                        self._state = "stopped"
+                        self._url = ""
+        except InterruptedError:
+            with self._lock:
+                if self._run_gen == gen:
+                    self._state = "stopped"
+                    self._url = ""
         except Exception as exc:
             log.warning("Cloudflare Tunnel error: %s", exc)
             with self._lock:
-                self._state = "error"
-                self._error = str(exc)[:220]
-                self._url = ""
+                if self._run_gen == gen:
+                    self._state = "error"
+                    self._error = str(exc)[:220]
+                    self._url = ""
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
+            self._kill_proc(proc)
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None

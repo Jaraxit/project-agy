@@ -106,6 +106,7 @@ class UnifiedTTS:
         self._piper_espeak: Any = None
         self._piper_assets: dict[str, str] | None = None
         self._piper_lock = threading.Lock()
+        self._silero_lock = threading.Lock()
         self._piper_load_ms: float = 0.0
         self._piper_error: str = ""
 
@@ -473,19 +474,31 @@ class UnifiedTTS:
         spk = vlow if vlow in ("baya", "kseniya", "xenia", "aidar", "eugene") else "baya"
 
         t0 = time.perf_counter()
-        if getattr(self, "_silero_model", None) is None:
-            torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
-            model, _ = torch.hub.load(
-                repo_or_dir="snakers4/silero-models",
-                model="silero_tts",
-                language="ru",
-                speaker="v5_ru",
-                trust_repo=True,
-            )
-            model.to(torch.device("cpu"))
-            self._silero_model = model
-        model = self._silero_model
-        audio_t = model.apply_tts(text=text, speaker=spk, sample_rate=48000)
+        speed = rate_to_speed_factor(rate, default=1.0)
+        use_ssml = abs(speed - 1.0) > 0.03
+        with self._silero_lock:
+            if getattr(self, "_silero_model", None) is None:
+                torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
+                model, _ = torch.hub.load(
+                    repo_or_dir="snakers4/silero-models",
+                    model="silero_tts",
+                    language="ru",
+                    speaker="v5_ru",
+                    trust_repo=True,
+                )
+                model.to(torch.device("cpu"))
+                self._silero_model = model
+            model = self._silero_model
+            if use_ssml:
+                from xml.sax.saxutils import escape as _xml_escape
+                pct = max(50, min(200, int(round(speed * 100))))
+                ssml = f'<speak><prosody rate="{pct}%">{_xml_escape(text)}</prosody></speak>'
+                try:
+                    audio_t = model.apply_tts(ssml_text=ssml, speaker=spk, sample_rate=48000)
+                except Exception:
+                    audio_t = model.apply_tts(text=text, speaker=spk, sample_rate=48000)
+            else:
+                audio_t = model.apply_tts(text=text, speaker=spk, sample_rate=48000)
         samples = audio_t.detach().cpu().numpy().astype(np.float32).reshape(-1)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return SynthesizedAudio(

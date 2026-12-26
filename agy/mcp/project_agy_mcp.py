@@ -146,21 +146,44 @@ def _enable_dpi_awareness() -> None:
         pass
 
 
-def _bridge_request(endpoint: str, method: str = "GET", body: Optional[Dict[str, Any]] = None, timeout: float = 120.0) -> Dict[str, Any]:
-    if endpoint.startswith("/api/agent/") or endpoint.startswith("/api/phone/"):
-        _blk = _check_tool_allowed("phone_call" if "call" in endpoint else "phone_message")
-        if _blk is not None:
-            return _blk
-    elif endpoint == "/api/nevada/command":
-        _blk = _check_tool_allowed("nevada_command")
-        if _blk is not None:
-            return _blk
-    elif endpoint == "/api/agydive/run":
-        _blk = _check_tool_allowed("agydive_task")
-        if _blk is not None:
-            return _blk
-    elif endpoint == "/api/tester":
-        _blk = _check_tool_allowed("tester")
+def _bridge_request(
+    endpoint: str,
+    method: str = "GET",
+    body: Optional[Dict[str, Any]] = None,
+    timeout: float = 120.0,
+    tool_name: str = "",
+) -> Dict[str, Any]:
+    effective_tool = tool_name.strip()
+    if not effective_tool:
+        ep_path = endpoint.split("?", 1)[0]
+        if ep_path == "/api/agent/message":
+            effective_tool = "phone_message"
+        elif ep_path == "/api/agent/ask":
+            effective_tool = "phone_ask"
+        elif ep_path == "/api/agent/call":
+            effective_tool = "phone_call"
+        elif ep_path == "/api/agent/schedule-call":
+            effective_tool = "phone_schedule_call"
+        elif ep_path == "/api/agent/background-task":
+            effective_tool = "phone_background_task"
+        elif ep_path == "/api/history":
+            effective_tool = "phone_history"
+        elif ep_path == "/api/status":
+            effective_tool = "phone_status"
+        elif ep_path == "/health":
+            effective_tool = "agy_status"
+        elif ep_path == "/api/mode":
+            effective_tool = "agy_switch_mode"
+        elif ep_path == "/api/timers":
+            effective_tool = "agy_timer"
+        elif ep_path == "/api/nevada/command":
+            effective_tool = "nevada_command"
+        elif ep_path == "/api/agydive/run":
+            effective_tool = "agydive_task"
+        elif ep_path == "/api/tester":
+            effective_tool = "tester"
+    if effective_tool:
+        _blk = _check_tool_allowed(effective_tool)
         if _blk is not None:
             return _blk
     base_url, token = _read_bridge_config()
@@ -258,7 +281,7 @@ def _pc_call(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if action == "shell":
         timeout_s = max(30.0, float(payload.get("timeout_seconds") or 30) + 15.0)
     try:
-        return _bridge_request(f"/api/pc/{action}", method="POST", body=payload, timeout=timeout_s)
+        return _bridge_request(f"/api/pc/{action}", method="POST", body=payload, timeout=timeout_s, tool_name=t_name)
     except _BridgeUnavailableError:
         _enable_dpi_awareness()
         from bridge.pc_fast import FastPCController

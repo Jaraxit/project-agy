@@ -600,7 +600,7 @@ class ProjectAgyApp:
             try:
                 self.agydive.set_hud_callbacks(
                     on_submit=lambda text: self._handle_hud_submit(text),
-                    on_toggle_silent=lambda: self.set_silent(not self.cfg.nevada_silent),
+                    on_toggle_silent=lambda s: self.set_silent(bool(s)),
                     on_stop=lambda: self.panic_stop(reason="hud_stop"),
                     on_mode_switch=lambda mode: self.switch_mode(mode),
                 )

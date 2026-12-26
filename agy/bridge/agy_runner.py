@@ -203,11 +203,11 @@ def run_agy_prompt(
     ]
     if allow_pc_commands:
         args.append("--dangerously-skip-permissions")
-    elif mode == "auto":
-        # Honor "auto" explicitly instead of silently dropping it!
-        args.append("--dangerously-skip-permissions")
     elif mode in ("accept-edits", "plan"):
         args.extend(["--mode", mode])
+    else:
+        # Never bypass permissions when allow_pc_commands=False (even if agyMode is "auto")
+        args.extend(["--mode", "accept-edits"])
 
     if conversation_id:
         args.extend(["--conversation", conversation_id])

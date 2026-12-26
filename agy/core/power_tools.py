@@ -686,6 +686,46 @@ class SharedMemoryStore:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self._lock = threading.RLock()
+        self._lock_path = self.path.with_suffix(self.path.suffix + ".lock")
+
+    def _file_lock(self):
+        """Best-effort cross-process lock context (msvcrt on Windows, no-op fallback)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _ctx():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fh = None
+            locked = False
+            try:
+                fh = open(self._lock_path, "a+b")
+                if os.name == "nt":
+                    import msvcrt
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline:
+                        try:
+                            fh.seek(0)
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                            locked = True
+                            break
+                        except OSError:
+                            time.sleep(0.015)
+                yield
+            finally:
+                if fh is not None:
+                    if locked and os.name == "nt":
+                        try:
+                            import msvcrt
+                            fh.seek(0)
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                        except OSError:
+                            pass
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
+
+        return _ctx()
 
     def _load(self) -> Dict[str, Dict[str, Any]]:
         if not self.path.exists():
@@ -697,15 +737,34 @@ class SharedMemoryStore:
             return {}
 
     def _save(self, data: Dict[str, Dict[str, Any]]) -> None:
+        import secrets
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        tid = threading.get_ident()
+        tmp = self.path.with_suffix(f"{self.path.suffix}.{os.getpid()}.{tid}.{secrets.token_hex(4)}.tmp")
+        encoded = json.dumps(data, ensure_ascii=False, indent=2)
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(encoded)
+            f.flush()
+            os.fsync(f.fileno())
+        last_err: Exception | None = None
+        for attempt in range(5):
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.02 * (attempt + 1))
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if last_err is not None:
+            raise last_err
 
     def handle(self, action: str = "list", key: str = "", value: str = "", tags: str = "", query: str = "") -> Dict[str, Any]:
         act = (action or "list").strip().lower()
         k = key.strip()
-        with self._lock:
+        with self._lock, self._file_lock():
             data = self._load()
             if act == "set":
                 if not k:

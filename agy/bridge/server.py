@@ -772,9 +772,30 @@ class BridgeServer:
 
     # -------- Auth --------
 
+    @staticmethod
+    def _is_direct_localhost(client_host: str, headers: Any) -> bool:
+        """True only for genuine loopback connections — never for proxied tunnel traffic."""
+        if not _is_localhost(client_host):
+            return False
+        # Any reverse-proxy header means traffic originated outside loopback (e.g. cloudflared)
+        for hdr in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host"):
+            if headers.get(hdr):
+                return False
+        host_hdr = str(headers.get("host") or "").strip().lower()
+        if host_hdr:
+            host_only = host_hdr
+            if host_only.startswith("["):
+                end = host_only.find("]")
+                host_only = host_only[1:end] if end > 0 else host_only
+            elif ":" in host_only:
+                host_only = host_only.rsplit(":", 1)[0]
+            if host_only not in ("127.0.0.1", "localhost", "::1"):
+                return False
+        return True
+
     def _is_authorized_request(self, request: Request, *, allow_apk_nonce: bool = False) -> bool:
         client_host = request.client.host if request.client else ""
-        if _is_localhost(client_host):
+        if self._is_direct_localhost(client_host, request.headers):
             return True
         auth = request.headers.get("authorization", "")
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
@@ -1297,6 +1318,8 @@ class BridgeServer:
         bool_map = [
             ("allowPcCommands", "allow_pc_commands"),
             ("nevadaSilent", "nevada_silent"),
+            ("pcSilent", "nevada_silent"),
+            ("pc_silent", "nevada_silent"),
             ("gamingMode", "gaming_mode"),
             ("wakeEnabled", "wake_enabled"),
             ("reducedEffects", "reduced_effects"),
@@ -2582,7 +2605,7 @@ class BridgeServer:
                 else:
                     force = bool(data.get("force", False))
                     spoke = await asyncio.to_thread(self.voice.speak, txt, force=force, actor="antigravity")
-                    res = {"ok": bool(spoke), "spoke": bool(spoke), "silent": bool(getattr(self.cfg, "nevadaSilent", False))}
+                    res = {"ok": bool(spoke), "spoke": bool(spoke), "silent": bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))}
             elif act == "shared_memory":
                 res = await asyncio.to_thread(
                     self.shared_memory.handle,
@@ -2626,7 +2649,7 @@ class BridgeServer:
         remote = ws.client.host if ws.client else ""
 
         await ws.accept()
-        if not (_is_localhost(remote) and client_type == "dashboard") and not _safe_eq(token, self._pairing_token()):
+        if not (self._is_direct_localhost(remote, ws.headers) and client_type == "dashboard") and not _safe_eq(token, self._pairing_token()):
             await ws.send_text(json.dumps({"type": "auth_error", "message": "Неверный токен подключения"}, ensure_ascii=False))
             await ws.close(code=4001, reason="Unauthorized")
             return
@@ -2916,9 +2939,18 @@ class BridgeServer:
 
     def _on_tunnel_url(self, url: str) -> None:
         if self.config is not None:
-            _cfg_set(self.config, "public_url", url, "publicUrl")
-            _cfg_save(self.config)
-        self.broadcast_threadsafe({"type": "tunnel_updated", "tunnel": self.tunnel.status(), "publicUrl": url})
+            cur_url = str(_cfg_get(self.config, "public_url", "publicUrl", "") or "").strip()
+            if url:
+                self._last_tunnel_public_url = url
+                _cfg_set(self.config, "public_url", url, "publicUrl")
+                _cfg_save(self.config)
+            else:
+                last_cf = getattr(self, "_last_tunnel_public_url", "")
+                if cur_url and (cur_url == last_cf or "trycloudflare.com" in cur_url.lower()):
+                    self._last_tunnel_public_url = ""
+                    _cfg_set(self.config, "public_url", "", "publicUrl")
+                    _cfg_save(self.config)
+        self.broadcast_threadsafe({"type": "tunnel_updated", "tunnel": self.tunnel.status(), "publicUrl": _cfg_get(self.config, "public_url", "publicUrl", "") if self.config is not None else url})
 
     async def _route_models_get(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -2991,12 +3023,16 @@ class BridgeServer:
                 except Exception:
                     pass
                 try:
-                    self.agydive.stop_session()
+                    if hasattr(self.agydive, "exit_session"):
+                        self.agydive.exit_session("module_disabled")
+                    elif hasattr(self.agydive, "stop_session"):
+                        self.agydive.stop_session()
                 except Exception:
                     pass
             if self.voice is not None and hasattr(self.voice, "pause_wake"):
                 try:
-                    self.voice.pause_wake(not cur["agyQuickTask"])
+                    wake_cfg_on = bool(_cfg_get(self.config, "wake_enabled", "wakeEnabled", True))
+                    self.voice.pause_wake((not cur["agyQuickTask"]) or (not wake_cfg_on))
                 except Exception:
                     pass
         if isinstance(data.get("disabledMcpTools"), list):

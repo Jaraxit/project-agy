@@ -356,7 +356,7 @@ class BridgeConnectionService : Service() {
                 val aName = intent.getStringExtra("assistantName")
                 if (!aName.isNullOrBlank()) payload.put("assistantName", aName.trim())
                 if (intent.getBooleanExtra("hasPcSilent", false)) {
-                    payload.put("pcSilent", intent.getBooleanExtra("pcSilent", false))
+                    payload.put("nevadaSilent", intent.getBooleanExtra("pcSilent", false))
                 }
                 sendWsJson(payload)
             }
@@ -748,10 +748,13 @@ class BridgeConnectionService : Service() {
     private fun sendDeviceInfo() {
         val bm = getSystemService(BATTERY_SERVICE) as? BatteryManager
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        val appVer = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.2.6"
         val payload = JSONObject()
             .put("type", "device_info")
             .put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-            .put("appVersion", "2.0.2")
+            .put("appVersion", appVer)
         if (battery in 0..100) payload.put("battery", battery)
         sendWsJson(payload)
     }
@@ -1109,7 +1112,13 @@ class BridgeConnectionService : Service() {
             }
 
             "call_ended" -> {
-                mainHandler.post { endCallInternal(notifyServer = false) }
+                val endedId = json.optString("callId", "")
+                mainHandler.post {
+                    val activeId = BridgeRepository.activeCall.value.callId
+                    if (endedId.isBlank() || activeId.isBlank() || endedId == activeId) {
+                        endCallInternal(notifyServer = false)
+                    }
+                }
             }
         }
     }

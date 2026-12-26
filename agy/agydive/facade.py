@@ -774,10 +774,10 @@ class AgyDiveController:
                 if orig_cb is not None:
                     orig_cb(info)
 
-            self.app._on_step_callback = _counting_cb
-            self.app.set_silent(bool(silent))
-            self._show_overlay_full()
             try:
+                self.app._on_step_callback = _counting_cb
+                self.app.set_silent(bool(silent))
+                self._show_overlay_full()
                 # Push / update unified identity to AGYDIVE (with parent chain!)
                 # Never expose raw recognized voice STT text on PC identity surfaces.
                 _display_task = (
@@ -853,10 +853,16 @@ class AgyDiveController:
             finally:
                 self.app._on_step_callback = orig_cb
                 self._timelapse_recorder = None
-                self.app.set_silent(prev_silent)
-                if self.app.safety.mode == "pause" and stopped_reason == "completed":
-                    restore_mode = prev_mode if prev_mode != "pause" else (self.config.mode if self.config.mode != "pause" else "auto")
-                    self.app.set_mode(restore_mode)
+                try:
+                    self.app.set_silent(prev_silent)
+                except Exception:
+                    pass
+                try:
+                    if self.app.safety.mode == "pause" and stopped_reason == "completed":
+                        restore_mode = prev_mode if prev_mode != "pause" else (self.config.mode if self.config.mode != "pause" else "auto")
+                        self.app.set_mode(restore_mode)
+                except Exception:
+                    pass
                 # Always restore previous Project AGY actor cleanly!
                 if self.identity is not None:
                     try:
