@@ -72,7 +72,8 @@ SYSTEM_PROMPT_RU = (
     "TYPE=Unicode(любая раскладка). CIRCLE/INFINITY r — в долях высоты 0..500 (идеальный круг на 16:9). "
     "Текст в Paint: DRAG широкую рамку(не CLICK), TYPE фразой без Enter на каждом слове; шрифт/размер меняй до ввода.\n"
     "Длинный список->SCROLL -40/PageDown. Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
-    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/WATCH/DONE. Опасно->ASK. Мелко->ZOOM."
+    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/WATCH/DONE. Опасно->ASK. Мелко->ZOOM.\n"
+    "Советы: перед слепым поиском учитывай UI-структуру окна и текст ошибок; при ожидании загрузки/рендера/нового задания используй WATCH вместо раннего DONE."
 )
 
 _CONTINUOUS_GOAL_RE = re.compile(

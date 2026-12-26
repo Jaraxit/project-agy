@@ -353,6 +353,9 @@ class BridgeServer:
         models_dir = Path(getattr(paths, "MODELS_DIR", None) or (PROJECT_ROOT / "models"))
         self.models_dl = ModelDownloader(models_dir)
         self.tunnel = CloudflareTunnelManager(local_port=self.port, on_url=self._on_tunnel_url)
+        from core.power_tools import CheckpointManager, SharedMemoryStore
+        self.shared_memory = SharedMemoryStore(data_dir / "shared_memory.json")
+        self.checkpoints = CheckpointManager(data_dir / "checkpoints")
 
         self.clients: Dict[str, _ClientConn] = {}
         self._active_chat_job: Optional[AgyJob] = None
@@ -2467,6 +2470,110 @@ class BridgeServer:
                 t_raw = data.get("timeout_seconds")
                 timeout_s = 30 if t_raw in (None, "") else int(t_raw)
                 res = await asyncio.to_thread(self.pc.run_shell, str(data.get("command") or ""), timeout_s)
+            elif act == "ui_tree":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.ui_tree,
+                    str(data.get("window_title") or ""),
+                    int(data.get("max_items") or 60),
+                    bool(data.get("interactive_only", True)),
+                )
+            elif act == "ui_action":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.ui_action,
+                    str(data.get("action") or "click"),
+                    str(data.get("name") or ""),
+                    str(data.get("automation_id") or ""),
+                    str(data.get("control_type") or ""),
+                    str(data.get("window_title") or ""),
+                    str(data.get("value") or ""),
+                    lambda x, y: self.pc.mouse_control("click", x=x, y=y),
+                )
+            elif act == "screen_wait_change":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.screen_wait_change,
+                    data.get("region"),
+                    float(data.get("threshold") or 0.015),
+                    float(data.get("timeout_seconds") or 15.0),
+                    float(data.get("poll_interval") or 0.25),
+                )
+            elif act == "ocr":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.pc_ocr,
+                    data.get("region"),
+                    str(data.get("language") or "auto"),
+                )
+            elif act == "service_ctl":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.service_ctl,
+                    str(data.get("action") or "status"),
+                    str(data.get("command") or ""),
+                    str(data.get("cwd") or ""),
+                    int(data.get("pid") or 0),
+                    str(data.get("url") or ""),
+                    str(data.get("log_path") or ""),
+                    int(data.get("lines") or 40),
+                    float(data.get("timeout_seconds") or 25.0),
+                )
+            elif act == "system_diag":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.system_diag,
+                    bool(data.get("include_ports", True)),
+                    int(data.get("top_n") or 8),
+                )
+            elif act == "active_context":
+                from core import power_tools
+                def _clip_get() -> str:
+                    r = self.pc.clipboard_control("get", "")
+                    return str(r.get("text") or "") if isinstance(r, dict) else ""
+                res = await asyncio.to_thread(power_tools.active_context, _clip_get)
+            elif act == "toast":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.pc_toast,
+                    str(data.get("title") or "Project AGY"),
+                    str(data.get("message") or ""),
+                )
+            elif act == "voice_speak":
+                txt = str(data.get("text") or "").strip()
+                if not txt:
+                    res = {"ok": False, "error": "text is required"}
+                elif self.voice is None:
+                    res = {"ok": False, "error": "Voice engine unavailable"}
+                else:
+                    force = bool(data.get("force", False))
+                    spoke = await asyncio.to_thread(self.voice.speak, txt, force=force, actor="antigravity")
+                    res = {"ok": bool(spoke), "spoke": bool(spoke), "silent": bool(getattr(self.cfg, "nevadaSilent", False))}
+            elif act == "shared_memory":
+                res = await asyncio.to_thread(
+                    self.shared_memory.handle,
+                    str(data.get("action") or "list"),
+                    str(data.get("key") or ""),
+                    str(data.get("value") or ""),
+                    str(data.get("tags") or ""),
+                    str(data.get("query") or ""),
+                )
+            elif act == "checkpoint":
+                def _cp_get() -> str:
+                    r = self.pc.clipboard_control("get", "")
+                    return str(r.get("text") or "") if isinstance(r, dict) else ""
+                def _cp_set(val: str) -> None:
+                    self.pc.clipboard_control("set", val)
+                res = await asyncio.to_thread(
+                    self.checkpoints.handle,
+                    str(data.get("action") or "list"),
+                    str(data.get("name") or ""),
+                    data.get("paths"),
+                    bool(data.get("include_windows", True)),
+                    bool(data.get("include_clipboard", True)),
+                    _cp_get,
+                    _cp_set,
+                )
             else:
                 return JSONResponse({"error": f"Unknown PC action: {act}"}, status_code=404)
             return JSONResponse(res)

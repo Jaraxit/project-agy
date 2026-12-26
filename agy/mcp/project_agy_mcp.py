@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Project AGY unified stdio MCP server (``mcp 2.3.0`` / ``MCPServer``).
 
-Exposes ALL 16 legacy AgyPhone tools (``phone_*`` + ``pc_*``) PLUS 8 new
-Project AGY orchestration tools (``agy_status``, ``agy_switch_mode``,
-``nevada_command``, ``agydive_task``, ``agy_timer``, ``tester``, ``check-limit``, ``pc_run_admin``) = 24 tools total.
+Exposes ALL 16 legacy AgyPhone tools (``phone_*`` + ``pc_*``), 8 Project AGY
+orchestration tools, PLUS 11 power tools (``ui_tree``, ``ui_action``,
+``screen_wait_change``, ``pc_ocr``, ``service_ctl``, ``system_diag``,
+``active_context``, ``pc_toast``, ``voice_speak``, ``shared_memory``,
+``pc_checkpoint``) = 35 tools total.
 """
 
 from __future__ import annotations
@@ -69,6 +71,17 @@ SERVER_INSTRUCTIONS = """
 - Нужно пронажимать в GUI, Параметрах Windows, браузере или приложении без CLI → **сразу вызывай `tester` (при разработке/проверке) или `agydive_task`**, а не пиши «сделайте это сами».
 - Нужны права администратора (`netsh`, службы, драйверы, системные папки, реестр `HKLM`) → **вызывай `pc_run_admin(command, reason=...)`** (Windows покажет штатный UAC «Да/Нет», после подтверждения команда выполнится сама и вернёт вывод), а не проси открывать PowerShell от админа вручную!
 - Запрещено обходить UAC, пароли, платежи и CAPTCHA; для необратимых/опасных действий всё равно спрашивай согласие пользователя (через `reason` / чат / `phone_call`).
+
+НОВЫЕ РАСШИРЕНИЯ ДЛЯ РАЗРАБОТКИ И АВТОМАТИЗАЦИИ (ИСПОЛЬЗУЙ ПРОАКТИВНО!):
+- **`ui_tree` + `ui_action` (Windows UI Automation):** перед слепым кликом по скриншоту сначала пробуй получить точное дерево кнопок/чекбоксов/полей через `ui_tree`, и нажимай/переключай/вводи через `ui_action` (быстрее, точнее, 0 токенов на картинки). К скриншотам и `agydive_task`/`tester` переходи, если у программы нет UIA (игры, канвас).
+- **`screen_wait_change` + `pc_ocr`:** вместо циклов «скриншот → ждём → ещё скриншот» вызывай `screen_wait_change(region, timeout_seconds)`, а текст из ошибок, окон и диалогов читай бесплатно через встроенный Windows OCR `pc_ocr(region, language="auto")` (`ru` + `en-GB`).
+- **`service_ctl`:** запускай фоновые серверы/процессы через `start_detached` (не умрут вместе с командой!), проверяй готовность через `wait_health(url)`, читай хвост логов через `tail_log`.
+- **`system_diag`:** один вызов для диагностики CPU, RAM, GPU/VRAM, дисков, топ-процессов и занятых портов (`8765`, `7799`, `5037` и т. д.) перед тяжёлыми сборками или при вопросах «почему лагает?».
+- **`active_context`:** быстро узнать активное окно, тип/превью буфера обмена и 5 последних файлов в `Downloads`.
+- **`pc_toast`:** тихое Windows-уведомление (0 dB), когда пользователь за ПК и не нужен ни звонок, ни звук на колонках.
+- **`shared_memory`:** общая компактная память фактов/настроек между `Antigravity`, `AgyQuickTask` и `AgyDive` (`set` / `get` / `search` / `list` / `delete`) — сохраняй важные предпочтения и проверяй её перед вопросами пользователю!
+- **`pc_checkpoint`:** перед рискованной серией правок окон/буфера/конфигов сохрани снимок `save(name, paths=[...])`, при ошибке откати через `restore(name)`.
+- **`voice_speak` (ОСТОРОЖНО — НЕ ЗЛОУПОТРЕБЛЯЙ!):** озвучивает короткую фразу выбранным оффлайн-голосом (`Silero v5` / `Piper`). **НЕ вызывай `voice_speak` без реальной необходимости!** Используй ТОЛЬКО если пользователь сам попросил сказать что-то вслух или для редкой короткой важной подсказки, когда он точно за ПК.
 """.strip()
 
 
@@ -1036,6 +1049,200 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
 )
 def pc_run_admin(command: str, reason: str = "", timeout_seconds: int = 60) -> str:
     return _dump(_run_admin_command(command=command, reason=reason, timeout_seconds=timeout_seconds))
+
+
+@mcp.tool(
+    description=(
+        "Прочитать дерево элементов интерфейса Windows UI Automation (кнопки, чекбоксы, поля ввода, вкладки) "
+        "активного или указанного окна: точные имена, состояния Toggle/Value и координаты центров (cx, cy). "
+        "Вызывай ПЕРЕД слепым кликом по скриншоту — быстрее, точнее и не тратит токены на картинки."
+    )
+)
+def ui_tree(window_title: str = "", max_items: int = 60, interactive_only: bool = True) -> str:
+    return _dump(_pc_call("ui_tree", {"window_title": window_title, "max_items": max_items, "interactive_only": interactive_only}))
+
+
+@mcp.tool(
+    description=(
+        "Выполнить точное действие над элементом Windows UI Automation по имени, automation_id или control_type: "
+        "click (Invoke/Select/Toggle + fallback клик), toggle, set_value, focus. Предпочтительнее слепых координат!"
+    )
+)
+def ui_action(
+    action: Literal["click", "toggle", "set_value", "focus"] = "click",
+    name: str = "",
+    automation_id: str = "",
+    control_type: str = "",
+    window_title: str = "",
+    value: str = "",
+) -> str:
+    return _dump(
+        _pc_call(
+            "ui_action",
+            {
+                "action": action,
+                "name": name,
+                "automation_id": automation_id,
+                "control_type": control_type,
+                "window_title": window_title,
+                "value": value,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Локально (0 токенов LLM) дождаться визуального изменения всего экрана или области [x0,y0,x1,y1]: "
+        "окончания загрузки, рендера, сборки, появления диалога или нового задания. "
+        "Используй вместо многократного опроса скриншотами!"
+    )
+)
+def screen_wait_change(
+    region: Optional[list[int]] = None,
+    threshold: float = 0.015,
+    timeout_seconds: float = 15.0,
+    poll_interval: float = 0.25,
+) -> str:
+    return _dump(
+        _pc_call(
+            "screen_wait_change",
+            {
+                "region": region,
+                "threshold": threshold,
+                "timeout_seconds": timeout_seconds,
+                "poll_interval": poll_interval,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Локальное распознавание текста с экрана или области [x0,y0,x1,y1] через встроенный Windows WinRT OCR "
+        "(русский и английский, 0 токенов LLM). Возвращает полный текст и строки с координатами."
+    )
+)
+def pc_ocr(region: Optional[list[int]] = None, language: str = "auto") -> str:
+    return _dump(_pc_call("ocr", {"region": region, "language": language}))
+
+
+@mcp.tool(
+    description=(
+        "Управление фоновыми процессами вне Job Object Windows: "
+        "start_detached (сервер/демон не умрёт после команды), stop (по PID), status (PID и/или HTTP URL), "
+        "wait_health (ждать готовности URL), tail_log (прочитать хвост лога)."
+    )
+)
+def service_ctl(
+    action: Literal["start_detached", "stop", "status", "wait_health", "tail_log"] = "status",
+    command: str = "",
+    cwd: str = "",
+    pid: int = 0,
+    url: str = "",
+    log_path: str = "",
+    lines: int = 40,
+    timeout_seconds: float = 25.0,
+) -> str:
+    return _dump(
+        _pc_call(
+            "service_ctl",
+            {
+                "action": action,
+                "command": command,
+                "cwd": cwd,
+                "pid": pid,
+                "url": url,
+                "log_path": log_path,
+                "lines": lines,
+                "timeout_seconds": timeout_seconds,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Комплексная диагностика ПК за один вызов: CPU, RAM, GPU/VRAM, свободное место на дисках, "
+        "топ процессов по памяти и занятые порты (8765, 7799, 5037 и др.)."
+    )
+)
+def system_diag(include_ports: bool = True, top_n: int = 8) -> str:
+    return _dump(_pc_call("system_diag", {"include_ports": include_ports, "top_n": top_n}))
+
+
+@mcp.tool(
+    description=(
+        "Получить текущий контекст пользователя: заголовок/PID/координаты активного окна, "
+        "тип и превью буфера обмена (url/path/text/empty), и 5 последних файлов из Downloads."
+    )
+)
+def active_context() -> str:
+    return _dump(_pc_call("active_context", {}))
+
+
+@mcp.tool(
+    description=(
+        "Показать тихое нативное уведомление Windows Toast (без звука, 0 dB). "
+        "Идеально для короткого статуса, когда пользователь сидит за ПК и не нужен ни звонок, ни озвучка."
+    )
+)
+def pc_toast(title: str, message: str) -> str:
+    return _dump(_pc_call("toast", {"title": title, "message": message}))
+
+
+@mcp.tool(
+    description=(
+        "Озвучить короткую фразу выбранным оффлайн-голосом ПК (Silero v5 / Piper). "
+        "НЕ злоупотребляй: вызывай ТОЛЬКО когда пользователь сам попросил сказать вслух "
+        "или для редкой действительно важной короткой подсказки за ПК."
+    )
+)
+def voice_speak(text: str, force: bool = False) -> str:
+    return _dump(_pc_call("voice_speak", {"text": text, "force": force}))
+
+
+@mcp.tool(
+    description=(
+        "Общая компактная память фактов и предпочтений для Antigravity, AgyQuickTask и AgyDive "
+        "(data/shared_memory.json): set, get, search, list, delete."
+    )
+)
+def shared_memory(
+    action: Literal["set", "get", "search", "list", "delete"] = "list",
+    key: str = "",
+    value: str = "",
+    tags: str = "",
+    query: str = "",
+) -> str:
+    return _dump(_pc_call("shared_memory", {"action": action, "key": key, "value": value, "tags": tags, "query": query}))
+
+
+@mcp.tool(
+    description=(
+        "Точка отката ПК перед рискованной серией действий: save (буфер обмена, расположение видимых окон и копии "
+        "указанных файлов), restore (вернуть всё обратно), list, delete."
+    )
+)
+def pc_checkpoint(
+    action: Literal["save", "restore", "list", "delete"] = "list",
+    name: str = "",
+    paths: Optional[list[str]] = None,
+    include_windows: bool = True,
+    include_clipboard: bool = True,
+) -> str:
+    return _dump(
+        _pc_call(
+            "checkpoint",
+            {
+                "action": action,
+                "name": name,
+                "paths": paths,
+                "include_windows": include_windows,
+                "include_clipboard": include_clipboard,
+            },
+        )
+    )
 
 
 def main() -> None:

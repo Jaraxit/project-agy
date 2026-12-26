@@ -692,7 +692,7 @@ class TestMcpSchemaAndFallback(unittest.TestCase):
 
         tools = asyncio.run(mod.mcp.list_tools())
         names = {t.name for t in tools}
-        self.assertEqual(len(names), 24, f"Expected 24 MCP tools, got {len(names)}: {sorted(names)}")
+        self.assertEqual(len(names), 35, f"Expected 35 MCP tools, got {len(names)}: {sorted(names)}")
         self.assertIn("pc_mouse", names)
         self.assertIn("pc_run_admin", names)
         self.assertIn("nevada_command", names)
@@ -700,6 +700,8 @@ class TestMcpSchemaAndFallback(unittest.TestCase):
         self.assertIn("tester", names)
         self.assertIn("check-limit", names)
         self.assertIn("phone_call", names)
+        for nt in ("ui_tree", "ui_action", "screen_wait_change", "pc_ocr", "service_ctl", "system_diag", "active_context", "pc_toast", "voice_speak", "shared_memory", "pc_checkpoint"):
+            self.assertIn(nt, names)
         self.assertIn("tester", mod.SERVER_INSTRUCTIONS)
         self.assertIn("check-limit", mod.SERVER_INSTRUCTIONS)
         self.assertIn("pc_run_admin", mod.SERVER_INSTRUCTIONS)

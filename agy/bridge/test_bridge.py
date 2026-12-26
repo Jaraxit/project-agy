@@ -212,7 +212,7 @@ class TestUnits(unittest.TestCase):
         self.assertNotIn("**", out)
 
     def test_qr_encoder(self):
-        m = encode_qr_matrix("projectagy://pair?url=http%3A%2F%2F192.168.1.50%3A8765&token=abc123")
+        m = encode_qr_matrix("projectagy://pair?url=http%3A%2F%2F<YOUR_PC_LAN_IP>%3A8765&token=abc123")
         self.assertGreaterEqual(len(m), 29)
         self.assertEqual(len(m), len(m[0]))
         svg = qr_to_svg("hello world")
@@ -267,9 +267,11 @@ class TestUnits(unittest.TestCase):
             "pc_screenshot", "pc_mouse", "pc_keyboard", "pc_clipboard",
             "pc_app", "pc_shell", "pc_run_admin",
             "agy_status", "agy_switch_mode", "nevada_command", "agydive_task", "agy_timer", "tester", "check-limit",
+            "ui_tree", "ui_action", "screen_wait_change", "pc_ocr", "service_ctl",
+            "system_diag", "active_context", "pc_toast", "voice_speak", "shared_memory", "pc_checkpoint",
         }
         self.assertEqual(names, expected, f"Diff: missing={expected - names}, extra={names - expected}")
-        self.assertEqual(len(names), 24)
+        self.assertEqual(len(names), 35)
 
 
 class TestBridgeIntegration(unittest.TestCase):
