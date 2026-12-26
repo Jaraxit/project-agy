@@ -34,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -65,6 +66,8 @@ import com.agyphone.app.data.AppSettings
 import com.agyphone.app.data.ReadinessItem
 import com.agyphone.app.data.ReadinessLevel
 import com.agyphone.app.data.ServerRuntimeSettings
+import com.agyphone.app.data.UpdateState
+import com.agyphone.app.data.UpdateStatus
 import com.agyphone.app.data.VoiceOption
 import com.agyphone.app.ui.theme.AgySignalRed
 import com.agyphone.app.ui.theme.AgyStormPurple
@@ -86,6 +89,9 @@ fun SettingsScreen(
     runtimeSettings: ServerRuntimeSettings,
     readinessItems: List<ReadinessItem>,
     activeHost: String,
+    updateState: UpdateState,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onBack: () -> Unit,
     onScanQr: () -> Unit,
     onSave: (AppSettings, Boolean) -> Unit,
@@ -637,6 +643,93 @@ fun SettingsScreen(
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
+                }
+            }
+
+            // App Updates Card
+            Surface(
+                color = activeSurface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.9.dp, activeBorder, RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(s.updatesTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    val verName = updateState.currentVersionName.ifBlank { "2.2.1" }
+                    val verCode = if (updateState.currentVersionCode > 0L) updateState.currentVersionCode else 15L
+                    Text(
+                        text = s.updateCurrentVersion(verName, verCode),
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    val pct = (updateState.progress * 100).toInt().coerceIn(0, 100)
+                    val statusLine = when (updateState.status) {
+                        UpdateStatus.CHECKING -> s.updateChecking
+                        UpdateStatus.UP_TO_DATE -> s.updateUpToDate
+                        UpdateStatus.AVAILABLE -> s.updateAvailable(updateState.remoteVersionName.ifBlank { "v${updateState.remoteVersionCode}" })
+                        UpdateStatus.DOWNLOADING -> s.updateDownloading(pct)
+                        UpdateStatus.NEEDS_PERMISSION -> s.updateNeedsPerm
+                        UpdateStatus.READY_TO_INSTALL -> s.updateAvailable(updateState.remoteVersionName.ifBlank { "APK" })
+                        UpdateStatus.ERROR -> s.updateError(updateState.error.ifBlank { "?" })
+                        UpdateStatus.IDLE -> ""
+                    }
+                    if (statusLine.isNotEmpty()) {
+                        val lineColor = when (updateState.status) {
+                            UpdateStatus.AVAILABLE, UpdateStatus.READY_TO_INSTALL -> CallGreen
+                            UpdateStatus.NEEDS_PERMISSION -> WarnAmber
+                            UpdateStatus.ERROR -> HangupRed
+                            else -> TextSecondary
+                        }
+                        Text(text = statusLine, color = lineColor, fontSize = 12.sp)
+                    }
+                    if (updateState.status == UpdateStatus.DOWNLOADING) {
+                        LinearProgressIndicator(
+                            progress = { updateState.progress },
+                            color = activeAccent,
+                            trackColor = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onCheckUpdate,
+                            enabled = updateState.status != UpdateStatus.CHECKING && updateState.status != UpdateStatus.DOWNLOADING,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(s.updateCheckBtn, color = TextPrimary, fontSize = 12.5.sp)
+                        }
+                        if (updateState.status in setOf(
+                                UpdateStatus.AVAILABLE,
+                                UpdateStatus.NEEDS_PERMISSION,
+                                UpdateStatus.READY_TO_INSTALL
+                            )
+                        ) {
+                            val installLabel = when (updateState.status) {
+                                UpdateStatus.NEEDS_PERMISSION -> s.updateAllowBtn
+                                UpdateStatus.READY_TO_INSTALL -> s.updateReadyBtn
+                                else -> s.updateInstallBtn
+                            }
+                            Button(
+                                onClick = onInstallUpdate,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = activeAccent,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(installLabel, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
                 }
             }
 

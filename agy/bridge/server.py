@@ -1373,6 +1373,7 @@ class BridgeServer:
             Route("/api/status", self._route_status, methods=["GET"]),
             Route("/api/qr", self._route_qr, methods=["GET"]),
             Route("/api/apk", self._route_apk, methods=["GET"]),
+            Route("/api/apk/info", self._route_apk_info, methods=["GET"]),
             Route("/api/history", self._route_history, methods=["GET"]),
             Route("/api/events", self._route_events, methods=["GET"]),
             Route("/api/logs", self._route_logs, methods=["GET"]),
@@ -1588,6 +1589,65 @@ class BridgeServer:
             media_type="application/vnd.android.package-archive",
             filename="AgyPhone.apk",
         )
+
+    def _read_apk_metadata(self) -> dict[str, Any]:
+        if not self.apk_path.exists():
+            return {"ok": True, "available": False, "versionCode": 0, "versionName": "", "sizeBytes": 0, "sha256": "", "downloadUrl": "/api/apk"}
+        st = self.apk_path.stat()
+        cache_key = (str(self.apk_path), st.st_mtime_ns, st.st_size)
+        cached = getattr(self, "_apk_meta_cache", None)
+        if cached and cached[0] == cache_key:
+            return cached[1]
+        import hashlib, re
+
+        h = hashlib.sha256()
+        with self.apk_path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        sha256 = h.hexdigest()
+        version_code = 0
+        version_name = ""
+
+        meta_file = self.apk_path.parent / "apk_meta.json"
+        if meta_file.exists():
+            try:
+                m = json.loads(meta_file.read_text(encoding="utf-8"))
+                if not m.get("sha256") or str(m.get("sha256")).lower() == sha256:
+                    version_code = int(m.get("versionCode") or 0)
+                    version_name = str(m.get("versionName") or "")
+            except Exception:
+                pass
+
+        if version_code <= 0:
+            gradle_file = PROJECT_ROOT / "android" / "app" / "build.gradle.kts"
+            if gradle_file.exists():
+                try:
+                    txt = gradle_file.read_text(encoding="utf-8", errors="ignore")
+                    mc = re.search(r'\bversionCode\s*=\s*(\d+)', txt)
+                    mn = re.search(r'\bversionName\s*=\s*"([^"]+)"', txt)
+                    if mc:
+                        version_code = int(mc.group(1))
+                    if mn:
+                        version_name = mn.group(1)
+                except Exception:
+                    pass
+
+        info = {
+            "ok": True,
+            "available": True,
+            "versionCode": version_code,
+            "versionName": version_name,
+            "sizeBytes": int(st.st_size),
+            "sha256": sha256,
+            "downloadUrl": "/api/apk",
+        }
+        self._apk_meta_cache = (cache_key, info)
+        return info
+
+    async def _route_apk_info(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(self._read_apk_metadata())
 
     async def _route_history(self, request: Request) -> Response:
         if not self._is_authorized_request(request):

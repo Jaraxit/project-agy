@@ -4,6 +4,17 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.1] - 2026-12-26
+
+### Added
+- **In-App APK Update Checker & Installer (`AgyPhone 2.2.1`, `versionCode=15`):**
+  - Added authenticated `GET /api/apk/info` endpoint in `bridge/server.py` (reads `apk_meta.json` or `android/app/build.gradle.kts`, caches by `(mtime, size)`, returns `versionCode`, `versionName`, `sizeBytes`, `sha256`, and `/api/apk`).
+  - Added `AppUpdater.kt`, `FileProvider` (`res/xml/file_paths.xml`), and `REQUEST_INSTALL_PACKAGES` in `AndroidManifest.xml`.
+  - Automatic background check on PC connect (works over LAN, VPN, and Cloudflare Tunnel), compact update banner in `ChatScreen.kt`, **Updates** card in `SettingsScreen.kt` (RU/EN), download progress bar, `SHA-256` verification, and one-shot unknown-app-sources permission resume (no cancel loop).
+  - Release build script now generates `apk_meta.json` alongside `AgyPhone.apk`.
+
+---
+
 ## [2.2.0] - 2026-12-26
 
 ### Added

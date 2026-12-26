@@ -41,6 +41,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -66,6 +67,8 @@ import com.agyphone.app.data.ActorIdentity
 import com.agyphone.app.data.ChatMessage
 import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.ServerRuntimeSettings
+import com.agyphone.app.data.UpdateState
+import com.agyphone.app.data.UpdateStatus
 import com.agyphone.app.ui.theme.BgDark
 import com.agyphone.app.ui.theme.BorderSubtle
 import com.agyphone.app.ui.theme.CallGreen
@@ -95,6 +98,8 @@ fun ChatScreen(
     agentStatus: String,
     isDictating: Boolean,
     needsCallReadinessFix: Boolean,
+    updateState: UpdateState,
+    onInstallUpdate: () -> Unit,
     onSelectTarget: (ActorId) -> Unit,
     onTogglePcSilent: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -202,6 +207,71 @@ fun ChatScreen(
             onSelectTarget = onSelectTarget,
             onTogglePcSilent = onTogglePcSilent
         )
+
+        // Compact In-App Update Banner
+        if (isPaired && updateState.status in setOf(
+                UpdateStatus.AVAILABLE,
+                UpdateStatus.DOWNLOADING,
+                UpdateStatus.NEEDS_PERMISSION,
+                UpdateStatus.READY_TO_INSTALL
+            )
+        ) {
+            val pct = (updateState.progress * 100).toInt().coerceIn(0, 100)
+            Surface(
+                color = targetAccent.copy(alpha = 0.16f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val label = when (updateState.status) {
+                            UpdateStatus.DOWNLOADING -> s.updateDownloading(pct)
+                            UpdateStatus.NEEDS_PERMISSION -> s.updateNeedsPerm
+                            UpdateStatus.READY_TO_INSTALL -> s.updateAvailable(updateState.remoteVersionName.ifBlank { "APK" })
+                            else -> s.updateAvailable(updateState.remoteVersionName.ifBlank { "v${updateState.remoteVersionCode}" })
+                        }
+                        Text(
+                            text = label,
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (updateState.status != UpdateStatus.DOWNLOADING) {
+                            val btnText = when (updateState.status) {
+                                UpdateStatus.NEEDS_PERMISSION -> s.updateAllowBtn
+                                UpdateStatus.READY_TO_INSTALL -> s.updateReadyBtn
+                                else -> s.updateInstallBtn
+                            }
+                            Button(
+                                onClick = onInstallUpdate,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = targetAccent,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(btnText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (updateState.status == UpdateStatus.DOWNLOADING) {
+                        Spacer(Modifier.height(5.dp))
+                        LinearProgressIndicator(
+                            progress = { updateState.progress },
+                            color = targetAccent,
+                            trackColor = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                        )
+                    }
+                }
+            }
+        }
 
         // Unpaired onboarding card
         if (!isPaired) {

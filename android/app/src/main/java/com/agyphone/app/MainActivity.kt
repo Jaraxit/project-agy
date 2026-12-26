@@ -13,6 +13,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,12 +21,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agyphone.app.data.ActorId
 import com.agyphone.app.data.AppSettings
+import com.agyphone.app.data.AppUpdater
 import com.agyphone.app.data.BridgeRepository
 import com.agyphone.app.data.CallPhase
 import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.PrefsStore
 import com.agyphone.app.data.ReadinessItem
 import com.agyphone.app.data.ReadinessLevel
+import com.agyphone.app.data.UpdateStatus
 import com.agyphone.app.data.VoiceOption
 import com.agyphone.app.service.AudioRecorderHelper
 import com.agyphone.app.service.BridgeConnectionService
@@ -79,6 +82,22 @@ class MainActivity : ComponentActivity() {
                 val identity by BridgeRepository.identity.collectAsStateWithLifecycle()
                 val runtimeSettings by BridgeRepository.runtimeSettings.collectAsStateWithLifecycle()
                 val ttsReady by BridgeRepository.ttsReady.collectAsStateWithLifecycle()
+                val updateState by AppUpdater.state.collectAsStateWithLifecycle()
+
+                LaunchedEffect(connectionState, activeHost, settings.pairingToken) {
+                    if (connectionState == ConnectionState.CONNECTED && activeHost.isNotBlank() && settings.pairingToken.isNotBlank()) {
+                        AppUpdater.checkOnceForHost(this@MainActivity, activeHost, settings.pairingToken)
+                    }
+                }
+                val handleInstallUpdate: () -> Unit = {
+                    val host = activeHost.ifBlank { settings.serverUrl }
+                    when (updateState.status) {
+                        UpdateStatus.NEEDS_PERMISSION, UpdateStatus.READY_TO_INSTALL ->
+                            AppUpdater.triggerInstallOrPermission(this@MainActivity)
+                        else ->
+                            AppUpdater.downloadAndInstall(this@MainActivity, host, settings.pairingToken)
+                    }
+                }
 
                 // Recompute diagnostics whenever permissionRevision, connection or TTS updates
                 val rev = permissionRevision
@@ -106,6 +125,12 @@ class MainActivity : ComponentActivity() {
                         runtimeSettings = runtimeSettings,
                         readinessItems = readiness,
                         activeHost = activeHost,
+                        updateState = updateState,
+                        onCheckUpdate = {
+                            val host = activeHost.ifBlank { settings.serverUrl }
+                            AppUpdater.checkForUpdates(this@MainActivity, host, settings.pairingToken, manual = true)
+                        },
+                        onInstallUpdate = handleInstallUpdate,
                         onBack = { showSettings = false },
                         onScanQr = { launchQrScanner() },
                         onSave = { updated, voiceEdited ->
@@ -146,6 +171,8 @@ class MainActivity : ComponentActivity() {
                         agentStatus = agentStatus,
                         isDictating = isDictating,
                         needsCallReadinessFix = needsFix,
+                        updateState = updateState,
+                        onInstallUpdate = handleInstallUpdate,
                         onSelectTarget = { actor ->
                             val updated = prefsStore.updateTarget(actor.wireId)
                             BridgeRepository.updateSettings(updated)
@@ -197,6 +224,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         BridgeRepository.isAppInForeground = true
         permissionRevision++
+        AppUpdater.resumePendingInstall(this)
         BridgeConnectionService.start(this)
     }
 

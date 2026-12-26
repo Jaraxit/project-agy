@@ -65,7 +65,19 @@ data class UiStrings(
     val accept: String,
     val iconDefault: String,
     val iconFancy: String,
-    val iconStorm: String
+    val iconStorm: String,
+    val updatesTitle: String,
+    val updateCurrentVersion: (String, Long) -> String,
+    val updateCheckBtn: String,
+    val updateChecking: String,
+    val updateUpToDate: String,
+    val updateAvailable: (String) -> String,
+    val updateInstallBtn: String,
+    val updateDownloading: (Int) -> String,
+    val updateNeedsPerm: String,
+    val updateAllowBtn: String,
+    val updateReadyBtn: String,
+    val updateError: (String) -> String
 )
 
 private val RU_STRINGS = UiStrings(
@@ -118,7 +130,7 @@ private val RU_STRINGS = UiStrings(
     themeStormSub = "чёрный · #7A14FF",
     iconTitle = "Иконка",
     iconNote = "Обновится на главном экране через пару секунд.",
-    footer = "AgyPhone 2.2.0 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.1 · Project AGY / AGYstorm",
     connectingToast = "Подключаюсь к ПК...",
     invalidQrToast = "Неверный QR-код Project AGY",
     connectedFallback = "На связи",
@@ -136,7 +148,19 @@ private val RU_STRINGS = UiStrings(
     accept = "Принять",
     iconDefault = "Обычная",
     iconFancy = "Fancy",
-    iconStorm = "AGYstorm"
+    iconStorm = "AGYstorm",
+    updatesTitle = "Обновления",
+    updateCurrentVersion = { name, code -> "Текущая версия: $name ($code)" },
+    updateCheckBtn = "Проверить",
+    updateChecking = "Проверяю обновления...",
+    updateUpToDate = "Установлена последняя версия",
+    updateAvailable = { v -> "Доступно обновление $v" },
+    updateInstallBtn = "Обновить",
+    updateDownloading = { pct -> "Скачиваю обновление... $pct%" },
+    updateNeedsPerm = "Разреши установку из неизвестных источников для AgyPhone",
+    updateAllowBtn = "Разрешить",
+    updateReadyBtn = "Установить",
+    updateError = { e -> "Ошибка обновления: $e" }
 )
 
 private val EN_STRINGS = UiStrings(
@@ -189,7 +213,7 @@ private val EN_STRINGS = UiStrings(
     themeStormSub = "black · #7A14FF",
     iconTitle = "App icon",
     iconNote = "Updates on your launcher in a few seconds.",
-    footer = "AgyPhone 2.2.0 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.1 · Project AGY / AGYstorm",
     connectingToast = "Connecting to PC...",
     invalidQrToast = "Invalid Project AGY QR code",
     connectedFallback = "Connected",
@@ -207,7 +231,19 @@ private val EN_STRINGS = UiStrings(
     accept = "Accept",
     iconDefault = "Default",
     iconFancy = "Fancy",
-    iconStorm = "AGYstorm"
+    iconStorm = "AGYstorm",
+    updatesTitle = "Updates",
+    updateCurrentVersion = { name, code -> "Installed version: $name ($code)" },
+    updateCheckBtn = "Check",
+    updateChecking = "Checking for updates...",
+    updateUpToDate = "You're up to date",
+    updateAvailable = { v -> "Update available: $v" },
+    updateInstallBtn = "Update",
+    updateDownloading = { pct -> "Downloading update... $pct%" },
+    updateNeedsPerm = "Allow installing unknown apps for AgyPhone",
+    updateAllowBtn = "Allow",
+    updateReadyBtn = "Install",
+    updateError = { e -> "Update error: $e" }
 )
 
 fun stringsForLang(lang: String?): UiStrings =

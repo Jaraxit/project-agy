@@ -25,7 +25,7 @@
 <a name="english"></a>
 ## English
 
-**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a quiet PC task mode (**`AgyQuickTask`**), a visual computer-use agent with a transparent overlay (**`AgyDive`**), a bidirectional Android phone bridge with real full-screen incoming voice calls (**`AgyPhone 2.2.0`**), and a **24-tool MCP server** for **`Antigravity`** inside a **single Windows codebase and background process**.
+**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a quiet PC task mode (**`AgyQuickTask`**), a visual computer-use agent with a transparent overlay (**`AgyDive`**), a bidirectional Android phone bridge with real full-screen incoming voice calls (**`AgyPhone 2.2.1`**), and a **24-tool MCP server** for **`Antigravity`** inside a **single Windows codebase and background process**.
 
 **Project AGYstorm** is the built-in lightweight **CPU-only / Low-spec** edition (`--edition agystorm`, target profile: *Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*).
 
@@ -33,7 +33,7 @@
 | Folder | Description |
 |---|---|
 | `agy/` | **Unified codebase** for both **Project AGY** (default: CUDA/RTX Whisper `large-v3` + GigaAM, **Silero TTS v5**, `Low → Xhigh`, Red `#E61C1D`) and **Project AGYstorm** (`--edition agystorm`: CPU-only **GigaAM v3 int8**, **Piper Irina**, **`Low`-only / zero `xhigh`**, 20 FPS overlay, Purple `#7A14FF`). |
-| `android/` | Unified **AgyPhone 2.2.0** (`versionCode=14`) Kotlin/Jetpack Compose client shared by **both** editions — 3 modes (**`Antigravity` / `AgyQuickTask` / `AgyDive`**), **RU / EN** language switch, **9 offline voices** (RU/EN, female/male), full-screen incoming calls, **`AGY` / `AGYstorm`** theme switcher, 3 launcher icons (`Default` / `Fancy` / `AGYstorm`), and custom assistant name sync. |
+| `android/` | Unified **AgyPhone 2.2.1** (`versionCode=15`) Kotlin/Jetpack Compose client shared by **both** editions — 3 modes (**`Antigravity` / `AgyQuickTask` / `AgyDive`**), **RU / EN** language switch, **9 offline voices** (RU/EN, female/male), full-screen incoming calls, **`AGY` / `AGYstorm`** theme switcher, 3 launcher icons (`Default` / `Fancy` / `AGYstorm`), and custom assistant name sync. |
 | `pulse-console/` | Optional Antigravity sidecar UI plugin for live activity, log, and diff monitoring. |
 | `docs/assets/` | Clean Control Center screenshots (EN / RU) and launcher icon previews. |
 
@@ -48,7 +48,7 @@
 | Default TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** RU/EN (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
 | Model routing | `gemini-helium-low` → fallback `gemini-helium-xhigh` | **`gemini-helium-low` only** (`xhigh` completely stripped) |
 | Overlay & capture | Red `#E61C1D`, `60 FPS`, `800×450` / `1280×720` dense | Purple `#7A14FF`, `20 FPS`, `640×360` turbo / `960px` dense, no blur |
-| Shared mobile app | **AgyPhone 2.2.0** (`RU / EN`, 9 voices, full-screen calls) | **AgyPhone 2.2.0** (same APK) |
+| Shared mobile app | **AgyPhone 2.2.1** (`RU / EN`, 9 voices, full-screen calls) | **AgyPhone 2.2.1** (same APK) |
 
 ### Key Capabilities
 - **Customizable Voice Assistant (default: `Nevada`):** Hot-rename to any name from the Control Center or `AgyPhone` (Russian declensions + fuzzy wake match, automatic ACP session reset so the LLM adopts the new name immediately, default `Невада` disabled while renamed).
@@ -118,12 +118,12 @@ However, **external models, CLIs, and cloud services have their own separate lic
 - **9 оффлайн-голосов (RU / EN, женские и мужские):** `Silero TTS v5` (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + `Piper` (`irina`, `dmitri`, `amy EN`, `ryan EN`); авто-роутинг английского текста и нейтральные глаголы в ответах.
 - **Лёгкие установщики (~13.5 МБ) и докачка моделей:** в **Настройки → Модели речи** добавлены кнопки `Скачать базу` и `+ Англ. голоса` (`core/models_downloader.py`).
 - **1-клик Cloudflare Tunnel:** кнопка **Включить** во вкладке **Телефон** для доступа к ПК вне дома (`core/tunnel.py`).
-- **Быстрый wake word (~340 мс) и звонки `AgyPhone 2.2.0` (`code 14`):** втрое более быстрая реакция на вызов, полноэкранные входящие звонки на Android 12–15 (`MODE_BACKGROUND_ACTIVITY_START_ALLOWED` + предупреждение `overlay`) и обязательное срочное сообщение в чат при сбросе или пропуске вызова.
-- **CI:** добавлен job `android-build` в GitHub Actions (сборка debug APK).
+- **Быстрый wake word (~340 мс) и звонки `AgyPhone 2.2.1` (`code 15`):** втрое более быстрая реакция на вызов, полноэкранные входящие звонки на Android 12–15 (`MODE_BACKGROUND_ACTIVITY_START_ALLOWED` + предупреждение `overlay`) и обязательное срочное сообщение в чат при сбросе или пропуске вызова.
+- **AgyPhone 2.2.1 (`code 15`):** встроенная проверка и установка обновлений APK прямо в приложении (тихая проверка при подключении к ПК, баннер в чате, карточка **Обновления** в Настройках, прогресс-бар, `SHA-256`, `FileProvider`).
 
 ### Структура репозитория
 - `agy/` — единая кодовая база для **Project AGY** и **Project AGYstorm** (`--edition agystorm`).
-- `android/` — исходники единого клиента **AgyPhone 2.2.0** (`code 14`).
+- `android/` — исходники единого клиента **AgyPhone 2.2.1** (`code 15`).
 - `pulse-console/` — опциональная боковая панель мониторинга активности, логов и diff-ов Antigravity.
 
 > **Важно:** веса моделей (`models/`), пользовательские данные (`data/`), ключи подписи (`*.jks`, `keystore.properties`) и zip-архивы в Git не хранятся. Подписанный `AgyPhone.apk` прикладывается к [GitHub Releases](../../releases).
