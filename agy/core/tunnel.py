@@ -135,7 +135,9 @@ class CloudflareTunnelManager:
         log.info("Downloading cloudflared to %s ...", dest)
         req = urllib.request.Request(_CF_URL, headers={"User-Agent": "ProjectAGY/2.2"})
         try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            from core.ssl_utils import get_ssl_context
+
+            with urllib.request.urlopen(req, timeout=180, context=get_ssl_context()) as resp:
                 with open(tmp, "wb") as out:
                     while True:
                         if cancel_ev.is_set():

@@ -221,7 +221,7 @@ _MOD_CACHE: tuple[int, dict[str, bool], set[str]] = (0, {}, set())
 def _tool_module(tool_name: str) -> Optional[str]:
     if tool_name in ("agydive_task", "tester"):
         return "agyDive"
-    if tool_name == "nevada_command":
+    if tool_name in ("nevada_command", "voice_speak"):
         return "agyQuickTask"
     if tool_name.startswith("phone_"):
         return "agyPhone"

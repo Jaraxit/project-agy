@@ -135,10 +135,20 @@
       mic_prompt: "Введи реплику:",
       voice_sent: "Реплика отправлена",
       sec_models: "Модели речи",
-      btn_dl_core: "Скачать базу",
+      sec_models_stt: "Распознавание голоса (STT)",
+      sec_models_tts: "Синтез голоса (TTS)",
+      btn_dl_core: "База AGY (Whisper + Silero v5)",
+      btn_dl_storm: "База AGYstorm",
+      btn_dl_stt: "Скачать STT",
+      btn_dl_tts: "Скачать TTS",
       btn_dl_en: "+ Англ. голоса",
       mdl_ok: "Установлена",
       mdl_dl: "Скачать",
+      mdl_retry: "Повторить",
+      mdl_resume: "докачка",
+      requires_mod: "Требует",
+      mod_disabled_note: "выкл.",
+      voice_mdl_missing: "Для выбранного голоса не установлена модель:",
       tunnel_title: "Внешний доступ (Cloudflare)",
       tunnel_off: "Выключен (только дома / VPN)",
       tunnel_starting: "Запускаю туннель...",
@@ -305,10 +315,20 @@
       mic_prompt: "Enter message:",
       voice_sent: "Speech sent",
       sec_models: "Speech models",
-      btn_dl_core: "Download core",
+      sec_models_stt: "Speech recognition (STT)",
+      sec_models_tts: "Speech synthesis (TTS)",
+      btn_dl_core: "AGY Core (Whisper + Silero v5)",
+      btn_dl_storm: "AGYstorm Core",
+      btn_dl_stt: "Download STT",
+      btn_dl_tts: "Download TTS",
       btn_dl_en: "+ EN voices",
       mdl_ok: "Installed",
       mdl_dl: "Download",
+      mdl_retry: "Retry",
+      mdl_resume: "resume",
+      requires_mod: "Requires",
+      mod_disabled_note: "off",
+      voice_mdl_missing: "Selected voice requires missing model:",
       tunnel_title: "Remote access (Cloudflare)",
       tunnel_off: "Off (LAN / VPN only)",
       tunnel_starting: "Starting tunnel...",
@@ -1343,21 +1363,74 @@
     refreshQr();
   };
 
+  let _lastModelsData = null;
+
+  function _modDisplayName(k) {
+    return ({ agyDive: "AgyDive", agyPhone: "AgyPhone", agyQuickTask: "AgyQuickTask", agyConsole: "AgyConsole" })[k] || k;
+  }
+
+  function updateVoiceModelWarning() {
+    const warn = document.getElementById("voiceModelWarn");
+    const sel = document.getElementById("cfgVoice");
+    if (!warn || !sel || !_lastModelsData) return;
+    if (!sel._agyWarnHooked) {
+      sel._agyWarnHooked = true;
+      sel.addEventListener("change", updateVoiceModelWarning);
+    }
+    const voice = String(sel.value || "");
+    const needId = (_lastModelsData.voiceToModel || {})[voice];
+    if (!needId) { warn.style.display = "none"; return; }
+    const item = (_lastModelsData.items || []).find((x) => x.id === needId);
+    if (!item || item.installed) { warn.style.display = "none"; return; }
+    warn.style.display = "";
+    warn.innerHTML = `${esc(t("voice_mdl_missing"))} <strong>${esc(needId)}</strong> ` +
+      `<button class="btn ghost small-btn" type="button" style="margin-left:6px" onclick="downloadModels('${esc(needId)}')">${esc(t("mdl_dl"))}</button>`;
+  }
+
+  function _renderModelCard(it) {
+    const row = document.createElement("div");
+    row.className = "tl-item";
+    const used = Array.isArray(it.usedBy) ? it.usedBy : [];
+    const depsHtml = used.map((mk) => {
+      const active = _modState.modules[mk] !== false;
+      const style = active
+        ? "margin-left:4px;font-size:10px;opacity:.85"
+        : "margin-left:4px;font-size:10px;border-color:rgba(245,158,11,.5);color:#fde68a";
+      return `<span class="badge" style="${style}">${esc(_modDisplayName(mk))}${active ? "" : ` (${esc(t("mod_disabled_note"))})`}</span>`;
+    }).join("");
+    const anyActive = used.length === 0 || used.some((mk) => _modState.modules[mk] !== false);
+    if (!anyActive) row.style.opacity = "0.55";
+    const partHint = it.partialMb > 0 ? ` · ${esc(t("mdl_resume"))} ${it.partialMb} MB` : "";
+    let right = "";
+    if (it.installed) {
+      right = `<span class="badge">${esc(t("mdl_ok"))}</span>`;
+    } else if (it.state === "downloading" || it.state === "extracting") {
+      right = `<span class="badge">${Math.round((it.progress || 0) * 100)}%</span>`;
+    } else if (it.state === "error") {
+      right = `<button class="btn ghost small-btn" type="button" style="border-color:rgba(230,28,29,.6)" onclick="downloadModels('${esc(it.id)}')">${esc(t("mdl_retry"))}</button>`;
+    } else {
+      right = `<button class="btn ghost small-btn" type="button" onclick="downloadModels('${esc(it.id)}')">${esc(t("mdl_dl"))}</button>`;
+    }
+    row.innerHTML = `<div><strong>${esc(it.label)}</strong>${depsHtml}` +
+      `${it.error ? `<div class="muted small" style="color:#fca5a5">${esc(it.error)}${partHint}</div>` : (partHint ? `<div class="muted small">${partHint}</div>` : "")}</div>${right}`;
+    return row;
+  }
+
   function renderModels(d) {
-    const el = document.getElementById("modelsList");
-    if (!el || !d) return;
-    el.innerHTML = "";
-    (d.items || []).forEach((it) => {
-      const row = document.createElement("div");
-      row.className = "tl-item";
-      const right = it.installed
-        ? `<span class="badge">${esc(t("mdl_ok"))}</span>`
-        : it.state === "downloading" || it.state === "extracting"
-        ? `<span class="badge">${Math.round((it.progress || 0) * 100)}%</span>`
-        : `<button class="btn ghost small-btn" type="button" onclick="downloadModels('${esc(it.id)}')">${esc(t("mdl_dl"))}</button>`;
-      row.innerHTML = `<div><strong>${esc(it.label)}</strong>${it.error ? `<div class="muted small">${esc(it.error)}</div>` : ""}</div>${right}`;
-      el.appendChild(row);
-    });
+    if (!d) return;
+    _lastModelsData = d;
+    const sttEl = document.getElementById("modelsSttList");
+    const ttsEl = document.getElementById("modelsTtsList");
+    const items = d.items || [];
+    if (sttEl) {
+      sttEl.innerHTML = "";
+      items.filter((x) => x.category === "stt").forEach((it) => sttEl.appendChild(_renderModelCard(it)));
+    }
+    if (ttsEl) {
+      ttsEl.innerHTML = "";
+      items.filter((x) => x.category !== "stt").forEach((it) => ttsEl.appendChild(_renderModelCard(it)));
+    }
+    updateVoiceModelWarning();
   }
 
   window.loadModels = async function () {
@@ -1392,7 +1465,11 @@
     const totalTools = (_modState.mcpTools || []).length || 35;
     const disSet = new Set(_modState.disabledMcpTools || []);
     const toolsOn = _modState.mcpTools?.length
-      ? _modState.mcpTools.filter((x) => !disSet.has(x.name)).length
+      ? _modState.mcpTools.filter((x) => {
+          const reqMod = x.requiredModule || null;
+          const modOff = reqMod && _modState.modules[reqMod] === false;
+          return !disSet.has(x.name) && !modOff;
+        }).length
       : Math.max(0, totalTools - disSet.size);
 
     const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
@@ -1445,6 +1522,8 @@
     updateModuleStats();
     updatePresence(statusData?.phones || [], lastQueueCount);
     renderModulesGrid();
+    renderMcpTools();
+    if (_lastModelsData) renderModels(_lastModelsData);
   }
 
   function renderModulesGrid() {
@@ -1490,12 +1569,22 @@
       groups.get(g).push(x);
     });
     el.innerHTML = Array.from(groups.entries()).map(([g, items]) => {
-      const onCount = items.filter((i) => !dis.has(i.name)).length;
+      const isEffOn = (i) => {
+        const rm = i.requiredModule || null;
+        return !dis.has(i.name) && !(rm && _modState.modules[rm] === false);
+      };
+      const onCount = items.filter(isEffOn).length;
       const cards = items.map((x) => {
-        const on = !dis.has(x.name);
-        return `<label class="mcp-item${on ? "" : " disabled"}">` +
-          `<code title="${esc(x.name)}">${esc(x.name)}</code>` +
-          `<input class="switch sm" type="checkbox" ${on ? "checked" : ""} onchange="toggleMcpTool('${esc(x.name)}', this.checked)" />` +
+        const reqMod = x.requiredModule || null;
+        const blockedMod = reqMod && _modState.modules[reqMod] === false ? reqMod : null;
+        const userOn = !dis.has(x.name);
+        const effOn = userOn && !blockedMod;
+        const lockChip = blockedMod
+          ? ` <span class="badge" style="font-size:10px;border-color:rgba(245,158,11,.5);color:#fde68a">${esc(t("requires_mod"))}: ${esc(_modDisplayName(blockedMod))}</span>`
+          : "";
+        return `<label class="mcp-item${effOn ? "" : " disabled"}"${blockedMod ? ' style="opacity:.55"' : ""}>` +
+          `<div><code title="${esc(x.name)}">${esc(x.name)}</code>${lockChip}</div>` +
+          `<input class="switch sm" type="checkbox" ${effOn ? "checked" : ""} ${blockedMod ? "disabled" : ""} onchange="toggleMcpTool('${esc(x.name)}', this.checked)" />` +
           `</label>`;
       }).join("");
       return `<div>` +

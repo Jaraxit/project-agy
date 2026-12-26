@@ -1172,5 +1172,99 @@ class V229FeaturesTests(unittest.TestCase):
         self.assertEqual(UnifiedTTS._detect_lang_code("Open Chrome right now"), "en")
 
 
+class V232FeaturesTests(unittest.TestCase):
+    """Tests for v2.3.2: certifi SSL helper, Whisper+Silero v5 core bundle, Range resume, deps & agy check."""
+
+    def test_ssl_helper_returns_context(self) -> None:
+        import ssl
+        from core.ssl_utils import get_ssl_context
+
+        ctx = get_ssl_context()
+        self.assertIsInstance(ctx, ssl.SSLContext)
+
+    def test_models_bundles_categories_and_dependencies(self) -> None:
+        from core.models_downloader import MODEL_BUNDLES, MODEL_CATALOG, VOICE_TO_MODEL, ModelDownloader
+
+        # Whisper large-v3 and Silero v5 MUST be inside base AGY package (all_core)!
+        self.assertIn("whisper_large_v3", MODEL_BUNDLES["all_core"])
+        self.assertIn("silero_v5_ru", MODEL_BUNDLES["all_core"])
+        self.assertIn("gigaam", MODEL_BUNDLES["all_core"])
+        self.assertIn("silero_vad", MODEL_BUNDLES["all_core"])
+        self.assertIn("ru_RU-irina-medium", MODEL_BUNDLES["all_core"])
+        # AGYstorm stays lightweight (no large-v3 / silero_v5_ru)
+        self.assertNotIn("whisper_large_v3", MODEL_BUNDLES["all_storm_core"])
+        self.assertNotIn("silero_v5_ru", MODEL_BUNDLES["all_storm_core"])
+        # Explicit STT / TTS separation + usedBy metadata
+        for mid, meta in MODEL_CATALOG.items():
+            self.assertIn(meta["category"], ("stt", "tts"), mid)
+            self.assertTrue(isinstance(meta.get("usedBy"), list) and meta["usedBy"], mid)
+        self.assertEqual(VOICE_TO_MODEL["baya"], "silero_v5_ru")
+        self.assertEqual(VOICE_TO_MODEL["ru_RU-irina-medium"], "ru_RU-irina-medium")
+
+        with tempfile.TemporaryDirectory() as td:
+            st = ModelDownloader(td).status()
+            self.assertIn("all_stt", st["bundles"])
+            self.assertIn("all_tts", st["bundles"])
+            self.assertIn("voiceToModel", st)
+            self.assertEqual({x["category"] for x in st["items"]}, {"stt", "tts"})
+
+    def test_downloader_http_range_resume(self) -> None:
+        import io
+        from unittest.mock import patch
+        from core.models_downloader import ModelDownloader
+
+        seen_headers: list[str | None] = []
+
+        class _FakeResp(io.BytesIO):
+            status = 206
+            headers = {"Content-Length": "4"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        def _fake_urlopen(req, timeout=0, context=None):
+            seen_headers.append(req.get_header("Range"))
+            self_assert_ssl = context is not None
+            assert self_assert_ssl
+            return _FakeResp(b"EFGH")
+
+        with tempfile.TemporaryDirectory() as td:
+            dl = ModelDownloader(td)
+            dest = Path(td) / "vad" / "test.bin"
+            part = dest.with_suffix(".bin.part")
+            part.parent.mkdir(parents=True, exist_ok=True)
+            part.write_bytes(b"ABCD")
+            with patch("core.models_downloader.urllib.request.urlopen", side_effect=_fake_urlopen):
+                dl._download_file("https://example.test/test.bin", dest, "silero_vad", tmp_path=part)
+            self.assertEqual(seen_headers, ["bytes=4-"])
+            self.assertEqual(dest.read_bytes(), b"ABCDEFGH")
+            self.assertFalse(part.exists())
+
+    def test_mcp_voice_speak_linked_to_agyquicktask(self) -> None:
+        import importlib.util
+
+        mcp_path = Path(__file__).resolve().parent.parent / "mcp" / "project_agy_mcp.py"
+        spec = importlib.util.spec_from_file_location("test_mcp_v232", str(mcp_path))
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod._tool_module("voice_speak"), "agyQuickTask")
+        self.assertEqual(mod._tool_module("nevada_command"), "agyQuickTask")
+        self.assertEqual(mod._tool_module("agydive_task"), "agyDive")
+        self.assertEqual(mod._tool_module("tester"), "agyDive")
+        self.assertEqual(mod._tool_module("phone_call"), "agyPhone")
+
+    def test_acp_client_friendly_missing_agy_error(self) -> None:
+        from agydive.agent.acp_client import AgyAcpClient
+
+        cli = AgyAcpClient(agy_path="definitely_missing_agy_binary_xyz")
+        with self.assertRaises(FileNotFoundError) as ctx:
+            cli.start()
+        self.assertIn("antigravity.google/cli/install.ps1", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

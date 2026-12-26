@@ -28,3 +28,5 @@ pywin32>=311
 # nvidia-cublas-cu12
 # nvidia-cuda-nvrtc-cu12
 # nvidia-cudnn-cu12
+
+certifi>=2024.0.0

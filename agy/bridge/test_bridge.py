@@ -372,7 +372,7 @@ class TestBridgeIntegration(unittest.TestCase):
             auth = {"Authorization": f"Bearer {self.token}"}
             code, status = self._req("/api/status", headers=auth)
             self.assertEqual(code, 200)
-            self.assertEqual(status["version"], "2.3.0")
+            self.assertEqual(status["version"], BridgeServer.VERSION)
 
             code, qr = self._req("/api/qr", headers=auth)
             self.assertEqual(code, 200)

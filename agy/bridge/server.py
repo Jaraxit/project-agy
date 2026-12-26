@@ -313,7 +313,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.3.1"
+    VERSION = "2.3.2"
 
     def __init__(
         self,
@@ -1732,7 +1732,32 @@ class BridgeServer:
         ]
         if PUBLIC_DIR.exists():
             routes.append(Mount("/static", StaticFiles(directory=str(PUBLIC_DIR)), name="static"))
-        return Starlette(routes=routes)
+        app = Starlette(routes=routes)
+
+        class _Utf8JsonMiddleware:
+            def __init__(self, asgi_app: Any) -> None:
+                self.asgi_app = asgi_app
+
+            async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+                if scope.get("type") != "http":
+                    await self.asgi_app(scope, receive, send)
+                    return
+
+                async def _send_wrapped(message: Any) -> None:
+                    if message.get("type") == "http.response.start":
+                        headers = list(message.get("headers") or [])
+                        new_headers = []
+                        for k, v in headers:
+                            if k.lower() == b"content-type" and v.lower() == b"application/json":
+                                new_headers.append((k, b"application/json; charset=utf-8"))
+                            else:
+                                new_headers.append((k, v))
+                        message = {**message, "headers": new_headers}
+                    await send(message)
+
+                await self.asgi_app(scope, receive, _send_wrapped)
+
+        return _Utf8JsonMiddleware(app)  # type: ignore[return-value]
 
     async def _json_body(self, request: Request) -> Dict[str, Any]:
         try:
@@ -3319,11 +3344,47 @@ class BridgeServer:
             ("power", "shared_memory"), ("power", "pc_checkpoint"),
         ]
         disabled = set(self._disabled_mcp_list())
+        mods = self._modules_dict()
+
+        def _req_module(tool_name: str) -> str | None:
+            if tool_name in ("agydive_task", "tester"):
+                return "agyDive"
+            if tool_name in ("nevada_command", "voice_speak"):
+                return "agyQuickTask"
+            if tool_name.startswith("phone_"):
+                return "agyPhone"
+            return None
+
+        module_deps = {
+            "agyDive": {"mcpTools": ["agydive_task", "tester"], "models": []},
+            "agyPhone": {
+                "mcpTools": [n for _, n in ALL_TOOLS if n.startswith("phone_")],
+                "models": ["silero_v5_ru", "ru_RU-irina-medium", "ru_RU-dmitri-medium", "en_US-amy-medium", "en_US-ryan-medium"],
+            },
+            "agyQuickTask": {
+                "mcpTools": ["nevada_command", "voice_speak"],
+                "models": ["silero_vad", "gigaam", "whisper_large_v3", "silero_v5_ru", "ru_RU-irina-medium"],
+            },
+            "agyConsole": {"mcpTools": [], "models": []},
+        }
+        mcp_items = []
+        for g, n in ALL_TOOLS:
+            req_mod = _req_module(n)
+            blocked_by = req_mod if (req_mod and not mods.get(req_mod, True)) else None
+            mcp_items.append({
+                "name": n,
+                "group": g,
+                "enabled": n not in disabled,
+                "requiredModule": req_mod,
+                "blockedByModule": blocked_by,
+                "effectiveEnabled": (n not in disabled) and (blocked_by is None),
+            })
         return JSONResponse({
             "ok": True,
-            "modules": self._modules_dict(),
+            "modules": mods,
+            "moduleDeps": module_deps,
             "disabledMcpTools": sorted(disabled),
-            "mcpTools": [{"name": n, "group": g, "enabled": n not in disabled} for g, n in ALL_TOOLS],
+            "mcpTools": mcp_items,
         })
 
     async def _route_modules_post(self, request: Request) -> Response:

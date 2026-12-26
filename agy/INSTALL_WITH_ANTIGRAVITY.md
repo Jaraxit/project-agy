@@ -21,12 +21,13 @@
    - `AgyPhone` (Android-приложение: звонки, чат, фото, 10с таймлапсы, Cloudflare Tunnel)
    - `AgyQuickTask` (голосовой ассистент с wake word и тихими задачами на ПК)
    - `AgyConsole` (боковая панель мониторинга активности, мыслей, диффов и Swarm в Antigravity)
-4. **Какие модели речи скачать** (в архивах исходников модели не вшиты):
-   - **`all_core`** — `Silero VAD` (0.6 MB) + `GigaAM v3 int8 RU` (~230 MB) + `Piper Irina RU` (~63 MB)
-   - **`silero_v5_ru`** — `Silero TTS v5 RU` (`baya` / `kseniya` / `xenia` / `aidar` / `eugene`, ~139 MB; лучший голос для `AGY`)
-   - **`ru_RU-dmitri-medium`** — `Piper Dmitri RU` (мужской, ~63 MB)
-   - **`all_en`** — `Piper Amy EN` + `Piper Ryan EN` (~126 MB)
-   - **Пропустить** (можно скачать позже в `AgyHub → Настройки → Модели речи`)
+4. **Какие модели речи скачать** (в архивах исходников модели не вшиты; при загрузке разделены на **Распознавание речи (STT)** и **Синтез речи (TTS)**):
+   - **`all_core` (база для `AGY` — ставится по умолчанию):**
+     - *STT:* `Silero VAD` (0.6 MB) + `GigaAM v3 int8 RU` (~230 MB) + **`Whisper large-v3`** (~3.1 GB, CUDA / высокая точность)
+     - *TTS:* **`Silero TTS v5 RU`** (`baya` / `kseniya` / `xenia` / `aidar` / `eugene`, ~139 MB) + `Piper Irina RU` (~63 MB)
+   - **`all_storm_core` (база для `AGYstorm`):** `Silero VAD` + `GigaAM v3 int8 RU` + `Piper Irina RU` *(без тяжёлых Whisper large-v3 и Silero v5)*
+   - **Отдельные группы:** `all_stt` (только распознавание), `all_tts` (все голоса синтеза), `ru_RU-dmitri-medium` (Piper Dmitri RU, мужской, ~63 MB), `all_en` (Piper Amy + Ryan EN, ~126 MB)
+   - **Пропустить** (можно скачать позже в `AgyHub → Настройки → Модели речи`, с поддержкой докачки `.part` файлов и кнопки «Повторить»).
 5. **Имя голосового ассистента** (по умолчанию `Nevada`, можно любое) и **язык интерфейса** (`ru` или `en`).
 6. **Автозапуск Windows:** добавлять ли `Start Project AGY.vbs` в `shell:startup`?
 7. **Настольное приложение `AgyHub` (Electron):**
@@ -54,6 +55,7 @@
 - **Путь `mcp_config.json`:** проверь `%USERPROFILE%\.gemini\config\mcp_config.json` (если в твоей сборке используется `%USERPROFILE%\.gemini\antigravity\mcp_config.json` — пропиши туда).
 - **Безопасность (если `AgyPhone` не нужен):** по умолчанию сервер слушает `0.0.0.0:8765` (с обязательным `pairingToken` для любых не-локальных IP). Если телефон не используется, можно задать `"host": "127.0.0.1"` в `data/config.json`.
 - **Git** (`where git`): `winget install -e --id Git.Git`
+- **GitHub CLI `gh`** (если нужен приватный репозиторий / доступ Collaborator): `winget install -e --id GitHub.cli` и затем `gh auth login`
 - **Node.js LTS** (только если пользователь выбрал установку Electron): `winget install -e --id OpenJS.NodeJS.LTS`
 - **`agy.exe`** (`where agy`):
   ```powershell
@@ -71,7 +73,9 @@
 ---
 
 ### Шаг 4. Установка Python-зависимостей
-- Для **`AGY`**: `pip install -r requirements.txt`
+> **Примечание:** установка может занять **5–10 минут** (скачиваются тяжёлые пакеты `torch` ~132 MB, `imageio-ffmpeg` ~39 MB, `scipy` ~37 MB, `av` ~30 MB, `ctranslate2` ~25 MB, `onnxruntime` ~17 MB и `certifi`).
+
+- Для **`AGY`**: `pip install -r requirements.txt` *(устанавливает `faster-whisper` как библиотеку; веса `Whisper large-v3` и `Silero TTS v5` скачиваются на Шаге 8 через `all_core`!)*
 - Для **`AGYstorm`**: `pip install -r requirements-storm.txt`
 
 ---
@@ -89,8 +93,11 @@
 
 ### Шаг 6. Подключение MCP-сервера, системного промпта и `AgyConsole`
 1. Пропиши `mcp\project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json`.
-2. Сгенерируй и синхронизируй выбранные разделы системного промпта в `%USERPROFILE%\.gemini\config\GEMINI.md` с помощью `core.prompt_builder.sync_to_gemini_md(...)` (использует маркеры `<!-- PROJECT_AGY_PROMPT_START -->` / `<!-- PROJECT_AGY_PROMPT_END -->`, чужие правила не затрагивает).
-3. Если пользователь включил **`AgyConsole`** — скопируй папку `agy-console` в `%USERPROFILE%\.gemini\config\plugins\pulse-console` (или активируй плагин `AgyConsole`).
+2. Сгенерируй и синхронизируй выбранные разделы системного промпта в `%USERPROFILE%\.gemini\config\GEMINI.md` через маркеры `<!-- PROJECT_AGY_PROMPT_START -->` / `<!-- PROJECT_AGY_PROMPT_END -->` (чужие правила не затрагиваются):
+   ```powershell
+   python -c "import sys; sys.path.insert(0, r'<путь к Project AGY>'); from core import prompt_builder as pb; enabled, text = pb.load_prompt_from_config(); pb.sync_to_gemini_md(pb.default_gemini_md_path(), text if enabled else ''); print('GEMINI.md synced', 'enabled=' + str(enabled))"
+   ```
+3. Если пользователь включил **`AgyConsole`** — скопируй папку **`..\agy-console`** (она лежит **на уровень выше** `agy/`, в корне репозитория/архива рядом с `agy/`!) в `%USERPROFILE%\.gemini\config\plugins\pulse-console` (или активируй плагин `AgyConsole`).
 
 ---
 
@@ -109,14 +116,23 @@
 
 ---
 
-### Шаг 8. Запуск и загрузка выбранных моделей
-1. Запусти `Start Project AGY.vbs` (или `Start Project AGYstorm.vbs`).
-2. Дождись ответа `http://127.0.0.1:8765/health`.
-3. Для каждой выбранной модели вызови:
+### Шаг 8. Независимый фоновый запуск сервера и загрузка моделей
+> **КРИТИЧЕСКИ ВАЖНО:** НЕ запускай сервер через обычный `Start-Process` из shell-команды Antigravity — Windows завершит дочерний процесс вместе с Job Object команды! Запускай **строго через WMI/CIM**, чтобы сервер **НЕ был дочерним процессом Antigravity**, работал полностью в фоне и не закрывался после окончания команды или перезапуска Antigravity:
+
+```powershell
+$agyDir = "<путь к Project AGY>"
+$vbs = Join-Path $agyDir "Start Project AGY.vbs"   # или "Start Project AGYstorm.vbs" для AGYstorm
+Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = "wscript.exe `"$vbs`""
+    CurrentDirectory = $agyDir
+}
+```
+1. Дождись готовности `http://127.0.0.1:8765/health` (и убедись в **новой отдельной команде**, что сервер всё ещё отвечает и не умер после выхода из shell!).
+2. Запусти загрузку базового пакета моделей (для **`AGY`** в `all_core` автоматически входят **`Whisper large-v3` + `Silero TTS v5` + `GigaAM` + `Silero VAD` + `Piper Irina`**; для **`AGYstorm`** передай `"all_storm_core"`):
    ```powershell
-   Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/models/download" -ContentType "application/json" -Body '{"id":"all_core"}'
+   Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/models/download" -ContentType "application/json; charset=utf-8" -Body '{"id":"all_core"}'
    ```
-   (подставь `silero_v5_ru`, `ru_RU-dmitri-medium`, `all_en` по выбору пользователя).
+   *(Опционально: `all_stt`, `all_tts`, `ru_RU-dmitri-medium`, `all_en` — по выбору пользователя. Все загрузки используют `certifi` SSL и поддерживают докачку `.part` файлов.)*
 
 ---
 

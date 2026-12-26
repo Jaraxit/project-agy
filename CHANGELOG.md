@@ -4,6 +4,29 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.3.2] - 2026-12-26
+
+### Added
+- **Whisper `large-v3` & `Silero TTS v5` Included in Base `AGY` Package (`core/models_downloader.py`, `INSTALL_WITH_ANTIGRAVITY.md`):**
+  - Updated `MODEL_BUNDLES["all_core"]` to include **`whisper_large_v3`**, **`silero_v5_ru`**, `gigaam`, `silero_vad`, and `ru_RU-irina-medium` (while keeping `all_storm_core` lightweight without Whisper `large-v3` or Silero v5).
+  - Split speech model downloader into **Speech Recognition (STT)** (`silero_vad`, `gigaam`, `whisper_large_v3`) and **Speech Synthesis (TTS)** (`silero_v5_ru`, `ru_RU-irina-medium`, `ru_RU-dmitri-medium`, `en_US-amy-medium`, `en_US-ryan-medium`) with dedicated `all_stt` and `all_tts` buttons in `AgyHub`.
+- **Explicit Dependency Links (`Modules ↔ MCP Tools ↔ Speech Models`):**
+  - Disabling a parent module (`agyDive`, `agyPhone`, `agyQuickTask`) now automatically locks and dims all linked MCP tools inside `AgyHub → Modules` with a `Requires: <Module>` badge and updates effective active counts (backend + `mcp/project_agy_mcp.py` enforce `voice_speak` → `agyQuickTask` as well as `agydive_task`/`tester` → `agyDive`, `nevada_command` → `agyQuickTask`, `phone_*` → `agyPhone`).
+  - Speech models expose `usedBy` badges (dimmed when their parent module is OFF), and `AgyHub → Settings → Voice` warns with a 1-click download button if the selected voice's backing model isn't installed yet.
+- **HTTP `Range` Resume & Per-Model Retry Button (`core/models_downloader.py`, `AgyHub`):** Preserves `.part` downloads on failure, resumes via `Range: bytes=<offset>-` (`206 Partial Content` / `416`), and shows a **Retry / Повторить** button for failed downloads.
+
+### Fixed — External Clean-Install Tester Report
+- **SSL `CERTIFICATE_VERIFY_FAILED` (`core/ssl_utils.py`, `core/models_downloader.py`, `core/updater.py`, `core/tunnel.py`, `core/power_tools.py`, `requirements*.txt`):** Added shared `certifi` CA helper (`get_ssl_context()` / `apply_certifi_env()`) and wired it into `urllib`, `torch.hub.load`, and `huggingface_hub.snapshot_download` (plus added `certifi>=2024.0.0` to requirements).
+- **`AgyHub.lnk` Auto-Starts Backend (`desktop-hub/Launch AgyHub Desktop.bat`):** Checks `http://127.0.0.1:<port>/health` and launches `Start Project AGY.vbs` (or `Start Project AGYstorm.vbs` for `agystorm`) detached via WMI `Win32_Process.Create`, waiting up to 12 s before opening the UI.
+- **Friendly Missing `agy.exe` Error (`agydive/agent/acp_client.py`):** Detects missing `agy` before `Popen` and raises a clear message with install & login commands instead of raw `[WinError 2]`.
+- **PowerShell 5.1 UTF-8 JSON Responses (`bridge/server.py`):** Added lightweight ASGI middleware appending `; charset=utf-8` to `Content-Type: application/json` responses.
+- **Installer Guide Fixes (`INSTALL_WITH_ANTIGRAVITY.md`):**
+  - Launch the AGY server strictly via **`Invoke-CimMethod -ClassName Win32_Process -MethodName Create`** so it is **not** a child process of Antigravity and keeps running in the background after shell exit.
+  - Fixed `agy-console` relative path (`..\agy-console`), exact `sync_to_gemini_md` tuple-unpacking one-liner, `gh` CLI check/install (`GitHub.cli`), Whisper `large-v3` + `Silero v5` bundle details, and `5–10 min` `pip install` warning.
+- **Version Assertion Fix (`bridge/test_bridge.py`):** Compare `/api/status` version against `BridgeServer.VERSION` dynamically (caught `2.3.0` vs `2.3.1` CI failure).
+
+---
+
 ## [2.3.1] - 2026-12-26
 
 ### Added

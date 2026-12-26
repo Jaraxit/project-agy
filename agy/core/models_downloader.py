@@ -1,7 +1,8 @@
 """On-demand speech model & voice pack downloader for Project AGY / AGYstorm.
 
-Downloads official open speech packages into ``models/`` (and warms Silero Hub cache)
-only when requested or missing, keeping release zip archives tiny (~15 MB instead of ~250 MB).
+Downloads official open speech packages into ``models/`` (plus HuggingFace Whisper
+and Silero Hub caches), separated cleanly into STT (recognition) and TTS (synthesis)
+categories with explicit module dependencies, certifi SSL, and HTTP Range resume.
 """
 
 from __future__ import annotations
@@ -10,21 +11,30 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import ssl
 import tarfile
 import tempfile
 import threading
 import time
 from typing import Any
+import urllib.error
 import urllib.request
+
+from core.ssl_utils import apply_certifi_env, get_ssl_context
 
 log = logging.getLogger("project_agy.models_downloader")
 
-# Official k2-fsa/sherpa-onnx & HuggingFace releases (verified formats)
+_SILERO_HUB_LOCK = threading.Lock()
+
+# Official k2-fsa/sherpa-onnx, snakers4/silero-models & HuggingFace releases
 MODEL_CATALOG: dict[str, dict[str, Any]] = {
+    # ── Speech Recognition (STT) ──────────────────────────────────────────────
     "silero_vad": {
         "id": "silero_vad",
         "label": "Silero VAD (0.6 MB)",
+        "category": "stt",
         "group": "core",
+        "usedBy": ["agyQuickTask"],
         "kind": "file",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
         "dest_rel": "vad/silero_vad.onnx",
@@ -33,17 +43,43 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
     "gigaam": {
         "id": "gigaam",
         "label": "GigaAM v3 int8 RU (~230 MB)",
+        "category": "stt",
         "group": "core",
+        "usedBy": ["agyQuickTask"],
         "kind": "tar_bz2",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-ctc-giga-am-v3-russian-2025-12-16.tar.bz2",
         "dest_rel": "gigaam",
         "check_rel": "gigaam/model.int8.onnx",
         "size_mb": 230.0,
     },
+    "whisper_large_v3": {
+        "id": "whisper_large_v3",
+        "label": "Whisper large-v3 (~3.1 GB, CUDA / high accuracy)",
+        "category": "stt",
+        "group": "core",
+        "usedBy": ["agyQuickTask"],
+        "kind": "hf_whisper",
+        "repo_id": "Systran/faster-whisper-large-v3",
+        "url": "https://huggingface.co/Systran/faster-whisper-large-v3",
+        "size_mb": 3090.0,
+    },
+    # ── Speech Synthesis (TTS) ────────────────────────────────────────────────
+    "silero_v5_ru": {
+        "id": "silero_v5_ru",
+        "label": "Silero TTS v5 RU (baya/kseniya/xenia/aidar/eugene, ~139 MB)",
+        "category": "tts",
+        "group": "core",
+        "usedBy": ["agyQuickTask", "agyPhone"],
+        "kind": "silero_hub",
+        "url": "https://github.com/snakers4/silero-models",
+        "size_mb": 139.0,
+    },
     "ru_RU-irina-medium": {
         "id": "ru_RU-irina-medium",
         "label": "Piper Irina RU (female, ~63 MB)",
-        "group": "voice",
+        "category": "tts",
+        "group": "core",
+        "usedBy": ["agyQuickTask", "agyPhone"],
         "kind": "tar_bz2",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-irina-medium.tar.bz2",
         "dest_rel": "vits-piper-ru_RU-irina-medium",
@@ -53,7 +89,9 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
     "ru_RU-dmitri-medium": {
         "id": "ru_RU-dmitri-medium",
         "label": "Piper Dmitri RU (male, ~63 MB)",
+        "category": "tts",
         "group": "voice",
+        "usedBy": ["agyQuickTask", "agyPhone"],
         "kind": "tar_bz2",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2",
         "dest_rel": "vits-piper-ru_RU-dmitri-medium",
@@ -63,7 +101,9 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
     "en_US-amy-medium": {
         "id": "en_US-amy-medium",
         "label": "Piper Amy EN (female, ~63 MB)",
+        "category": "tts",
         "group": "voice",
+        "usedBy": ["agyQuickTask", "agyPhone"],
         "kind": "tar_bz2",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-medium.tar.bz2",
         "dest_rel": "vits-piper-en_US-amy-medium",
@@ -73,26 +113,62 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
     "en_US-ryan-medium": {
         "id": "en_US-ryan-medium",
         "label": "Piper Ryan EN (male, ~63 MB)",
+        "category": "tts",
         "group": "voice",
+        "usedBy": ["agyQuickTask", "agyPhone"],
         "kind": "tar_bz2",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ryan-medium.tar.bz2",
         "dest_rel": "vits-piper-en_US-ryan-medium",
         "check_rel": "vits-piper-en_US-ryan-medium/en_US-ryan-medium.onnx",
         "size_mb": 63.0,
     },
-    "silero_v5_ru": {
-        "id": "silero_v5_ru",
-        "label": "Silero TTS v5 RU (baya/kseniya/xenia/aidar/eugene, ~139 MB)",
-        "group": "voice",
-        "kind": "silero_hub",
-        "url": "https://github.com/snakers4/silero-models",
-        "size_mb": 139.0,
-    },
+}
+
+MODEL_BUNDLES: dict[str, list[str]] = {
+    "all_core": ["silero_vad", "gigaam", "whisper_large_v3", "silero_v5_ru", "ru_RU-irina-medium"],
+    "all_storm_core": ["silero_vad", "gigaam", "ru_RU-irina-medium"],
+    "all_stt": ["silero_vad", "gigaam", "whisper_large_v3"],
+    "all_tts": [
+        "silero_v5_ru",
+        "ru_RU-irina-medium",
+        "ru_RU-dmitri-medium",
+        "en_US-amy-medium",
+        "en_US-ryan-medium",
+    ],
+    "all_en": ["en_US-amy-medium", "en_US-ryan-medium"],
+}
+
+# Explicit mapping from TTS voice identifiers in AgyHub / AgyPhone -> required model id.
+VOICE_TO_MODEL: dict[str, str] = {
+    "baya": "silero_v5_ru",
+    "kseniya": "silero_v5_ru",
+    "xenia": "silero_v5_ru",
+    "aidar": "silero_v5_ru",
+    "eugene": "silero_v5_ru",
+    "ru_RU-irina-medium": "ru_RU-irina-medium",
+    "ru_RU-dmitri-medium": "ru_RU-dmitri-medium",
+    "en_US-amy-medium": "en_US-amy-medium",
+    "en_US-ryan-medium": "en_US-ryan-medium",
 }
 
 
+def _hf_whisper_installed(repo_id: str) -> bool:
+    """Return True if a complete faster-whisper snapshot exists in the local HF cache."""
+    hub_dir = Path(
+        os.environ.get("HUGGINGFACE_HUB_CACHE")
+        or (Path.home() / ".cache" / "huggingface" / "hub")
+    )
+    folder = hub_dir / ("models--" + repo_id.replace("/", "--")) / "snapshots"
+    if not folder.is_dir():
+        return False
+    for snap in folder.iterdir():
+        if snap.is_dir() and (snap / "model.bin").is_file() and (snap / "model.bin").stat().st_size > 1_000_000:
+            return True
+    return False
+
+
 class ModelDownloader:
-    """Thread-safe background model fetcher with live progress status."""
+    """Thread-safe background model fetcher with certifi SSL, Range resume & progress."""
 
     def __init__(self, models_dir: str | Path) -> None:
         self.models_dir = Path(models_dir)
@@ -102,41 +178,61 @@ class ModelDownloader:
     def _is_installed(self, item: dict[str, Any]) -> bool:
         kind = item["kind"]
         if kind == "silero_hub":
-            hub_dir = Path.home() / ".cache" / "torch" / "hub" / "snakers4_silero-models_master"
-            return hub_dir.exists() or any(
-                (Path.home() / ".cache" / "torch" / "hub").rglob("v5_ru.pt")
-            ) if (Path.home() / ".cache" / "torch" / "hub").exists() else False
+            hub_dir = Path.home() / ".cache" / "torch" / "hub"
+            if not hub_dir.exists():
+                return False
+            repo_dir = hub_dir / "snakers4_silero-models_master"
+            return repo_dir.exists() or any(hub_dir.rglob("v5_ru.pt"))
+        if kind == "hf_whisper":
+            return _hf_whisper_installed(str(item["repo_id"]))
         check = item.get("check_rel") or item.get("dest_rel")
         if not check:
             return False
         target = self.models_dir / check
         return target.is_file() and target.stat().st_size > 100_000
 
+    def _part_path_for(self, mid: str, meta: dict[str, Any]) -> Path | None:
+        kind = meta["kind"]
+        if kind == "file":
+            dest = self.models_dir / meta["dest_rel"]
+            return dest.with_suffix(dest.suffix + ".part")
+        if kind == "tar_bz2":
+            return self.models_dir / ".downloads" / f"{mid}.tar.bz2.part"
+        return None
+
     def status(self) -> dict[str, Any]:
         items: list[dict[str, Any]] = []
         with self._lock:
             for mid, meta in MODEL_CATALOG.items():
                 job = dict(self._active.get(mid) or {})
+                part_p = self._part_path_for(mid, meta)
+                partial_bytes = int(part_p.stat().st_size) if (part_p and part_p.is_file()) else 0
                 items.append(
                     {
                         "id": mid,
                         "label": meta["label"],
+                        "category": meta["category"],
                         "group": meta["group"],
+                        "usedBy": list(meta.get("usedBy") or []),
                         "sizeMb": meta["size_mb"],
                         "installed": self._is_installed(meta),
                         "state": job.get("state", "idle"),
                         "progress": job.get("progress", 0.0),
                         "error": job.get("error", ""),
+                        "partialMb": round(partial_bytes / (1024 * 1024), 1) if partial_bytes > 0 else 0.0,
                     }
                 )
-        return {"modelsDir": str(self.models_dir), "items": items}
+        return {
+            "modelsDir": str(self.models_dir),
+            "bundles": MODEL_BUNDLES,
+            "voiceToModel": VOICE_TO_MODEL,
+            "items": items,
+        }
 
     def start_download(self, model_id: str) -> dict[str, Any]:
         mid = str(model_id or "").strip()
-        if mid == "all_core":
-            ids = ["silero_vad", "gigaam", "ru_RU-irina-medium"]
-        elif mid == "all_en":
-            ids = ["en_US-amy-medium", "en_US-ryan-medium"]
+        if mid in MODEL_BUNDLES:
+            ids = list(MODEL_BUNDLES[mid])
         elif mid in MODEL_CATALOG:
             ids = [mid]
         else:
@@ -166,52 +262,94 @@ class ModelDownloader:
         with self._lock:
             self._active[mid] = {"state": state, "progress": round(progress, 3), "error": error}
 
-    def _download_file(self, url: str, dest: Path, mid: str) -> None:
+    def _download_file(self, url: str, dest: Path, mid: str, *, tmp_path: Path | None = None) -> None:
+        """Download ``url`` to ``dest`` with certifi SSL and HTTP Range resume support."""
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(dest.suffix + ".part")
-        req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY/2.2"})
+        tmp = tmp_path if tmp_path is not None else dest.with_suffix(dest.suffix + ".part")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        existing = int(tmp.stat().st_size) if tmp.is_file() else 0
+        headers = {"User-Agent": "ProjectAGY/2.3"}
+        if existing > 0:
+            headers["Range"] = f"bytes={existing}-"
+        req = urllib.request.Request(url, headers=headers)
+        ctx = get_ssl_context()
         try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
-                total = int(resp.headers.get("Content-Length") or 0)
-                read = 0
-                last_report = 0.0
-                with open(tmp, "wb") as out:
-                    while True:
-                        chunk = resp.read(256 * 1024)
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                        read += len(chunk)
-                        now = time.monotonic()
-                        if now - last_report >= 0.25:
-                            last_report = now
-                            prog = (read / total) if total > 0 else 0.5
-                            self._set_job(mid, "downloading", min(0.95, prog))
-            os.replace(tmp, dest)
-        except Exception:
-            tmp.unlink(missing_ok=True)
+            resp = urllib.request.urlopen(req, timeout=180, context=ctx)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and existing > 0:
+                # Server says file is already complete on disk.
+                os.replace(tmp, dest)
+                return
             raise
+
+        with resp:
+            status_code = int(getattr(resp, "status", 200) or 200)
+            append = existing > 0 and status_code == 206
+            if not append:
+                existing = 0
+            cl_raw = resp.headers.get("Content-Length") or "0"
+            try:
+                content_len = int(cl_raw)
+            except ValueError:
+                content_len = 0
+            total = (existing + content_len) if content_len > 0 else 0
+            read = existing
+            last_report = 0.0
+            mode = "ab" if append else "wb"
+            with open(tmp, mode) as out:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    read += len(chunk)
+                    now = time.monotonic()
+                    if now - last_report >= 0.25:
+                        last_report = now
+                        prog = (read / total) if total > 0 else 0.5
+                        self._set_job(mid, "downloading", min(0.95, prog))
+        os.replace(tmp, dest)
 
     def _run_download(self, mid: str, meta: dict[str, Any]) -> None:
         try:
             self.models_dir.mkdir(parents=True, exist_ok=True)
             kind = meta["kind"]
             if kind == "silero_hub":
-                import torch
-                torch.hub.load(
-                    repo_or_dir="snakers4/silero-models",
-                    model="silero_tts",
-                    language="ru",
-                    speaker="v5_ru",
-                    trust_repo=True,
+                ca = apply_certifi_env()
+                with _SILERO_HUB_LOCK:
+                    prev_ctx = ssl._create_default_https_context
+                    try:
+                        if ca:
+                            ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)
+                        import torch
+
+                        torch.hub.load(
+                            repo_or_dir="snakers4/silero-models",
+                            model="silero_tts",
+                            language="ru",
+                            speaker="v5_ru",
+                            trust_repo=True,
+                        )
+                    finally:
+                        ssl._create_default_https_context = prev_ctx
+            elif kind == "hf_whisper":
+                apply_certifi_env()
+                self._set_job(mid, "downloading", 0.05)
+                from huggingface_hub import snapshot_download
+
+                snapshot_download(
+                    repo_id=str(meta["repo_id"]),
+                    allow_patterns=["config.json", "model.bin", "tokenizer.json", "vocabulary.*", "preprocessor_config.json"],
                 )
             elif kind == "file":
                 dest = self.models_dir / meta["dest_rel"]
-                self._download_file(meta["url"], dest, mid)
+                self._download_file(meta["url"], dest, mid, tmp_path=self._part_path_for(mid, meta))
             elif kind == "tar_bz2":
+                part_arc = self._part_path_for(mid, meta)
+                assert part_arc is not None
                 with tempfile.TemporaryDirectory(prefix="agy_mdl_") as td:
                     arc = Path(td) / "model.tar.bz2"
-                    self._download_file(meta["url"], arc, mid)
+                    self._download_file(meta["url"], arc, mid, tmp_path=part_arc)
                     self._set_job(mid, "extracting", 0.96)
                     ext_dir = Path(td) / "ext"
                     ext_dir.mkdir()
@@ -251,7 +389,6 @@ class ModelDownloader:
                         if stage_dest.exists():
                             shutil.rmtree(stage_dest, ignore_errors=True)
                         raise
-                    # Rename GigaAM model if upstream uses model.int8.onnx under any subfolder
                     if mid == "gigaam" and not (dest / "model.int8.onnx").exists():
                         target_onnx = (dest / "model.int8.onnx").resolve()
                         for cand in dest.rglob("*.int8.onnx"):

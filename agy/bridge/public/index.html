@@ -23,7 +23,7 @@
           <div class="brand-row">
             <span class="brand-title">AgyHub</span>
             <span class="badge edition-badge" id="editionBadge">AGY</span>
-            <span class="ver-pill">v2.3.1</span>
+            <span class="ver-pill">v2.3.2</span>
           </div>
           <div class="actor-inline">
             <span class="live-dot" id="actorDot"></span>
@@ -488,15 +488,26 @@
             <button class="btn ghost" type="button" onclick="testTts()" data-i18n="btn_test_voice">Прослушать</button>
             <button class="btn primary" type="button" onclick="saveSettings()" data-i18n="btn_save">Сохранить</button>
           </div>
+          <div class="small" id="voiceModelWarn" style="display:none;margin-top:4px;color:#fde68a"></div>
           <div class="small muted" id="ttsTestStatus"></div>
 
           <h3 style="margin-top:12px" data-i18n="sec_models">Модели речи</h3>
-          <div class="row">
-            <button class="btn ghost small-btn" type="button" onclick="downloadModels('all_core')" data-i18n="btn_dl_core">Скачать базу</button>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            <button class="btn primary small-btn" type="button" onclick="downloadModels('all_core')" data-i18n="btn_dl_core">База AGY (Whisper + Silero v5)</button>
+            <button class="btn ghost small-btn" type="button" onclick="downloadModels('all_storm_core')" data-i18n="btn_dl_storm">База AGYstorm</button>
             <button class="btn ghost small-btn" type="button" onclick="downloadModels('all_en')" data-i18n="btn_dl_en">+ Англ. голоса</button>
             <button class="btn ghost small-btn" type="button" onclick="loadModels()" data-i18n="btn_refresh">Обновить</button>
           </div>
-          <div class="timeline" id="modelsList" style="max-height:130px"></div>
+          <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px">
+            <strong class="small" data-i18n="sec_models_stt">Распознавание голоса (STT)</strong>
+            <button class="btn ghost small-btn" type="button" onclick="downloadModels('all_stt')" data-i18n="btn_dl_stt">Скачать STT</button>
+          </div>
+          <div class="timeline" id="modelsSttList" style="max-height:145px"></div>
+          <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px">
+            <strong class="small" data-i18n="sec_models_tts">Синтез голоса (TTS)</strong>
+            <button class="btn ghost small-btn" type="button" onclick="downloadModels('all_tts')" data-i18n="btn_dl_tts">Скачать TTS</button>
+          </div>
+          <div class="timeline" id="modelsTtsList" style="max-height:185px"></div>
 
           <h3 style="margin-top:12px" data-i18n="sec_vocab">Словарь STT</h3>
           <div class="form-grid">
@@ -553,7 +564,7 @@
             <h2 data-i18n="sec_updates">Обновления (GitHub)</h2>
             <div class="muted small" data-i18n="upd_hint">Публичный репозиторий или приватный доступ Collaborator</div>
           </div>
-          <span class="badge" id="updCurVer">v2.3.1</span>
+          <span class="badge" id="updCurVer">v2.3.2</span>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -587,7 +598,7 @@
     </section>
 
     <footer class="hub-footer muted small">
-      <span><strong>AgyHub</strong> · Project AGY v2.3.1</span>
+      <span><strong>AgyHub</strong> · Project AGY v2.3.2</span>
       <span id="wsStatusFoot">WS: —</span>
     </footer>
   </div>

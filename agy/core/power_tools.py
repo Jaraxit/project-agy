@@ -445,7 +445,9 @@ def service_ctl(
                 out["process"] = res
             if url.strip():
                 try:
-                    with urllib.request.urlopen(url.strip(), timeout=3) as resp:
+                    from core.ssl_utils import get_ssl_context
+
+                    with urllib.request.urlopen(url.strip(), timeout=3, context=get_ssl_context()) as resp:
                         out["http"] = {"ok": 200 <= resp.status < 400, "status": int(resp.status)}
                 except Exception as exc:
                     out["http"] = {"ok": False, "error": str(exc)[:180]}
@@ -459,7 +461,9 @@ def service_ctl(
             last_err = ""
             while (time.monotonic() - t0) < to_s:
                 try:
-                    with urllib.request.urlopen(url.strip(), timeout=2) as resp:
+                    from core.ssl_utils import get_ssl_context
+
+                    with urllib.request.urlopen(url.strip(), timeout=2, context=get_ssl_context()) as resp:
                         if 200 <= resp.status < 400:
                             return {"ok": True, "ready": True, "status": int(resp.status), "elapsed_s": round(time.monotonic() - t0, 2)}
                 except Exception as exc:

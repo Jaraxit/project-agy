@@ -26,7 +26,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.2"
 DEFAULT_REPO = "Jaraxit/project-agy"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -176,7 +176,9 @@ def check_for_update(
     req = urllib.request.Request(url, headers=_github_headers(eff_token), method="GET")
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        from core.ssl_utils import get_ssl_context
+
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -377,7 +379,9 @@ def apply_update(
         stage_dir = tmp_dir / "extracted"
         stage_dir.mkdir(parents=True, exist_ok=True)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp, open(zip_path, "wb") as out:
+            from core.ssl_utils import get_ssl_context
+
+            with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp, open(zip_path, "wb") as out:
                 shutil.copyfileobj(resp, out)
         except Exception as exc:
             return {"ok": False, "error": f"Ошибка загрузки релиза: {exc}", "method": "zip"}

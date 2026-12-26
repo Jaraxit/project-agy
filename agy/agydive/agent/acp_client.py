@@ -223,7 +223,17 @@ class AgyAcpClient:
         self.needs_system_prompt = True
         self._stderr_tail.clear()
 
-        cmd = [self.agy_path, "acp", "--stdio"]
+        import shutil
+
+        resolved_agy = self.agy_path if os.path.isfile(self.agy_path) else shutil.which(self.agy_path)
+        if not resolved_agy:
+            raise FileNotFoundError(
+                f"Не найден '{self.agy_path}' (Antigravity CLI). "
+                "Установите его в PowerShell: "
+                "irm https://antigravity.google/cli/install.ps1 | iex "
+                "и затем выполните: agy login"
+            )
+        cmd = [resolved_agy, "acp", "--stdio"]
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
