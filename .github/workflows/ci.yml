@@ -14,20 +14,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Compile-check AGY and AGYstorm sources
+      - name: Compile-check unified Project AGY sources
         run: |
-          python -m compileall -q agy agystorm
-      - name: Verify AGYstorm has zero xhigh model defaults
+          python -m compileall -q agy
+      - name: Verify AGYstorm edition profile disables xhigh
         shell: pwsh
         run: |
-          $hits = Get-ChildItem agystorm -Recurse -Filter *.py |
-            Where-Object { $_.Name -notlike "test_*" } |
-            Select-String -Pattern '"gemini-helium-xhigh"|''gemini-helium-xhigh'''
-          if ($hits) {
-            Write-Error "Found forbidden xhigh reference in AGYstorm: $($hits | Out-String)"
-            exit 1
-          }
-          Write-Host "OK: zero xhigh defaults in agystorm/"
+          $env:PYTHONPATH = "agy"
+          python -c "from core.config import ProjectAgyConfig; c = ProjectAgyConfig(); c.apply_edition_profile('agystorm'); assert c.edition == 'agystorm'; assert c.disableXhigh is True; assert c.fallbackModel == ''; assert c.lowSpec is True; assert c.cpuOnly is True; assert c.sttEngine == 'gigaam'; assert c.ttsProvider == 'local_piper'; assert c.voiceName == 'ru_RU-irina-medium'; print('OK: agystorm edition profile verified')"
       - name: Secret hygiene check
         shell: pwsh
         run: |
@@ -39,3 +33,21 @@ jobs:
             }
           }
           Write-Host "OK: no forbidden files present"
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Ensure Android SDK Platform 36
+        run: sdkmanager "platforms;android-36"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.2.1"
+      - name: Build AgyPhone debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon

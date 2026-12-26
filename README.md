@@ -25,16 +25,15 @@
 <a name="english"></a>
 ## English
 
-**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a quiet PC task mode (**`AgyQuickTask`**), a visual computer-use agent with a transparent overlay (**`AgyDive`**), a bidirectional Android phone bridge with real incoming voice calls (**`AgyPhone 2.1.4`**), and a **24-tool MCP server** for **`Antigravity`** inside a **single Windows background process**.
+**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a quiet PC task mode (**`AgyQuickTask`**), a visual computer-use agent with a transparent overlay (**`AgyDive`**), a bidirectional Android phone bridge with real full-screen incoming voice calls (**`AgyPhone 2.2.0`**), and a **24-tool MCP server** for **`Antigravity`** inside a **single Windows codebase and background process**.
 
-**Project AGYstorm** is the lightweight, **CPU-only / Low-spec** sibling edition built for older PCs (target profile: *Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*).
+**Project AGYstorm** is the built-in lightweight **CPU-only / Low-spec** edition (`--edition agystorm`, target profile: *Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*).
 
 ### Repository Layout
 | Folder | Description |
 |---|---|
-| `agy/` | Full **Project AGY** edition (CUDA/RTX Whisper `large-v3` + GigaAM wake, **Silero TTS v5 `baya`**, `Low → Xhigh` escalation, Black `#050507` + Signal Red `#E61C1D`). |
-| `agystorm/` | Lite **Project AGYstorm** edition (CPU-only **GigaAM v3 int8** 3 threads, **Piper Irina** offline TTS, **`Low`-only / zero `xhigh`**, 20 FPS overlay, Black + Red + Purple `#7A14FF`). |
-| `android/` | Unified **AgyPhone 2.1.4** (`versionCode=13`) Kotlin/Jetpack Compose client shared by **both** editions — 3 modes (**`Antigravity` / `AgyQuickTask` / `AgyDive`**), **RU / EN** language switch, **`AGY` / `AGYstorm`** theme switcher, 3 launcher icons (`Default` / `Fancy` / `AGYstorm`), and custom assistant name sync. |
+| `agy/` | **Unified codebase** for both **Project AGY** (default: CUDA/RTX Whisper `large-v3` + GigaAM, **Silero TTS v5**, `Low → Xhigh`, Red `#E61C1D`) and **Project AGYstorm** (`--edition agystorm`: CPU-only **GigaAM v3 int8**, **Piper Irina**, **`Low`-only / zero `xhigh`**, 20 FPS overlay, Purple `#7A14FF`). |
+| `android/` | Unified **AgyPhone 2.2.0** (`versionCode=14`) Kotlin/Jetpack Compose client shared by **both** editions — 3 modes (**`Antigravity` / `AgyQuickTask` / `AgyDive`**), **RU / EN** language switch, **9 offline voices** (RU/EN, female/male), full-screen incoming calls, **`AGY` / `AGYstorm`** theme switcher, 3 launcher icons (`Default` / `Fancy` / `AGYstorm`), and custom assistant name sync. |
 | `pulse-console/` | Optional Antigravity sidecar UI plugin for live activity, log, and diff monitoring. |
 | `docs/assets/` | Clean Control Center screenshots (EN / RU) and launcher icon previews. |
 
@@ -46,10 +45,10 @@
 | Target hardware | Modern PC / RTX GPU (CUDA) | Weak PC / old GPU (i5-2500K, GTX 560 1 GB, CPU-only) |
 | STT engine | `GigaAM v3 int8` wake + `Whisper large-v3` (`cuda/float16`) rescue & commands | `GigaAM v3 int8` ONNX only (`0 MB VRAM`, `3` CPU threads) |
 | Denoiser / VAD | `Silero VAD` + `GTCRN` denoiser | `Silero VAD` (`0.6 MB`), denoiser off by default |
-| Default TTS | **Silero TTS v5 (`baya`)**, `48 kHz` offline CPU (`~350 ms` warm) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
+| Default TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** RU/EN (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
 | Model routing | `gemini-helium-low` → fallback `gemini-helium-xhigh` | **`gemini-helium-low` only** (`xhigh` completely stripped) |
 | Overlay & capture | Red `#E61C1D`, `60 FPS`, `800×450` / `1280×720` dense | Purple `#7A14FF`, `20 FPS`, `640×360` turbo / `960px` dense, no blur |
-| Shared mobile app | **AgyPhone 2.1.4** (`RU / EN`, `AGY` / `AGYstorm` theme) | **AgyPhone 2.1.4** (same APK) |
+| Shared mobile app | **AgyPhone 2.2.0** (`RU / EN`, 9 voices, full-screen calls) | **AgyPhone 2.2.0** (same APK) |
 
 ### Key Capabilities
 - **Customizable Voice Assistant (default: `Nevada`):** Hot-rename to any name from the Control Center or `AgyPhone` (Russian declensions + fuzzy wake match, automatic ACP session reset so the LLM adopts the new name immediately, default `Невада` disabled while renamed).
@@ -69,11 +68,11 @@
    powershell -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"
    agy login
    ```
-3. Install Python dependencies:
-   - Full edition: `cd agy && pip install -r requirements.txt` (includes `torch`, `omegaconf`, `scipy` for Silero TTS v5)
-   - Lite edition: `cd agystorm && pip install -r requirements-storm.txt` (CPU-only, no `torch`, no CUDA, no `edge-tts`)
-4. Place local speech models inside `models/` (`gigaam/`, `vad/`, `piper/`, `vits-piper-ru_RU-irina-medium/` for AGYstorm; `silero` caches `v5_ru.pt` automatically via PyTorch Hub).
-5. Launch via `Start Project AGY.vbs` (or `Start Project AGYstorm.vbs`) — Control Center opens at `http://127.0.0.1:8765`.
+3. Install Python dependencies inside `agy/`:
+   - Full edition: `pip install -r requirements.txt` (includes `torch`, `omegaconf`, `scipy` for Silero TTS v5)
+   - Lite edition: `pip install -r requirements-storm.txt` (CPU-only, no `torch`, no CUDA, no `edge-tts`)
+4. Download speech models on demand from **`http://127.0.0.1:8765/` → Settings → Speech Models** (`all_core` / `all_en`, keeping release zips ~13.5 MB).
+5. Launch via `Start Project AGY.vbs` or `Start Project AGYstorm.vbs` (`--edition agystorm`). For remote access outside home Wi-Fi, click **Start Cloudflare Tunnel** in the **Phone** tab.
 6. Register `mcp/project_agy_mcp.py` in `%USERPROFILE%\.gemini\config\mcp_config.json` and restart Antigravity so all 24 MCP tools load.
 
 ### Building `AgyPhone` (Android)
@@ -88,7 +87,7 @@ gradle assembleRelease --no-daemon
 <a name="third-party-licenses--commercial-use"></a>
 ## Third-Party Licenses & Commercial Use
 
-This repository's own source code (`agy/`, `agystorm/`, `android/`, `pulse-console/`) is licensed under the **[MIT License](LICENSE)**.  
+This repository's own source code (`agy/`, `android/`, `pulse-console/`) is licensed under the **[MIT License](LICENSE)**.  
 However, **external models, CLIs, and cloud services have their own separate licenses and Terms of Service** — verify them before commercial redistribution:
 
 | Component | License / Terms | Commercial Use Note |
@@ -114,16 +113,17 @@ However, **external models, CLIs, and cloud services have their own separate lic
 
 **Project AGYstorm** — облегчённая **CPU-only** версия для слабых ПК (ориентир: *Intel Core i5-2500K, GTX 560 1 ГБ, 12 ГБ DDR3, Windows 10*).
 
-### Что нового в 2.1.4
-- **Смена имени ассистента на лету:** `Nevada` — теперь только имя по умолчанию; при смене имени (из веб-панели или `AgyPhone`) обновляются wake-word с русскими падежами, `hotwords` Whisper, трей, бейджи и выполняется сброс ACP-сессии, чтобы нейронка сразу знала новое имя и не называла себя «Невадой».
-- **`Nevada Silent` → `AgyQuickTask`:** во всех интерфейсах, цепочках (`PHONE → AGYQUICKTASK → AGYDIVE`), трее, оверлее и `AgyPhone` (обычный нетихий режим `Nevada` убран с телефона).
-- **Чистая веб-панель `http://127.0.0.1:8765/` + `RU / EN`:** убрано лишнее, 3 карточки режимов (`Antigravity` / `AgyQuickTask` / `AgyDive`), мгновенное переключение **RU / EN** в шапке.
-- **`AgyPhone 2.1.4` (`code 13`):** добавлен английский язык **`RU / EN`**, оставлены 3 режима без приписки «тихий», синхронизация имени ассистента, красный акцент `AgyDive` (`#E61C1D`).
+### Что нового в 2.2.0
+- **Единая кодовая база `AGY` + `AGYstorm`:** лёгкая CPU-версия теперь запускается через `--edition agystorm` (`Start Project AGYstorm.vbs`) с нулевым `xhigh` и фиолетовым акцентом `#7A14FF`.
+- **9 оффлайн-голосов (RU / EN, женские и мужские):** `Silero TTS v5` (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + `Piper` (`irina`, `dmitri`, `amy EN`, `ryan EN`); авто-роутинг английского текста и нейтральные глаголы в ответах.
+- **Лёгкие установщики (~13.5 МБ) и докачка моделей:** в **Настройки → Модели речи** добавлены кнопки `Скачать базу` и `+ Англ. голоса` (`core/models_downloader.py`).
+- **1-клик Cloudflare Tunnel:** кнопка **Включить** во вкладке **Телефон** для доступа к ПК вне дома (`core/tunnel.py`).
+- **Быстрый wake word (~340 мс) и звонки `AgyPhone 2.2.0` (`code 14`):** втрое более быстрая реакция на вызов, полноэкранные входящие звонки на Android 12–15 (`MODE_BACKGROUND_ACTIVITY_START_ALLOWED` + предупреждение `overlay`) и обязательное срочное сообщение в чат при сбросе или пропуске вызова.
+- **CI:** добавлен job `android-build` в GitHub Actions (сборка debug APK).
 
 ### Структура репозитория
-- `agy/` — основная версия **Project AGY** (CUDA/RTX `Whisper large-v3` + `GigaAM`, `Silero TTS v5 baya`, `Low → Xhigh`, чёрный + красный `#E61C1D`).
-- `agystorm/` — лёгкая версия **Project AGYstorm** (только CPU `GigaAM v3 int8`, `Piper Irina` оффлайн, только `Low` без `xhigh`, оверлей 20 FPS, чёрный + красный + `#7A14FF`).
-- `android/` — исходники единого клиента **AgyPhone 2.1.4** (`code 13`).
+- `agy/` — единая кодовая база для **Project AGY** и **Project AGYstorm** (`--edition agystorm`).
+- `android/` — исходники единого клиента **AgyPhone 2.2.0** (`code 14`).
 - `pulse-console/` — опциональная боковая панель мониторинга активности, логов и diff-ов Antigravity.
 
 > **Важно:** веса моделей (`models/`), пользовательские данные (`data/`), ключи подписи (`*.jks`, `keystore.properties`) и zip-архивы в Git не хранятся. Подписанный `AgyPhone.apk` прикладывается к [GitHub Releases](../../releases).
@@ -135,10 +135,11 @@ However, **external models, CLIs, and cloud services have their own separate lic
    powershell -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"
    agy login
    ```
-3. Поставьте зависимости: `agy/requirements.txt` (для `AGY`) или `agystorm/requirements-storm.txt` (для `AGYstorm`, без `torch`, CUDA и `edge-tts`).
-4. При обновлении сохраните `data/config.json`, `data/personal_vocab.json`, `data/history.json`, `data/tasks.json`.
-5. Запуск: `Start Project AGY.vbs` или `Start Project AGYstorm.vbs` (панель управления: `http://127.0.0.1:8765`).
-6. Подключите `mcp/project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json` и перезапустите Antigravity.
+3. Поставьте зависимости внутри `agy/`: `requirements.txt` (для `AGY`) или `requirements-storm.txt` (для `AGYstorm`, без `torch` и CUDA).
+4. Докачайте нужные модели речи в `http://127.0.0.1:8765/` → **Настройки → Модели речи**.
+5. При обновлении сохраните `data/config.json`, `data/personal_vocab.json`, `data/history.json`, `data/tasks.json`.
+6. Запуск: `Start Project AGY.vbs` или `Start Project AGYstorm.vbs` (`--edition agystorm`).
+7. Подключите `mcp/project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json` и перезапустите Antigravity.
 
 ### Лицензия и сторонние компоненты
 Исходный код этого репозитория распространяется по лицензии [MIT](LICENSE). **Внешние модели и сервисы имеют свои лицензии:** `Silero TTS v5_ru` — строго **CC BY-NC 4.0** (некоммерческая), модель `Piper ru_RU-irina-medium` помечена как `Unknown` (на базе RHVoice), а потребительский сервис Microsoft Edge (`edge-tts`) не предназначен для коммерческого использования. Подробная таблица приведена выше в разделе [Third-Party Licenses & Commercial Use](#third-party-licenses--commercial-use).

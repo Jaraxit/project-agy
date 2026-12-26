@@ -233,6 +233,12 @@ class AgyDiveController:
             app_cfg = self.config.to_app_config(overlay_enabled_override=overlay_enabled)
         elif config is not None and (hasattr(config, "voiceModel") or hasattr(config, "disableXhigh")):
             # Propagate ProjectAgyConfig settings cleanly instead of silently ignoring them!
+            theme_name = str(getattr(config, "theme", getattr(config, "edition", "agy")) or "agy")
+            try:
+                from .overlay.theme import set_overlay_theme
+                set_overlay_theme(theme_name)
+            except Exception:
+                pass
             disable_xhigh = bool(getattr(config, "disableXhigh", getattr(config, "disable_xhigh", False)))
             low_spec = bool(getattr(config, "lowSpec", getattr(config, "low_spec", False)))
             primary = str(getattr(config, "voiceModel", getattr(config, "voice_model", "gemini-helium-low")) or "gemini-helium-low")

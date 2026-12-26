@@ -4,6 +4,34 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.0] - 2026-12-26
+
+### Added
+- **Unified Codebase (`Project AGY` + `Project AGYstorm`):**
+  - Added `--edition {agy,agystorm}` CLI option in `project_agy.py`, `apply_edition_profile(edition)` in `core/config.py`, and dynamic `set_overlay_theme()` (`#E61C1D` red vs `#7A14FF` purple) in `agydive/overlay/theme.py` & `agydive/facade.py`.
+  - Added `Start Project AGYstorm.bat`, `Start Project AGYstorm.vbs`, `Stop Project AGYstorm.bat`, and `requirements-storm.txt` inside the single codebase; removed the duplicate `agystorm/` directory.
+- **On-Demand Speech Model Downloader (`core/models_downloader.py`):**
+  - Download `silero_vad`, `gigaam`, `ru_RU-irina-medium`, `ru_RU-dmitri-medium`, `en_US-amy-medium`, `en_US-ryan-medium`, `silero_v5_ru`, or bulk groups (`all_core`, `all_en`) with safe tar extraction and `/api/models` + `/api/models/download` endpoints.
+  - Added **Speech Models** UI inside Control Center **Settings → Voice**, shrinking all 4 release archives to **~13.5 MB** (excluding `models/`).
+- **1-Click Cloudflare Tunnel (`core/tunnel.py`):**
+  - Auto-downloads official `cloudflared-windows-amd64.exe` into `%LOCALAPPDATA%\Project AGY\bin\`, exposes `/api/tunnel`, `/api/tunnel/start`, `/api/tunnel/stop`, stops cleanly on daemon exit, and adds a toggle button inside Control Center **Phone** tab for outside-home `AgyPhone` access.
+- **English & Male Offline Voices (9 total):**
+  - `Silero v5_ru`: `baya`, `kseniya`, `xenia`, **`aidar`**, **`eugene`**.
+  - `Piper`: `ru_RU-irina-medium`, **`ru_RU-dmitri-medium`**, **`en_US-amy-medium`**, **`en_US-ryan-medium`** (multi-folder discovery + dynamic Piper reload + auto-routing English text away from Russian-only Silero).
+  - Updated `nevada/brain.py` responses to gender-neutral Russian phrasing.
+- **CI (`android-build`):** Added GitHub Actions job building `AgyPhone` debug APK with JDK 21, Android SDK 36, and Gradle 9.2.1; updated `python-check` to test `apply_edition_profile('agystorm')`.
+
+### Changed
+- **Faster Wake-Word Reaction:** Added `wake_end_silence_ms = 340.0` in `voice/engine.py` (while keeping `950.0 ms` pause tolerance for active commands) — ~3× faster chime response after saying the wake word.
+- **`AgyPhone 2.2.0` (`versionCode=14`):** Added all 9 RU/EN female/male voices and updated footer branding.
+
+### Fixed
+- **Full-Screen Incoming Calls on Android 12–15:** Added `ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED` on API 34+ and `FLAG_ACTIVITY_REORDER_TO_FRONT` in `BridgeConnectionService.kt`, and surfaced `"overlay"` permission warnings in `MainActivity.kt`.
+- **Declined / Missed Call Notifications:** Both `decline_incoming_call()` and `_ring_timeout()` in `bridge/call_manager.py` now leave an urgent message with full actor chain context so declined/ignored calls trigger a chat message and Android notification.
+- **Focus-Flaky Tk Test:** Updated `bridge/test_bridge.py` to skip only the Tk `<Double-Button-1>` subcheck when the OS denies foreground focus (keeping Win32 `WM_LBUTTONDBLCLK` strict).
+
+---
+
 ## [2.1.4] - 2026-12-26
 
 ### Removed

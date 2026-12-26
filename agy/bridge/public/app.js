@@ -111,6 +111,17 @@
       err_prefix: "Ошибка",
       mic_prompt: "Введи реплику:",
       voice_sent: "Реплика отправлена",
+      sec_models: "Модели речи",
+      btn_dl_core: "Скачать базу",
+      btn_dl_en: "+ Англ. голоса",
+      mdl_ok: "Установлена",
+      mdl_dl: "Скачать",
+      tunnel_title: "Внешний доступ (Cloudflare)",
+      tunnel_off: "Выключен (только дома / VPN)",
+      tunnel_starting: "Запускаю туннель...",
+      tunnel_downloading: "Скачиваю cloudflared...",
+      btn_tunnel_on: "Включить",
+      btn_tunnel_off: "Выкл",
     },
     en: {
       ready_sub: "Ready for commands",
@@ -219,6 +230,17 @@
       err_prefix: "Error",
       mic_prompt: "Enter message:",
       voice_sent: "Speech sent",
+      sec_models: "Speech models",
+      btn_dl_core: "Download core",
+      btn_dl_en: "+ EN voices",
+      mdl_ok: "Installed",
+      mdl_dl: "Download",
+      tunnel_title: "Remote access (Cloudflare)",
+      tunnel_off: "Off (LAN / VPN only)",
+      tunnel_starting: "Starting tunnel...",
+      tunnel_downloading: "Downloading cloudflared...",
+      btn_tunnel_on: "Enable",
+      btn_tunnel_off: "Off",
     },
   };
 
@@ -313,9 +335,9 @@
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${id}`));
     if (id === "agydive") { refreshScreenshot(); loadTimelapses(); }
-    if (id === "settings") loadVocab();
+    if (id === "settings") { loadVocab(); loadModels(); }
     if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); }
-    if (id === "phone") refreshQr();
+    if (id === "phone") { refreshQr(); loadTunnel(); }
   };
 
   window.previewTheme = function (val) {
@@ -563,6 +585,9 @@
         applyConfigToUi(d.serverInfo, d.serverInfo?.availableVoices);
       } else if (d.type === "timers_updated") {
         renderTimers(d.timers || []);
+      } else if (d.type === "tunnel_updated") {
+        renderTunnel(d.tunnel);
+        refreshQr();
       } else if (d.type === "pending_queue_updated") {
         const badge = document.getElementById("statusSummary");
         if (badge) badge.textContent = t("queue_lbl", d.count ?? 0);
@@ -1000,6 +1025,98 @@
     await window.vocabOp("learn_correction", { wrong: w.value.trim(), right: r.value.trim() });
     w.value = "";
     r.value = "";
+  };
+
+  function renderTunnel(st) {
+    const txt = document.getElementById("tunnelStatusText");
+    const onBtn = document.getElementById("tunnelStartBtn");
+    const offBtn = document.getElementById("tunnelStopBtn");
+    if (!txt || !st) return;
+    if (st.running && st.url) {
+      txt.textContent = st.url;
+      if (onBtn) onBtn.style.display = "none";
+      if (offBtn) offBtn.style.display = "inline-flex";
+    } else if (st.state === "downloading") {
+      txt.textContent = t("tunnel_downloading");
+      if (onBtn) onBtn.style.display = "none";
+      if (offBtn) offBtn.style.display = "inline-flex";
+    } else if (st.state === "starting") {
+      txt.textContent = t("tunnel_starting");
+      if (onBtn) onBtn.style.display = "none";
+      if (offBtn) offBtn.style.display = "inline-flex";
+    } else if (st.state === "error") {
+      txt.textContent = `${t("err_prefix")}: ${st.error || ""}`;
+      if (onBtn) onBtn.style.display = "inline-flex";
+      if (offBtn) offBtn.style.display = "none";
+    } else {
+      txt.textContent = t("tunnel_off");
+      if (onBtn) onBtn.style.display = "inline-flex";
+      if (offBtn) offBtn.style.display = "none";
+    }
+  }
+
+  window.loadTunnel = async function () {
+    const res = await fetch("/api/tunnel" + authQuery(), { headers: authHeaders() });
+    if (res.ok) renderTunnel(await res.json());
+  };
+
+  window.startTunnel = async function () {
+    await fetch("/api/tunnel/start" + authQuery(), { method: "POST", headers: authHeaders() });
+    loadTunnel();
+    const poll = setInterval(async () => {
+      const res = await fetch("/api/tunnel" + authQuery(), { headers: authHeaders() });
+      if (!res.ok) { clearInterval(poll); return; }
+      const st = await res.json();
+      renderTunnel(st);
+      if (st.running || st.state === "error" || st.state === "stopped") {
+        clearInterval(poll);
+        if (st.running) refreshQr();
+      }
+    }, 1500);
+  };
+
+  window.stopTunnel = async function () {
+    await fetch("/api/tunnel/stop" + authQuery(), { method: "POST", headers: authHeaders() });
+    loadTunnel();
+    refreshQr();
+  };
+
+  function renderModels(d) {
+    const el = document.getElementById("modelsList");
+    if (!el || !d) return;
+    el.innerHTML = "";
+    (d.items || []).forEach((it) => {
+      const row = document.createElement("div");
+      row.className = "tl-item";
+      const right = it.installed
+        ? `<span class="badge">${esc(t("mdl_ok"))}</span>`
+        : it.state === "downloading" || it.state === "extracting"
+        ? `<span class="badge">${Math.round((it.progress || 0) * 100)}%</span>`
+        : `<button class="btn ghost small-btn" type="button" onclick="downloadModels('${esc(it.id)}')">${esc(t("mdl_dl"))}</button>`;
+      row.innerHTML = `<div><strong>${esc(it.label)}</strong>${it.error ? `<div class="muted small">${esc(it.error)}</div>` : ""}</div>${right}`;
+      el.appendChild(row);
+    });
+  }
+
+  window.loadModels = async function () {
+    const res = await fetch("/api/models" + authQuery(), { headers: authHeaders() });
+    if (res.ok) renderModels(await res.json());
+  };
+
+  window.downloadModels = async function (id) {
+    const res = await fetch("/api/models/download" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ id }),
+    });
+    if (res.ok) renderModels((await res.json()).status);
+    const poll = setInterval(async () => {
+      const r = await fetch("/api/models" + authQuery(), { headers: authHeaders() });
+      if (!r.ok) { clearInterval(poll); return; }
+      const d = await r.json();
+      renderModels(d);
+      if (!(d.items || []).some((x) => x.state === "downloading" || x.state === "extracting")) clearInterval(poll);
+    }, 1200);
   };
 
   loadStatus();

@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
                 )
                 val needsFix = readiness.any {
                     it.fixable && it.level != ReadinessLevel.OK &&
-                        it.id in setOf("notifications", "fullscreen", "battery", "mic", "dnd")
+                        it.id in setOf("notifications", "fullscreen", "overlay", "battery", "mic", "dnd")
                 }
 
                 if (activeCall.phase != CallPhase.IDLE && activeCall.phase != CallPhase.RINGING_INCOMING) {

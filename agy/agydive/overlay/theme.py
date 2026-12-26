@@ -145,6 +145,19 @@ ACTOR_COLORS: dict[str, RGB] = {
     "agydive": (0xE6, 0x1C, 0x1D),       # #E61C1D signal red (matches AGY icon)
 }
 
+
+def set_overlay_theme(theme_name: str) -> str:
+    """Switch live overlay accent palette between ``agy`` (red) and ``agystorm`` (purple)."""
+    global DIVE_THEME
+    is_storm = str(theme_name or "agy").strip().lower() in ("agystorm", "storm", "agy_storm", "agy-storm")
+    if is_storm:
+        DIVE_THEME = STORM_THEME
+        ACTOR_COLORS["agydive"] = (0x7A, 0x14, 0xFF)
+        return "agystorm"
+    DIVE_THEME = Theme()
+    ACTOR_COLORS["agydive"] = (0xE6, 0x1C, 0x1D)
+    return "agy"
+
 ACTOR_LABELS: dict[str, str] = {
     "antigravity": "ANTIGRAVITY",
     "nevada": "NEVADA",

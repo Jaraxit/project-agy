@@ -1050,7 +1050,7 @@ class TestNevadaController(unittest.TestCase):
             self.assertIn("нет", rm_miss["reply"].lower())
 
             rm = ctrl.handle_command("удали из словаря латяо", source="voice", silent=True)
-            self.assertIn("Удалила", rm["reply"])
+            self.assertIn("удалено", rm["reply"].lower())
             self.assertEqual(vocab.words, [])
         finally:
             ctrl.stop()

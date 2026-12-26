@@ -249,6 +249,14 @@
           </div>
           <div class="small muted" id="ttsTestStatus"></div>
 
+          <h3 style="margin-top:12px" data-i18n="sec_models">Модели речи</h3>
+          <div class="row">
+            <button class="btn ghost small-btn" type="button" onclick="downloadModels('all_core')" data-i18n="btn_dl_core">Скачать базу</button>
+            <button class="btn ghost small-btn" type="button" onclick="downloadModels('all_en')" data-i18n="btn_dl_en">+ Англ. голоса</button>
+            <button class="btn ghost small-btn" type="button" onclick="loadModels()" data-i18n="btn_refresh">Обновить</button>
+          </div>
+          <div class="timeline" id="modelsList" style="max-height:130px"></div>
+
           <h3 style="margin-top:12px" data-i18n="sec_vocab">Словарь STT</h3>
           <div class="form-grid">
             <div class="row nowrap">
@@ -295,6 +303,16 @@
           <div class="row nowrap">
             <div class="mono" id="pairManualText" style="flex:1">—</div>
             <button class="btn ghost small-btn" type="button" onclick="copyLanUrl()" data-i18n="btn_copy">Копировать</button>
+          </div>
+          <div class="toggle-row" style="margin-top:6px">
+            <span>
+              <strong data-i18n="tunnel_title">Внешний доступ (Cloudflare)</strong>
+              <small id="tunnelStatusText" data-i18n="tunnel_off">Выключен</small>
+            </span>
+            <div class="row">
+              <button class="btn primary small-btn" id="tunnelStartBtn" type="button" onclick="startTunnel()" data-i18n="btn_tunnel_on">Включить</button>
+              <button class="btn danger small-btn" id="tunnelStopBtn" type="button" onclick="stopTunnel()" style="display:none" data-i18n="btn_tunnel_off">Выкл</button>
+            </div>
           </div>
         </div>
 

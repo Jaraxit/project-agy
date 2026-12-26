@@ -80,6 +80,7 @@ class VoiceConfig:
     partial_interval_ms: float = 560.0
     min_partial_audio_ms: float = 360.0
     end_silence_ms: float = 950.0
+    wake_end_silence_ms: float = 340.0
     pre_roll_ms: float = 520.0
     min_speech_ms: float = 160.0
     energy_threshold: float = 0.007
@@ -833,6 +834,12 @@ class UnifiedVoiceEngine:
         self._residual = data[pos:].copy()
 
     def _handle_frame(self, frame: np.ndarray) -> None:
+        # Fast wake reaction (~340 ms vs ~950 ms) while keeping full pause tolerance for active commands.
+        self.vad.config.end_silence_ms = (
+            float(self.config.wake_end_silence_ms)
+            if self._need_wake_gate()
+            else float(self.config.end_silence_ms)
+        )
         if self._mode == "ptt":
             rms = float(np.sqrt(np.mean(frame * frame))) if frame.size else 0.0
             level = self.vad._update_level(rms)

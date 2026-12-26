@@ -260,10 +260,11 @@ def resolve_whisper_model(requested: str = "auto", device: str = "cuda") -> tupl
 
 def discover_local_piper_assets(
     models_dir: str | os.PathLike[str] | None = None,
+    voice_name: str | None = None,
 ) -> dict[str, str] | None:
-    """Locate local espeak-ng.dll + Russian Piper ONNX model under `models_dir`.
+    """Locate local espeak-ng.dll + Piper ONNX voice under ``models_dir``.
 
-    Never falls back to any external project directory.
+    Supports multiple installed ``vits-piper-<voice>`` folders (RU/EN, male/female).
     """
     candidates: list[Path] = []
     if models_dir:
@@ -274,6 +275,20 @@ def discover_local_piper_assets(
             candidates.append(Path(env_val).expanduser().resolve())
     candidates.append(DEFAULT_MODELS_DIR)
 
+    preferred_voices: list[str] = []
+    if voice_name:
+        v_clean = str(voice_name).strip().replace("ru-RU-", "ru_RU-").replace("en-US-", "en_US-")
+        for prefix in ("piper:", "local_piper:"):
+            if v_clean.lower().startswith(prefix):
+                v_clean = v_clean[len(prefix):]
+        preferred_voices.append(v_clean)
+    preferred_voices.extend([
+        "ru_RU-irina-medium",
+        "ru_RU-dmitri-medium",
+        "en_US-amy-medium",
+        "en_US-ryan-medium",
+    ])
+
     seen: set[str] = set()
     for base in candidates:
         key = str(base).lower()
@@ -281,26 +296,36 @@ def discover_local_piper_assets(
             continue
         seen.add(key)
         piper_dir = base / "piper"
-        dmitri_dir = base / "vits-piper-ru_RU-dmitri-medium"
         espeak_dll = piper_dir / "espeak-ng.dll"
         espeak_data = piper_dir / "espeak-ng-data"
-        onnx_path = dmitri_dir / "ru_RU-dmitri-medium.onnx"
-        tokens_path = dmitri_dir / "tokens.txt"
-        if (
-            espeak_dll.is_file()
-            and espeak_data.is_dir()
-            and onnx_path.is_file()
-            and tokens_path.is_file()
-        ):
-            return {
-                "models_dir": str(base),
-                "piper_dir": str(piper_dir),
-                "espeak_dll": str(espeak_dll),
-                "model_dir": str(dmitri_dir),
-                "onnx_path": str(onnx_path),
-                "tokens_path": str(tokens_path),
-                "voice": "ru-RU-dmitri-medium",
-            }
+        if not (espeak_dll.is_file() and espeak_data.is_dir()):
+            continue
+        # Check preferred voice folders first, then any vits-piper-* directory
+        checked: set[str] = set()
+        dirs_to_try: list[tuple[str, Path]] = []
+        for vn in preferred_voices:
+            if vn not in checked:
+                checked.add(vn)
+                dirs_to_try.append((vn, base / f"vits-piper-{vn}"))
+        for d in sorted(base.glob("vits-piper-*")):
+            if d.is_dir():
+                vn = d.name.removeprefix("vits-piper-")
+                if vn not in checked:
+                    checked.add(vn)
+                    dirs_to_try.append((vn, d))
+        for vn, vdir in dirs_to_try:
+            onnx_path = vdir / f"{vn}.onnx"
+            tokens_path = vdir / "tokens.txt"
+            if onnx_path.is_file() and tokens_path.is_file():
+                return {
+                    "models_dir": str(base),
+                    "piper_dir": str(piper_dir),
+                    "espeak_dll": str(espeak_dll),
+                    "model_dir": str(vdir),
+                    "onnx_path": str(onnx_path),
+                    "tokens_path": str(tokens_path),
+                    "voice": vn,
+                }
     return None
 
 

@@ -36,11 +36,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _TIMELAPSE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(mp4|gif)$", re.IGNORECASE)
 
 AVAILABLE_VOICES = [
-    {"id": "baya", "label": "Бая (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
-    {"id": "kseniya", "label": "Ксения (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
-    {"id": "xenia", "label": "Xenia (Silero v5 RU, оффлайн)", "lang": "ru-RU"},
-    {"id": "ru_RU-irina-medium", "label": "Ирина (Piper RU, оффлайн / AGYstorm)", "lang": "ru-RU"},
-    {"id": "ru_RU-dmitri-medium", "label": "Дмитрий (Piper RU, оффлайн)", "lang": "ru-RU"},
+    {"id": "baya", "label": "Бая (Silero v5 RU · жен.)", "lang": "ru-RU"},
+    {"id": "kseniya", "label": "Ксения (Silero v5 RU · жен.)", "lang": "ru-RU"},
+    {"id": "xenia", "label": "Xenia (Silero v5 RU · жен.)", "lang": "ru-RU"},
+    {"id": "aidar", "label": "Айдар (Silero v5 RU · муж.)", "lang": "ru-RU"},
+    {"id": "eugene", "label": "Евгений (Silero v5 RU · муж.)", "lang": "ru-RU"},
+    {"id": "ru_RU-irina-medium", "label": "Ирина (Piper RU · жен.)", "lang": "ru-RU"},
+    {"id": "ru_RU-dmitri-medium", "label": "Дмитрий (Piper RU · муж.)", "lang": "ru-RU"},
+    {"id": "en_US-amy-medium", "label": "Amy (Piper EN · female)", "lang": "en-US"},
+    {"id": "en_US-ryan-medium", "label": "Ryan (Piper EN · male)", "lang": "en-US"},
 ]
 
 
@@ -343,6 +347,12 @@ class BridgeServer:
 
         self.storage = BridgeStorage(history_path=history_path, tasks_path=tasks_path)
         self.pc = FastPCController(agydive=agydive, screenshots_dir=screenshots_dir)
+        from core.models_downloader import ModelDownloader
+        from core.tunnel import CloudflareTunnelManager
+
+        models_dir = Path(getattr(paths, "MODELS_DIR", None) or (PROJECT_ROOT / "models"))
+        self.models_dl = ModelDownloader(models_dir)
+        self.tunnel = CloudflareTunnelManager(local_port=self.port, on_url=self._on_tunnel_url)
 
         self.clients: Dict[str, _ClientConn] = {}
         self._active_chat_job: Optional[AgyJob] = None
@@ -1298,6 +1308,13 @@ class BridgeServer:
                     self.voice.pause_wake(not bool(_cfg_get(self.config, "wake_enabled", default=True)))
                 except Exception:
                     pass
+            if "voice_name" in changed_keys:
+                vn = str(_cfg_get(self.config, "voice_name", "voiceName", "") or "")
+                if vn.startswith(("ru_RU-", "en_US-")) and hasattr(self, "models_dl"):
+                    try:
+                        self.models_dl.start_download(vn)
+                    except Exception:
+                        pass
             if "assistant_name" in changed_keys and hasattr(self.voice, "set_assistant_name"):
                 try:
                     self.voice.set_assistant_name(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada"))
@@ -1387,6 +1404,11 @@ class BridgeServer:
             Route("/api/timers", self._route_timers_get, methods=["GET"]),
             Route("/api/timers", self._route_timers_post, methods=["POST"]),
             Route("/api/timers/{timer_id}", self._route_timers_delete, methods=["DELETE"]),
+            Route("/api/models", self._route_models_get, methods=["GET"]),
+            Route("/api/models/download", self._route_models_download, methods=["POST"]),
+            Route("/api/tunnel", self._route_tunnel_get, methods=["GET"]),
+            Route("/api/tunnel/start", self._route_tunnel_start, methods=["POST"]),
+            Route("/api/tunnel/stop", self._route_tunnel_stop, methods=["POST"]),
             Route("/api/pc/{action}", self._route_pc_action, methods=["POST"]),
             WebSocketRoute("/ws", self._ws_endpoint),
         ]
@@ -2688,7 +2710,46 @@ class BridgeServer:
         self._thread.start()
         self._started.wait(timeout=wait_timeout)
 
+    def _on_tunnel_url(self, url: str) -> None:
+        if self.config is not None:
+            _cfg_set(self.config, "public_url", url, "publicUrl")
+            _cfg_save(self.config)
+        self.broadcast_threadsafe({"type": "tunnel_updated", "tunnel": self.tunnel.status(), "publicUrl": url})
+
+    async def _route_models_get(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(self.models_dl.status())
+
+    async def _route_models_download(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        mid = str(data.get("id") or data.get("model") or "").strip()
+        res = self.models_dl.start_download(mid)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+    async def _route_tunnel_get(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(self.tunnel.status())
+
+    async def _route_tunnel_start(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(self.tunnel.start())
+
+    async def _route_tunnel_stop(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(self.tunnel.stop())
+
     def stop(self, timeout: float = 5.0) -> None:
+        if hasattr(self, "tunnel") and self.tunnel is not None:
+            try:
+                self.tunnel.stop()
+            except Exception:
+                pass
         if self._uvicorn_server is not None:
             self._uvicorn_server.should_exit = True
         if self._thread is not None and self._thread.is_alive():

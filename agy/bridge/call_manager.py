@@ -305,6 +305,8 @@ class CallManager:
             "endedAt": _now_ms(),
             "transcript": call.transcript,
         }
+        if call.state == "ringing" and status in ("missed", "declined", "replaced", "timeout"):
+            pass
         self.storage.add_call_summary(entry)
         await self.broadcast_all({"type": "call_history_updated", "call": entry})
         await self.on_presence_changed()
@@ -637,8 +639,8 @@ class CallManager:
                     await self.finalize_active_call("missed", "Нет ответа")
                     self.record_message(
                         role="agent",
-                        sender=f"{actor.title()} (пропущенный звонок)",
-                        text=f"📵 Пропущенный звонок: {opening}",
+                        sender=f"{actor.upper()} (пропущенный звонок)",
+                        text=f"📵 Пропущенный звонок — хотел сказать: {opening}\nОтветь здесь, когда будет удобно.",
                         urgent=True,
                         actor=actor,
                         parent=parent,
@@ -733,14 +735,20 @@ class CallManager:
         self.storage.ack_pending([call.call_id])
         missed = call.opening_message or call.reason
         actor = call.actor
+        parent = call.parent
+        silent = call.silent
+        chain_label = f"{parent.upper()} → {actor.upper()}" if parent else actor.upper()
         await self.finalize_active_call("declined", "Звонок отклонён пользователем")
         if missed:
             self.record_message(
                 role="agent",
-                sender=f"{actor.title()} (пропущенный звонок)",
-                text=f"📵 Я звонил: {missed}",
+                sender=f"{chain_label} (отклонённый звонок)",
+                text=f"📵 Вызов отклонён — хотел сказать: {missed}\nОтветь здесь, когда будет удобно.",
                 urgent=True,
                 actor=actor,
+                parent=parent,
+                silent=silent,
+                chain_label=chain_label,
             )
         return True
 

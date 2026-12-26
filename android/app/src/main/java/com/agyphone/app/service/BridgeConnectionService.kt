@@ -1,6 +1,7 @@
 package com.agyphone.app.service
 
 import android.Manifest
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -1183,14 +1184,22 @@ class BridgeConnectionService : Service() {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 )
                 putExtra("callId", callId)
                 putExtra("reason", reason)
                 putExtra("actor", actor.wireId)
                 putExtra("chainLabel", effectiveChain)
             }
-            startActivity(actIntent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                    .toBundle()
+                startActivity(actIntent, opts)
+            } else {
+                startActivity(actIntent)
+            }
         } catch (_: Exception) {
         }
     }
@@ -1573,18 +1582,37 @@ class BridgeConnectionService : Service() {
         actor: ActorId,
         chainLabel: String
     ) {
-        val fullScreenIntent = PendingIntent.getActivity(
-            this,
-            200,
-            Intent(this, IncomingCallActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra("callId", callId)
-                putExtra("reason", reason)
-                putExtra("actor", actor.wireId)
-                putExtra("chainLabel", chainLabel)
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+        val fsIntent = Intent(this, IncomingCallActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+            putExtra("callId", callId)
+            putExtra("reason", reason)
+            putExtra("actor", actor.wireId)
+            putExtra("chainLabel", chainLabel)
+        }
+        val fullScreenIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val opts = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                .toBundle()
+            PendingIntent.getActivity(
+                this,
+                200,
+                fsIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                opts
+            )
+        } else {
+            PendingIntent.getActivity(
+                this,
+                200,
+                fsIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+        }
 
         val acceptPending = PendingIntent.getBroadcast(
             this,

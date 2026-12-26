@@ -351,16 +351,21 @@ class UnifiedTTS:
     # Backend 1: Local offline sherpa_onnx + Piper Dmitri
     # ------------------------------------------------------------------
 
-    def _ensure_piper_loaded(self) -> bool:
+    def _ensure_piper_loaded(self, voice_name: str | None = None) -> bool:
         global _ESPEAK_LIB
         with self._piper_lock:
-            if self._piper_engine is not None and self._piper_espeak is not None:
-                return True
-            self._piper_error = ""
-            assets = discover_local_piper_assets(self.config.models_dir)
+            assets = discover_local_piper_assets(self.config.models_dir, voice_name=voice_name or self._voice)
             if not assets:
                 self._piper_error = "Local Piper assets not found under models/"
                 return False
+            if (
+                self._piper_engine is not None
+                and self._piper_espeak is not None
+                and self._piper_assets
+                and self._piper_assets.get("onnx_path") == assets.get("onnx_path")
+            ):
+                return True
+            self._piper_error = ""
             try:
                 import sherpa_onnx
             except Exception as exc:
@@ -412,12 +417,12 @@ class UnifiedTTS:
                 return False
 
     def _synthesize_piper(self, text: str, *, voice: str, rate: str) -> SynthesizedAudio:
-        if not self._ensure_piper_loaded():
+        if not self._ensure_piper_loaded(voice_name=voice):
             raise RuntimeError(self._piper_error or "Local Piper unavailable")
         import sherpa_onnx
 
-        # Honor explicit English voice request or English text
-        lang = "en" if (voice.lower().startswith("en") or self._detect_lang_code(text) == "en") else "ru"
+        active_voice = (self._piper_assets or {}).get("voice", voice or "ru_RU-irina-medium")
+        lang = "en" if (active_voice.lower().startswith("en") or self._detect_lang_code(text) == "en") else "ru"
         speed = rate_to_speed_factor(rate, default=1.0)
         raw_parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()] or [text]
 
@@ -440,7 +445,7 @@ class UnifiedTTS:
                         sentences.append([ord(c) for c in joined])
             if not sentences:
                 return SynthesizedAudio(
-                    np.zeros(0, dtype=np.float32), 22050, "local_piper", 0.0, 0.0, text, "ru-RU-dmitri-medium", rate
+                    np.zeros(0, dtype=np.float32), 22050, "local_piper", 0.0, 0.0, text, active_voice, rate
                 )
             gcfg = sherpa_onnx.GenerationConfig()
             gcfg.sid = 0
@@ -451,7 +456,7 @@ class UnifiedTTS:
         samples = np.asarray(audio.samples, dtype=np.float32)
         sr = int(audio.sample_rate)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return SynthesizedAudio(samples, sr, "local_piper", elapsed_ms, 0.0, text, "ru-RU-dmitri-medium", rate)
+        return SynthesizedAudio(samples, sr, "local_piper", elapsed_ms, 0.0, text, active_voice, rate)
 
     # ------------------------------------------------------------------
     # Backend 2: Offline Silero TTS v5_ru (CPU, 48 kHz)
@@ -579,10 +584,14 @@ class UnifiedTTS:
             return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, "none", 0.0, 0.0, "", use_voice, use_rate)
 
         req = self._normalize_provider(provider or self._provider)
+        is_en_req = use_voice.lower().startswith("en_") or use_voice.lower().startswith("en-") or self._detect_lang_code(cleaned) == "en"
         if req == "silero":
-            chain = ["silero", "local_piper", "sapi"]
+            # Silero v5_ru is Russian-only; route English requests cleanly to English Piper/SAPI!
+            chain = ["local_piper", "sapi"] if is_en_req else ["silero", "local_piper", "sapi"]
         elif req == "auto":
-            if use_voice.lower().startswith("silero") or use_voice.lower() in ("baya", "kseniya", "xenia", "aidar", "eugene"):
+            if is_en_req:
+                chain = ["local_piper", "sapi"]
+            elif use_voice.lower().startswith("silero") or use_voice.lower() in ("baya", "kseniya", "xenia", "aidar", "eugene"):
                 chain = ["silero", "local_piper", "sapi"]
             else:
                 chain = ["local_piper", "silero", "sapi"]

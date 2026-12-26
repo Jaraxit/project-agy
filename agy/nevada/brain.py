@@ -550,7 +550,7 @@ class NevadaController:
                         vok = bool(vres.get("ok", True)) if isinstance(vres, dict) else bool(vres if vres is not None else True)
                         result["ok"] = vok
                         if vok:
-                            result["reply"] = "Запомнила слово." if is_voice else f"Добавила в словарь: «{decision.payload}»."
+                            result["reply"] = "Слово добавлено." if is_voice else f"Добавлено в словарь: «{decision.payload}»."
                         else:
                             result["reply"] = "Не удалось добавить слово."
                 elif decision.kind == "vocab_remove":
@@ -565,10 +565,10 @@ class NevadaController:
                         else:
                             removed = bool(vres)
                         if is_voice:
-                            result["reply"] = "Удалила слово из словаря." if removed else "Такого слова в словаре нет."
+                            result["reply"] = "Слово удалено из словаря." if removed else "Такого слова в словаре нет."
                         else:
                             result["reply"] = (
-                                f"Удалила «{decision.payload}» из словаря."
+                                f"Удалено «{decision.payload}» из словаря."
                                 if removed
                                 else f"Слова «{decision.payload}» нет в словаре."
                             )
@@ -584,7 +584,7 @@ class NevadaController:
                         vok = bool(vres.get("ok", True)) if isinstance(vres, dict) else bool(vres if vres is not None else True)
                         result["ok"] = vok
                         if vok:
-                            result["reply"] = "Запомнила исправление." if is_voice else f"Запомнила: «{wrong}» → «{right}»."
+                            result["reply"] = "Исправление сохранено." if is_voice else f"Сохранено: «{wrong}» → «{right}»."
                         else:
                             result["reply"] = "Не удалось запомнить исправление."
                 elif decision.kind == "vocab_list":
@@ -1141,7 +1141,7 @@ class NevadaController:
 
         # Standalone fallback without AgyDive engine attached
         result["ok"] = False
-        result["reply"] = f"Не нашла окно «{target}»."
+        result["reply"] = f"Окно «{target}» не найдено."
         return result
 
     def _take_screenshot(self, result: dict[str, Any]) -> dict[str, Any]:

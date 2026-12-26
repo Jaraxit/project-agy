@@ -184,11 +184,15 @@ data class VoiceOption(
 ) {
     companion object {
         val ALL = listOf(
-            VoiceOption("baya", "Baya (Silero v5)", "silero", "ru-RU"),
-            VoiceOption("kseniya", "Kseniya (Silero v5)", "silero", "ru-RU"),
-            VoiceOption("xenia", "Xenia (Silero v5)", "silero", "ru-RU"),
-            VoiceOption("ru_RU-irina-medium", "Irina (Piper / AGYstorm)", "local_piper", "ru-RU"),
-            VoiceOption("ru_RU-dmitri-medium", "Dmitri (Piper)", "local_piper", "ru-RU")
+            VoiceOption("baya", "Baya (Silero v5 RU · F)", "silero", "ru-RU"),
+            VoiceOption("kseniya", "Kseniya (Silero v5 RU · F)", "silero", "ru-RU"),
+            VoiceOption("xenia", "Xenia (Silero v5 RU · F)", "silero", "ru-RU"),
+            VoiceOption("aidar", "Aidar (Silero v5 RU · M)", "silero", "ru-RU"),
+            VoiceOption("eugene", "Eugene (Silero v5 RU · M)", "silero", "ru-RU"),
+            VoiceOption("ru_RU-irina-medium", "Irina (Piper RU · F)", "local_piper", "ru-RU"),
+            VoiceOption("ru_RU-dmitri-medium", "Dmitri (Piper RU · M)", "local_piper", "ru-RU"),
+            VoiceOption("en_US-amy-medium", "Amy (Piper EN · F)", "local_piper", "en-US"),
+            VoiceOption("en_US-ryan-medium", "Ryan (Piper EN · M)", "local_piper", "en-US")
         )
 
         fun find(voiceName: String): VoiceOption? =

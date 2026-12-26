@@ -498,6 +498,31 @@ class ProjectAgyConfig:
             self.save()
         return changed
 
+    def apply_edition_profile(self, edition: str) -> None:
+        """Apply edition defaults in-memory (``agy`` vs CPU-only ``agystorm``)."""
+        ed = "agystorm" if str(edition or "").strip().lower() in ("agystorm", "storm", "agy_storm", "agy-storm") else "agy"
+        with self._lock:
+            self.edition = ed
+            if ed == "agystorm":
+                self.theme = "agystorm"
+                self.lowSpec = True
+                self.disableXhigh = True
+                self.reducedEffects = True
+                self.cpuOnly = True
+                self.gigaamThreads = 3
+                self.enableDenoiser = False
+                self.enableSileroGate = True
+                self.whisperBeamSize = 1
+                self.sttEngine = "gigaam"
+                self.ttsProvider = "local_piper"
+                self.voiceName = "ru_RU-irina-medium"
+                self.voiceModel = "gemini-helium-low"
+                self.chatModel = "gemini-helium-low"
+                self.fallbackModel = ""
+            else:
+                self.theme = "agy" if self.theme == "agystorm" else self.theme
+                self.disableXhigh = False
+
     def reload(self, apply_env_overrides: bool = True) -> list[str]:
         """Reload values from ``self._config_path`` if readable."""
         if not self._config_path.exists():

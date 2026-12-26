@@ -104,6 +104,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-overlay", action="store_true", help="Disable AgyDive glass overlay HUD")
     parser.add_argument("--no-voice", action="store_true", help="Disable local mic/STT/TTS voice engine")
     parser.add_argument("--silent", action="store_true", help="Start Nevada in silent (HUD-only) mode")
+    parser.add_argument("--edition", choices=["agy", "agystorm"], default=None, help="Edition profile (agy or CPU-only agystorm)")
     parser.add_argument("--wait-pid", type=int, default=0, help="Wait for previous daemon PID to exit before acquiring mutex")
     parser.add_argument("--selftest", action="store_true", help="Run subsystem self-check and exit")
     parser.add_argument("--check-only", action="store_true", help="Validate config, models, imports and exit")
@@ -282,6 +283,7 @@ class ProjectAgyApp:
         no_overlay: bool = False,
         no_voice: bool = False,
         silent: bool = False,
+        edition: str | None = None,
         voice: Any | None = None,
         agydive: Any | None = None,
         nevada: Any | None = None,
@@ -298,6 +300,13 @@ class ProjectAgyApp:
         self.logger = events.setup_logging(config.paths.LOGS_DIR, console=console_log)
         _install_crash_hooks(self.logger)
         self.cfg = cfg if cfg is not None else config.ProjectAgyConfig.load()
+        if edition:
+            self.cfg.apply_edition_profile(edition)
+        try:
+            from agydive.overlay.theme import set_overlay_theme
+            set_overlay_theme(getattr(self.cfg, "theme", getattr(self.cfg, "edition", "agy")))
+        except Exception:
+            pass
         identity.set_assistant_name(getattr(self.cfg, "assistant_name", "Nevada"))
         if port is not None:
             self.cfg.port = int(port)
@@ -1401,6 +1410,8 @@ def run_check_only(args: argparse.Namespace) -> int:
     config.paths.ensure_dirs()
     events.setup_logging(config.paths.LOGS_DIR, console=False)
     cfg = config.ProjectAgyConfig.load()
+    if getattr(args, "edition", None):
+        cfg.apply_edition_profile(args.edition)
     if args.port is not None:
         cfg.port = int(args.port)
     if args.host is not None:
@@ -1443,6 +1454,9 @@ def run_check_only(args: argparse.Namespace) -> int:
         "python": sys.version,
         "config_path": str(config.paths.CONFIG_PATH),
         "port": cfg.port,
+        "edition": getattr(cfg, "edition", "agy"),
+        "theme": getattr(cfg, "theme", "agy"),
+        "disable_xhigh": bool(getattr(cfg, "disableXhigh", False)),
         "voice_model": cfg.voice_model,
         "chat_model": cfg.chat_model,
         "stt_engine": cfg.stt_engine,
@@ -1527,6 +1541,7 @@ def main(argv: list[str] | None = None) -> int:
             no_overlay=args.no_overlay,
             no_voice=args.no_voice,
             silent=args.silent,
+            edition=args.edition,
         )
         restart = app.run_forever()
     finally:
@@ -1537,6 +1552,7 @@ def main(argv: list[str] | None = None) -> int:
         for flag, val in (
             ("--port", args.port),
             ("--host", args.host),
+            ("--edition", args.edition),
         ):
             if val is not None:
                 cmd.extend([flag, str(val)])
