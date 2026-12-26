@@ -84,6 +84,7 @@ class BridgeConnectionService : Service() {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         private val pendingChatAudioQueue = ConcurrentLinkedQueue<Pair<String, String?>>()
+        private val pendingChatImageQueue = ConcurrentLinkedQueue<Pair<String, String>>()
 
         private fun sendCommand(context: Context, cmd: String, extras: (Intent.() -> Unit)? = null) {
             val intent = Intent(context, BridgeConnectionService::class.java).apply {
@@ -101,11 +102,20 @@ class BridgeConnectionService : Service() {
             context: Context,
             text: String,
             fromVoice: Boolean = false,
-            target: String? = null
-        ) = sendCommand(context, CMD_CHAT_SEND) {
-            putExtra("text", text)
-            putExtra("fromVoice", fromVoice)
-            if (target != null) putExtra("target", target)
+            target: String? = null,
+            imageBase64: String? = null,
+            imageMime: String = "image/jpeg"
+        ) {
+            val hasImg = !imageBase64.isNullOrBlank()
+            if (hasImg) {
+                pendingChatImageQueue.add(imageBase64!! to imageMime)
+            }
+            sendCommand(context, CMD_CHAT_SEND) {
+                putExtra("text", text)
+                putExtra("fromVoice", fromVoice)
+                putExtra("hasImage", hasImg)
+                if (target != null) putExtra("target", target)
+            }
         }
 
         fun sendChatAudio(context: Context, audioBase64: String, target: String? = null) {
@@ -268,16 +278,21 @@ class BridgeConnectionService : Service() {
             CMD_CHAT_SEND -> {
                 val text = intent.getStringExtra("text").orEmpty().trim()
                 val fromVoice = intent.getBooleanExtra("fromVoice", false)
+                val hasImage = intent.getBooleanExtra("hasImage", false)
+                val imgPair = if (hasImage) pendingChatImageQueue.poll() else null
                 val target = intent.getStringExtra("target")?.takeIf { it.isNotBlank() }
                     ?: prefsStore.load().selectedTarget
-                if (text.isNotEmpty()) {
-                    sendWsJson(
-                        JSONObject()
-                            .put("type", "chat_send")
-                            .put("text", text)
-                            .put("fromVoice", fromVoice)
-                            .put("target", target)
-                    )
+                if (text.isNotEmpty() || imgPair != null) {
+                    val obj = JSONObject()
+                        .put("type", "chat_send")
+                        .put("text", text)
+                        .put("fromVoice", fromVoice)
+                        .put("target", target)
+                    if (imgPair != null) {
+                        obj.put("imageBase64", imgPair.first)
+                        obj.put("imageMime", imgPair.second)
+                    }
+                    sendWsJson(obj)
                 }
             }
             CMD_CHAT_AUDIO -> {
@@ -750,7 +765,7 @@ class BridgeConnectionService : Service() {
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         val appVer = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.2.6"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.2.7"
         val payload = JSONObject()
             .put("type", "device_info")
             .put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
@@ -1141,6 +1156,12 @@ class BridgeConnectionService : Service() {
         }
         val screenshot = obj.optString("screenshotBase64", obj.optString("screenshot_b64", ""))
             .takeIf { it.isNotBlank() && it != "null" }
+        val attachmentUrl = obj.optString("attachmentUrl", obj.optString("attachment_url", ""))
+            .takeIf { it.isNotBlank() && it != "null" }
+        val mediaType = obj.optString("mediaType", obj.optString("media_type", ""))
+            .takeIf { it.isNotBlank() && it != "null" }
+        val durationS = obj.optDouble("durationS", obj.optDouble("duration_s", 0.0)).toFloat()
+        val attachmentSteps = obj.optInt("steps", 0)
 
         return ChatMessage(
             id = obj.optString("id", UUID.randomUUID().toString()),
@@ -1155,7 +1176,11 @@ class BridgeConnectionService : Service() {
             parent = parent,
             silent = silent || actor == ActorId.NEVADA_SILENT,
             chainLabel = chainLabel,
-            screenshotBase64 = screenshot
+            screenshotBase64 = screenshot,
+            attachmentUrl = attachmentUrl,
+            mediaType = mediaType,
+            durationS = durationS,
+            attachmentSteps = attachmentSteps
         )
     }
 

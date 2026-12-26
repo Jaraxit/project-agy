@@ -34,6 +34,7 @@ from .storage import BridgeStorage, make_id
 PUBLIC_DIR = Path(__file__).resolve().parent / "public"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _TIMELAPSE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(mp4|gif)$", re.IGNORECASE)
+_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(jpg|jpeg|png|webp|gif)$", re.IGNORECASE)
 
 AVAILABLE_VOICES = [
     {"id": "baya", "label": "Бая (Silero v5 RU · жен.)", "lang": "ru-RU"},
@@ -340,6 +341,7 @@ class BridgeServer:
         self.apk_path = Path(getattr(paths, "APK_PATH", None) or (PROJECT_ROOT / "AgyPhone.apk"))
         self.logs_dir = Path(getattr(paths, "LOGS_DIR", None) or (data_dir / "logs"))
         self.timelapses_dir = Path(getattr(paths, "TIMELAPSES_DIR", None) or (data_dir / "timelapses"))
+        self.uploads_dir = data_dir / "uploads"
         self.vocab_path = data_dir / "personal_vocab.json"
         self._is_default_data_dir = data_dir.resolve() == (PROJECT_ROOT / "data").resolve()
         screenshots_dir = Path(getattr(paths, "SCREENSHOTS_DIR", None) or (data_dir / "screenshots"))
@@ -874,15 +876,70 @@ class BridgeServer:
 
     # -------- Routing (Antigravity / Nevada / Nevada Silent / AgyDive) --------
 
-    async def _handle_user_chat(self, text: str, *, from_voice: bool = False, target: str = "antigravity") -> None:
+    def _save_chat_image(self, image_b64: str, image_mime: str = "image/jpeg") -> Optional[Tuple[Path, str, str]]:
+        raw = str(image_b64 or "").strip()
+        if not raw:
+            return None
+        if "," in raw and raw.lower().startswith("data:"):
+            header, raw = raw.split(",", 1)
+            if "png" in header.lower():
+                image_mime = "image/png"
+            elif "webp" in header.lower():
+                image_mime = "image/webp"
+            elif "gif" in header.lower():
+                image_mime = "image/gif"
+        if len(raw) > 12 * 1024 * 1024:
+            return None
+        try:
+            blob = base64.b64decode(raw, validate=False)
+        except Exception:
+            return None
+        if not blob or len(blob) > 8 * 1024 * 1024:
+            return None
+        mt = (image_mime or "image/jpeg").lower().strip()
+        if "png" in mt or blob[:8] == b"\x89PNG\r\n\x1a\n":
+            ext, mtype = "png", "image/png"
+        elif "webp" in mt or (blob[:4] == b"RIFF" and blob[8:12] == b"WEBP"):
+            ext, mtype = "webp", "image/webp"
+        elif "gif" in mt or blob[:6] in (b"GIF87a", b"GIF89a"):
+            ext, mtype = "gif", "image/gif"
+        else:
+            ext, mtype = "jpg", "image/jpeg"
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        fn = f"{make_id('img')}.{ext}"
+        target = (self.uploads_dir.resolve() / fn).resolve()
+        if target.parent != self.uploads_dir.resolve():
+            return None
+        target.write_bytes(blob)
+        return target, f"/api/uploads/{quote(fn)}", mtype
+
+    async def _handle_user_chat(
+        self,
+        text: str,
+        *,
+        from_voice: bool = False,
+        target: str = "antigravity",
+        image_b64: Optional[str] = None,
+        image_mime: str = "image/jpeg",
+    ) -> None:
         clean_text = str(text or "").strip()
-        if not clean_text:
+        saved_img = self._save_chat_image(image_b64, image_mime) if image_b64 else None
+        if not clean_text and saved_img is None:
             return
+        if not clean_text and saved_img is not None:
+            clean_text = "Посмотри это изображение"
+
+        img_extra: Optional[Dict[str, Any]] = None
+        prompt_text = clean_text
+        if saved_img is not None:
+            img_path, img_url, img_mtype = saved_img
+            img_extra = {"attachmentUrl": img_url, "mediaType": img_mtype, "filename": img_path.name}
+            prompt_text = f"{clean_text}\n\n[Прикреплено изображение: {img_path} — открой его через read_file, чтобы посмотреть.]"
 
         tgt = (target or "antigravity").lower().strip()
         actor = "nevada" if tgt.startswith("nevada") else ("agydive" if tgt == "agydive" else "antigravity")
         silent = tgt == "nevada_silent"
-        self.record_message(role="user", text=clean_text, from_voice=from_voice, actor=actor, silent=silent)
+        self.record_message(role="user", text=clean_text, from_voice=from_voice, actor=actor, silent=silent, extra=img_extra)
 
         if self.calls.try_answer_pending_ask(clean_text):
             await self.broadcast_presence()
@@ -901,7 +958,7 @@ class BridgeServer:
             try:
                 res = await asyncio.to_thread(
                     self.nevada.handle_command,
-                    clean_text,
+                    prompt_text,
                     source="phone",
                     silent=silent,
                     force_target=None,
@@ -940,7 +997,7 @@ class BridgeServer:
                 dive_silent = bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))
                 res = await asyncio.to_thread(
                     self.agydive.run_task,
-                    clean_text,
+                    prompt_text,
                     mode=dive_mode,
                     silent=dive_silent,
                     source="phone",
@@ -974,7 +1031,7 @@ class BridgeServer:
         self._set_identity(actor="antigravity", state="thinking", task=clean_text[:80], source="phone")
 
         job = run_agy_prompt(
-            prompt=clean_text,
+            prompt=prompt_text,
             agy_path=str(_cfg_get(self.config, "agy_path", "agyPath", "")),
             model=str(_cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low")),
             agy_mode=str(_cfg_get(self.config, "agy_mode", "agyMode", "accept-edits")),
@@ -1430,6 +1487,7 @@ class BridgeServer:
             Route("/api/screenshot", self._route_screenshot, methods=["GET"]),
             Route("/api/timelapses", self._route_timelapses_list, methods=["GET"]),
             Route("/api/timelapses/{filename}", self._route_timelapse_file, methods=["GET"]),
+            Route("/api/uploads/{filename}", self._route_upload_file, methods=["GET"]),
             Route("/api/vocab", self._route_vocab_get, methods=["GET"]),
             Route("/api/vocab", self._route_vocab_post, methods=["POST"]),
             Route("/api/commentator", self._route_commentator_get, methods=["GET"]),
@@ -1794,6 +1852,24 @@ class BridgeServer:
             return JSONResponse({"error": "Timelapse not found"}, status_code=404)
         media_type = "image/gif" if target.suffix.lower() == ".gif" else "video/mp4"
         return FileResponse(str(target), media_type=media_type, headers={"Cache-Control": "no-store"})
+
+    async def _route_upload_file(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        filename = str(request.path_params.get("filename") or "")
+        if not _UPLOAD_FILENAME_RE.fullmatch(filename) or ".." in filename or "/" in filename or "\\" in filename:
+            return JSONResponse({"error": "Invalid filename"}, status_code=400)
+        base_resolved = self.uploads_dir.resolve()
+        target = (base_resolved / filename).resolve()
+        if target.parent != base_resolved or not target.is_file():
+            return JSONResponse({"error": "Upload not found"}, status_code=404)
+        suf = target.suffix.lower()
+        mtype = {
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }.get(suf, "image/jpeg")
+        return FileResponse(str(target), media_type=mtype, headers={"Cache-Control": "no-store"})
 
     async def _route_vocab_get(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -2748,7 +2824,17 @@ class BridgeServer:
             await self.broadcast_presence()
         elif mtype == "chat_send":
             target = str(data.get("target") or "antigravity")
-            asyncio.create_task(self._handle_user_chat(str(data.get("text") or ""), from_voice=bool(data.get("fromVoice")), target=target))
+            img_b64 = data.get("imageBase64")
+            img_mime = str(data.get("imageMime") or "image/jpeg")
+            asyncio.create_task(
+                self._handle_user_chat(
+                    str(data.get("text") or ""),
+                    from_voice=bool(data.get("fromVoice")),
+                    target=target,
+                    image_b64=str(img_b64) if img_b64 else None,
+                    image_mime=img_mime,
+                )
+            )
         elif mtype == "chat_audio_in":
             b64 = data.get("audioBase64")
             if not b64:

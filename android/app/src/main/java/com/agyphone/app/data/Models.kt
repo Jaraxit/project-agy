@@ -106,7 +106,11 @@ data class ChatMessage(
     val silent: Boolean = false,
     val chainLabel: String = "",
     val screenshotBase64: String? = null,
-    val diveStep: AgyDiveStepCard? = null
+    val diveStep: AgyDiveStepCard? = null,
+    val attachmentUrl: String? = null,
+    val mediaType: String? = null,
+    val durationS: Float = 0f,
+    val attachmentSteps: Int = 0
 )
 
 data class TranscriptLine(

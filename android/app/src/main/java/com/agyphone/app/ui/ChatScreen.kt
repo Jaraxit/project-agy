@@ -1,7 +1,14 @@
 package com.agyphone.app.ui
 
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,11 +35,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -54,12 +65,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
+import java.net.URLEncoder
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -92,6 +113,7 @@ fun ChatScreen(
     connectionState: ConnectionState,
     connectionError: String,
     activeHost: String,
+    pairingToken: String,
     isPaired: Boolean,
     identity: ActorIdentity,
     runtimeSettings: ServerRuntimeSettings,
@@ -100,12 +122,15 @@ fun ChatScreen(
     streamingText: String,
     agentStatus: String,
     isDictating: Boolean,
+    pendingImageBytes: ByteArray? = null,
     needsCallReadinessFix: Boolean,
     updateState: UpdateState,
     onInstallUpdate: () -> Unit,
     onSelectTarget: (ActorId) -> Unit,
     onTogglePcSilent: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onPickImage: () -> Unit = {},
+    onClearImage: () -> Unit = {},
     onToggleDictation: () -> Unit,
     onStartCall: () -> Unit,
     onNewConversation: () -> Unit,
@@ -428,7 +453,7 @@ fun ChatScreen(
                     if (step != null) {
                         AgyDiveStepCardView(step = step)
                     } else {
-                        ChatBubble(msg = msg)
+                        ChatBubble(msg = msg, activeHost = activeHost, pairingToken = pairingToken)
                     }
                 }
 
@@ -473,84 +498,143 @@ fun ChatScreen(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onToggleDictation,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(if (isDictating) HangupRed.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Icon(
-                        imageVector = if (isDictating) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                        contentDescription = s.voiceInputCd,
-                        tint = if (isDictating) HangupRed else targetAccent
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (pendingImageBytes != null) {
+                    val previewBmp = remember(pendingImageBytes) {
+                        runCatching { BitmapFactory.decodeByteArray(pendingImageBytes, 0, pendingImageBytes.size)?.asImageBitmap() }.getOrNull()
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.size(58.dp)) {
+                            if (previewBmp != null) {
+                                Image(
+                                    bitmap = previewBmp,
+                                    contentDescription = s.attachImageCd,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.dp, targetAccent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.78f))
+                                    .clickable { onClearImage() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = s.removeImageCd,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
                 }
-
-                Spacer(Modifier.width(8.dp))
-
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = {
-                        Text(
-                            text = if (isDictating) s.listening else s.writeTo(targetActor.shortLabel),
-                            color = TextSecondary,
-                            fontSize = 14.sp
-                        )
-                    },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(22.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = targetAccent,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        val t = inputText.trim()
-                        if (t.isNotEmpty()) {
-                            onSendMessage(t)
-                            inputText = ""
-                        }
-                    }),
-                    modifier = Modifier.weight(1f)
-                )
-
-                Spacer(Modifier.width(8.dp))
-
-                FilledIconButton(
-                    onClick = {
-                        val t = inputText.trim()
-                        if (t.isNotEmpty()) {
-                            onSendMessage(t)
-                            inputText = ""
-                        }
-                    },
-                    enabled = inputText.isNotBlank() && connectionState == ConnectionState.CONNECTED,
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = targetAccent,
-                        contentColor = Color.White,
-                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        disabledContentColor = TextSecondary
-                    ),
-                    modifier = Modifier.size(44.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = s.sendCd,
-                        modifier = Modifier.size(20.dp)
+                    IconButton(
+                        onClick = onToggleDictation,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(if (isDictating) HangupRed.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Icon(
+                            imageVector = if (isDictating) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = s.voiceInputCd,
+                            tint = if (isDictating) HangupRed else targetAccent
+                        )
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    IconButton(
+                        onClick = onPickImage,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = s.attachImageCd,
+                            tint = targetAccent
+                        )
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = {
+                            Text(
+                                text = if (isDictating) s.listening else s.writeTo(targetActor.shortLabel),
+                                color = TextSecondary,
+                                fontSize = 14.sp
+                            )
+                        },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = targetAccent,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = {
+                            val t = inputText.trim()
+                            if (t.isNotEmpty() || pendingImageBytes != null) {
+                                onSendMessage(t)
+                                inputText = ""
+                            }
+                        }),
+                        modifier = Modifier.weight(1f)
                     )
+
+                    Spacer(Modifier.width(6.dp))
+
+                    FilledIconButton(
+                        onClick = {
+                            val t = inputText.trim()
+                            if (t.isNotEmpty() || pendingImageBytes != null) {
+                                onSendMessage(t)
+                                inputText = ""
+                            }
+                        },
+                        enabled = (inputText.isNotBlank() || pendingImageBytes != null) && connectionState == ConnectionState.CONNECTED,
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = targetAccent,
+                            contentColor = Color.White,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            disabledContentColor = TextSecondary
+                        ),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = s.sendCd,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -581,9 +665,26 @@ fun ChatScreen(
     }
 }
 
+private fun buildAuthedMediaUrl(activeHost: String, token: String, path: String): String {
+    val cleanPath = path.trim()
+    val full = if (cleanPath.startsWith("http://", true) || cleanPath.startsWith("https://", true)) {
+        cleanPath
+    } else {
+        val base = if (activeHost.startsWith("http", true)) activeHost.trimEnd('/') else "http://${activeHost.trimEnd('/')}"
+        "$base${if (cleanPath.startsWith("/")) cleanPath else "/$cleanPath"}"
+    }
+    if (token.isBlank() || full.contains("token=")) return full
+    val sep = if (full.contains("?")) "&" else "?"
+    return "$full${sep}token=${URLEncoder.encode(token, "UTF-8")}"
+}
+
 @Composable
-private fun ChatBubble(msg: ChatMessage) {
+private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: String) {
+    val s = LocalStrings.current
+    val ctx = LocalContext.current
     val isUser = msg.role == "user"
+    var showVideoDialog by remember(msg.id) { mutableStateOf(false) }
+    var videoError by remember(msg.id) { mutableStateOf(false) }
     val timeText = remember(msg.timestamp) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
     }
@@ -592,6 +693,40 @@ private fun ChatBubble(msg: ChatMessage) {
         RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)
     } else {
         RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
+    }
+    val attUrl = remember(msg.attachmentUrl, activeHost, pairingToken) {
+        msg.attachmentUrl?.takeIf { it.isNotBlank() && activeHost.isNotBlank() }?.let {
+            buildAuthedMediaUrl(activeHost, pairingToken, it)
+        }
+    }
+    val isVideoAttachment = remember(msg.attachmentUrl, msg.mediaType) {
+        val mt = msg.mediaType.orEmpty().lowercase()
+        val u = msg.attachmentUrl.orEmpty().lowercase()
+        mt.startsWith("video/") || u.endsWith(".mp4") || u.contains("/api/timelapses/")
+    }
+    val isImageAttachment = remember(msg.attachmentUrl, msg.mediaType, isVideoAttachment) {
+        !isVideoAttachment && !msg.attachmentUrl.isNullOrBlank()
+    }
+    val inlineBitmap by produceState<ImageBitmap?>(initialValue = null, msg.screenshotBase64, attUrl, isImageAttachment) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                when {
+                    !msg.screenshotBase64.isNullOrBlank() -> {
+                        val b = Base64.decode(msg.screenshotBase64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+                    }
+                    isImageAttachment && attUrl != null -> {
+                        val conn = URL(attUrl).openConnection().apply {
+                            connectTimeout = 5000
+                            readTimeout = 8000
+                        }
+                        val b = conn.getInputStream().use { it.readBytes() }
+                        BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+        }
     }
 
     Row(
@@ -633,12 +768,93 @@ private fun ChatBubble(msg: ChatMessage) {
                     }
                     Spacer(Modifier.height(3.dp))
                 }
+                if (inlineBitmap != null) {
+                    Image(
+                        bitmap = inlineBitmap!!,
+                        contentDescription = null,
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = attUrl != null) {
+                                attUrl?.let {
+                                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
+                                }
+                            }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 Text(
                     text = msg.text,
                     color = TextPrimary,
                     fontSize = 15.sp,
                     lineHeight = 21.sp
                 )
+                if (isVideoAttachment && attUrl != null) {
+                    Spacer(Modifier.height(8.dp))
+                    val meta = buildList {
+                        if (msg.durationS > 0f) add("${String.format(Locale.US, "%.1f", msg.durationS)}s")
+                        if (msg.attachmentSteps > 0) add("${msg.attachmentSteps} steps")
+                    }.joinToString(" · ")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0E0E13))
+                            .border(1.dp, actorColor.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                videoError = false
+                                showVideoDialog = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(actorColor),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = s.watchTimelapse,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = s.watchTimelapse,
+                                color = TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    text = meta,
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = s.openExternal,
+                            tint = TextSecondary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable {
+                                    runCatching {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(Uri.parse(attUrl), msg.mediaType ?: "video/mp4")
+                                        })
+                                    }
+                                }
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = timeText,
@@ -648,5 +864,59 @@ private fun ChatBubble(msg: ChatMessage) {
                 )
             }
         }
+    }
+
+    if (showVideoDialog && attUrl != null) {
+        AlertDialog(
+            onDismissRequest = { showVideoDialog = false },
+            containerColor = Color(0xFF0E0E13),
+            title = { Text(s.watchTimelapse, color = TextPrimary, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (videoError) {
+                        Text(s.videoLoadError, color = WarnAmber, fontSize = 13.sp)
+                    } else {
+                        AndroidView(
+                            factory = { c ->
+                                VideoView(c).apply {
+                                    val mc = MediaController(c)
+                                    mc.setAnchorView(this)
+                                    setMediaController(mc)
+                                    setVideoURI(Uri.parse(attUrl))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        start()
+                                    }
+                                    setOnErrorListener { _, _, _ ->
+                                        videoError = true
+                                        true
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(Uri.parse(attUrl), msg.mediaType ?: "video/mp4")
+                        })
+                    }
+                }) {
+                    Text(s.openExternal, color = actorColor)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVideoDialog = false }) {
+                    Text(s.closeBtn, color = TextSecondary)
+                }
+            }
+        )
     }
 }

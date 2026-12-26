@@ -4,16 +4,21 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import java.io.ByteArrayOutputStream
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +54,44 @@ class MainActivity : ComponentActivity() {
     private var showSettings by mutableStateOf(false)
     private var isDictating by mutableStateOf(false)
     private var permissionRevision by mutableStateOf(0)
+    private var pendingImageBytes by mutableStateOf<ByteArray?>(null)
+    private var pendingImageBase64 by mutableStateOf<String?>(null)
+
+    private val imagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Thread {
+            val encoded = runCatching {
+                val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                val orig = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
+                val maxSide = 1280
+                val scale = minOf(1f, maxSide.toFloat() / maxOf(orig.width, orig.height).coerceAtLeast(1))
+                val bmp = if (scale < 0.99f) {
+                    Bitmap.createScaledBitmap(
+                        orig,
+                        (orig.width * scale).toInt().coerceAtLeast(1),
+                        (orig.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else orig
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                val bytes = out.toByteArray()
+                if (bmp !== orig) bmp.recycle()
+                orig.recycle()
+                bytes to Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }.getOrNull()
+            runOnUiThread {
+                if (encoded != null) {
+                    pendingImageBytes = encoded.first
+                    pendingImageBase64 = encoded.second
+                } else {
+                    Toast.makeText(this, "Не удалось прочитать изображение", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -180,6 +223,7 @@ class MainActivity : ComponentActivity() {
                         connectionState = connectionState,
                         connectionError = connectionError,
                         activeHost = activeHost,
+                        pairingToken = settings.pairingToken,
                         isPaired = settings.isPaired,
                         identity = identity,
                         runtimeSettings = runtimeSettings,
@@ -188,6 +232,7 @@ class MainActivity : ComponentActivity() {
                         streamingText = streamingText,
                         agentStatus = agentStatus,
                         isDictating = isDictating,
+                        pendingImageBytes = pendingImageBytes,
                         needsCallReadinessFix = needsFix,
                         updateState = updateState,
                         onInstallUpdate = handleInstallUpdate,
@@ -205,12 +250,31 @@ class MainActivity : ComponentActivity() {
                             BridgeConnectionService.updateRemoteSettings(this, pcSilent = nextSilent)
                         },
                         onSendMessage = { text ->
-                            BridgeConnectionService.sendChat(
-                                this,
-                                text,
-                                fromVoice = false,
-                                target = settings.selectedTarget
+                            val imgB64 = pendingImageBase64
+                            val sendText = text.ifBlank {
+                                if (imgB64 != null) stringsForLang(settings.appLanguage).imageAttachedFallback else ""
+                            }
+                            if (sendText.isNotBlank() || imgB64 != null) {
+                                BridgeConnectionService.sendChat(
+                                    this,
+                                    sendText,
+                                    fromVoice = false,
+                                    target = settings.selectedTarget,
+                                    imageBase64 = imgB64,
+                                    imageMime = "image/jpeg"
+                                )
+                                pendingImageBytes = null
+                                pendingImageBase64 = null
+                            }
+                        },
+                        onPickImage = {
+                            imagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
+                        },
+                        onClearImage = {
+                            pendingImageBytes = null
+                            pendingImageBase64 = null
                         },
                         onToggleDictation = { toggleChatDictation() },
                         onStartCall = {

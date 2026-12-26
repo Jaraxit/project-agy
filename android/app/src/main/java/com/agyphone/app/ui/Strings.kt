@@ -84,7 +84,14 @@ data class UiStrings(
     val clearPhoneDesc: String,
     val clearPhoneConfirm: String,
     val cancelBtn: String,
-    val phonePausedBanner: String
+    val phonePausedBanner: String,
+    val attachImageCd: String,
+    val removeImageCd: String,
+    val watchTimelapse: String,
+    val openExternal: String,
+    val closeBtn: String,
+    val imageAttachedFallback: String,
+    val videoLoadError: String
 )
 
 private val RU_STRINGS = UiStrings(
@@ -138,7 +145,7 @@ private val RU_STRINGS = UiStrings(
     themeStormSub = "чёрный · #7A14FF",
     iconTitle = "Иконка",
     iconNote = "Обновится на главном экране через пару секунд.",
-    footer = "AgyPhone 2.2.6 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.7 · Project AGY / AGYstorm",
     connectingToast = "Подключаюсь к ПК...",
     invalidQrToast = "Неверный QR-код Project AGY",
     connectedFallback = "На связи",
@@ -174,7 +181,14 @@ private val RU_STRINGS = UiStrings(
     clearPhoneDesc = "Удалит все чаты и историю звонков на телефоне и ПК.",
     clearPhoneConfirm = "Очистить",
     cancelBtn = "Отмена",
-    phonePausedBanner = "Модуль AgyPhone выключен в настройках localhost на ПК."
+    phonePausedBanner = "Модуль AgyPhone выключен в настройках localhost на ПК.",
+    attachImageCd = "Прикрепить фото",
+    removeImageCd = "Убрать фото",
+    watchTimelapse = "Смотреть таймлапс",
+    openExternal = "Открыть внешне",
+    closeBtn = "Закрыть",
+    imageAttachedFallback = "Посмотри это изображение",
+    videoLoadError = "Не удалось загрузить видео внутри приложения."
 )
 
 private val EN_STRINGS = UiStrings(
@@ -228,7 +242,7 @@ private val EN_STRINGS = UiStrings(
     themeStormSub = "black · #7A14FF",
     iconTitle = "App icon",
     iconNote = "Updates on your launcher in a few seconds.",
-    footer = "AgyPhone 2.2.6 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.7 · Project AGY / AGYstorm",
     connectingToast = "Connecting to PC...",
     invalidQrToast = "Invalid Project AGY QR code",
     connectedFallback = "Connected",
@@ -264,7 +278,14 @@ private val EN_STRINGS = UiStrings(
     clearPhoneDesc = "Deletes all chats and call history on phone and PC.",
     clearPhoneConfirm = "Clear",
     cancelBtn = "Cancel",
-    phonePausedBanner = "AgyPhone module is disabled in localhost settings on PC."
+    phonePausedBanner = "AgyPhone module is disabled in localhost settings on PC.",
+    attachImageCd = "Attach image",
+    removeImageCd = "Remove image",
+    watchTimelapse = "Watch timelapse",
+    openExternal = "Open externally",
+    closeBtn = "Close",
+    imageAttachedFallback = "Look at this image",
+    videoLoadError = "Could not load video in-app."
 )
 
 fun stringsForLang(lang: String?): UiStrings =
