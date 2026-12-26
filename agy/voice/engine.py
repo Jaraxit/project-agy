@@ -361,6 +361,21 @@ class UnifiedVoiceEngine:
             self.whisper.requested_model = "turbo"
         elif norm in ("smart", "whisper_large_v3"):
             self.whisper.requested_model = "large-v3"
+        # Hot-load the chosen engine in background without blocking HTTP /api/config.
+        if self._running:
+            def _reload() -> None:
+                try:
+                    if norm == "gigaam":
+                        if not self.gigaam.is_ready and self.gigaam.has_assets():
+                            self.gigaam.load()
+                    elif not self._gaming_mode:
+                        alias = "turbo" if norm == "whisper_turbo" else "large-v3"
+                        if (not self.whisper.is_ready) or (self.whisper._loaded_alias and self.whisper._loaded_alias != alias):
+                            self.whisper.load(model=alias, warmup=True)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_reload, name="agy-stt-hot-reload", daemon=True).start()
         self._emit_bus("stt_engine", {"engine": norm})
 
     def set_tts_provider(self, mode: str) -> None:
@@ -472,6 +487,12 @@ class UnifiedVoiceEngine:
         else:
             req = self._stt_engine
         if self._gaming_mode and explicit_engine is None:
+            return "gigaam"
+        if req == "gigaam":
+            return "gigaam"
+        # Out-of-the-box fallback: if chosen Whisper model isn't ready/downloaded yet,
+        # use GigaAM CPU automatically while preserving the user's preferred sttEngine!
+        if explicit_engine is None and not self.whisper.is_ready and self.gigaam.is_ready:
             return "gigaam"
         if req == "smart":
             # Full Whisper large-v3 float16 CUDA + adaptive GTCRN + GigaAM verify!

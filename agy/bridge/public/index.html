@@ -23,7 +23,7 @@
           <div class="brand-row">
             <span class="brand-title">AgyHub</span>
             <span class="badge edition-badge" id="editionBadge">AGY</span>
-            <span class="ver-pill">v2.3.2</span>
+            <span class="ver-pill">v2.3.3</span>
           </div>
           <div class="actor-inline">
             <span class="live-dot" id="actorDot"></span>
@@ -37,7 +37,7 @@
       <div class="actor-right">
         <button class="pill pill-btn" id="phonePill" type="button" onclick="switchTab('phone')" title="AgyPhone">
           <span class="dot" id="phoneDot"></span>
-          <span id="phoneText" data-i18n="phone_offline">Оффлайн</span>
+          <span id="phoneText" data-i18n="phone_offline">Телефон оффлайн</span>
         </button>
         <div class="lang-switch" role="group" aria-label="Language">
           <button class="lang-btn active" id="langRuBtn" type="button" onclick="setUiLang('ru')">RU</button>
@@ -56,6 +56,7 @@
 
     <!-- Subsystem Load Error Banner -->
     <div class="notice-banner" id="subsystemErrorBanner" style="display:none;border-color:rgba(230,28,29,0.55);background:rgba(230,28,29,0.12);color:#fecaca"></div>
+    <div class="notice-banner" id="agyCliBanner" style="display:none;border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.12);color:#fde68a"></div>
 
     <!-- Active Call Banner -->
     <div class="call-banner glass" id="callBanner">
@@ -108,7 +109,7 @@
         <button class="kpi-card glass" type="button" onclick="switchTab('phone')">
           <span class="kpi-label">AgyPhone</span>
           <strong class="kpi-value" id="kpiPhoneVal">—</strong>
-          <small class="kpi-sub" id="kpiPhoneSub" data-i18n="phone_offline">Оффлайн</small>
+          <small class="kpi-sub" id="kpiPhoneSub" data-i18n="phone_offline">Телефон оффлайн</small>
         </button>
         <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
           <span class="kpi-label" data-i18n="kpi_modules">Модули</span>
@@ -467,6 +468,7 @@
               </select>
             </div>
           </div>
+          <div class="small" id="sttModelWarn" style="display:none;margin-top:4px;color:#fde68a"></div>
           <div class="form-grid">
             <div class="field">
               <label data-i18n="lbl_voice">Голос</label>
@@ -564,7 +566,7 @@
             <h2 data-i18n="sec_updates">Обновления (GitHub)</h2>
             <div class="muted small" data-i18n="upd_hint">Публичный репозиторий или приватный доступ Collaborator</div>
           </div>
-          <span class="badge" id="updCurVer">v2.3.2</span>
+          <span class="badge" id="updCurVer">v2.3.3</span>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -598,7 +600,7 @@
     </section>
 
     <footer class="hub-footer muted small">
-      <span><strong>AgyHub</strong> · Project AGY v2.3.2</span>
+      <span><strong>AgyHub</strong> · Project AGY v2.3.3</span>
       <span id="wsStatusFoot">WS: —</span>
     </footer>
   </div>

@@ -6,8 +6,8 @@
   const I18N = {
     ru: {
       ready_sub: "Готов к командам",
-      phone_offline: "Оффлайн",
-      phone_online: "Онлайн: ",
+      phone_offline: "Телефон оффлайн",
+      phone_online: "Телефон онлайн: ",
       phone_paused: "На паузе",
       phone_paused_warn: "Модуль AgyPhone выключен — входящие звонки поставлены на паузу. Включите его во вкладке «Модули».",
       btn_call: "Звонок",
@@ -149,6 +149,8 @@
       requires_mod: "Требует",
       mod_disabled_note: "выкл.",
       voice_mdl_missing: "Для выбранного голоса не установлена модель:",
+      stt_mdl_missing: "Модель STT ещё не скачана (пока автоматически работает GigaAM):",
+      agy_cli_missing: "Не найден agy.exe (Antigravity CLI). Установите в PowerShell:",
       tunnel_title: "Внешний доступ (Cloudflare)",
       tunnel_off: "Выключен (только дома / VPN)",
       tunnel_starting: "Запускаю туннель...",
@@ -186,8 +188,8 @@
     },
     en: {
       ready_sub: "Ready for commands",
-      phone_offline: "Offline",
-      phone_online: "Online: ",
+      phone_offline: "Phone offline",
+      phone_online: "Phone online: ",
       phone_paused: "Paused",
       phone_paused_warn: "AgyPhone module is disabled — incoming calls are paused. Re-enable it in the Modules tab.",
       btn_call: "Call",
@@ -329,6 +331,8 @@
       requires_mod: "Requires",
       mod_disabled_note: "off",
       voice_mdl_missing: "Selected voice requires missing model:",
+      stt_mdl_missing: "Selected STT model isn't downloaded yet (GigaAM fallback is active):",
+      agy_cli_missing: "agy.exe (Antigravity CLI) not found. Install in PowerShell:",
       tunnel_title: "Remote access (Cloudflare)",
       tunnel_off: "Off (LAN / VPN only)",
       tunnel_starting: "Starting tunnel...",
@@ -692,6 +696,16 @@
         subBanner.style.display = "none";
       }
     }
+    const agyBanner = document.getElementById("agyCliBanner");
+    if (agyBanner) {
+      if (statusData && statusData.agyCliFound === false) {
+        const cmd = statusData.agyCliInstallCmd || "irm https://antigravity.google/cli/install.ps1 | iex";
+        agyBanner.style.display = "flex";
+        agyBanner.innerHTML = `<span>${esc(t("agy_cli_missing"))} <code>${esc(cmd)}</code> → <code>agy login</code></span>`;
+      } else {
+        agyBanner.style.display = "none";
+      }
+    }
     const agEl = document.getElementById("cfgAutoGaming");
     if (agEl) agEl.checked = cfg.autoGamingMode !== false;
     document.getElementById("cfgWake").checked = Boolean(cfg.wakeEnabled);
@@ -702,6 +716,7 @@
     document.getElementById("cfgChatModel").value = cfg.chatModel || "";
     document.getElementById("cfgPublicUrl").value = cfg.publicUrl || "";
     document.getElementById("cfgStt").value = cfg.sttEngine || "smart";
+    if (typeof updateSttModelWarning === "function") updateSttModelWarning();
     document.getElementById("cfgTts").value = cfg.ttsProvider || "silero";
     document.getElementById("cfgRate").value = cfg.voiceRate || "+0%";
     if (voices) {
@@ -1387,6 +1402,24 @@
       `<button class="btn ghost small-btn" type="button" style="margin-left:6px" onclick="downloadModels('${esc(needId)}')">${esc(t("mdl_dl"))}</button>`;
   }
 
+  function updateSttModelWarning() {
+    const warn = document.getElementById("sttModelWarn");
+    const sel = document.getElementById("cfgStt");
+    if (!warn || !sel || !_lastModelsData) return;
+    if (!sel._agyWarnHooked) {
+      sel._agyWarnHooked = true;
+      sel.addEventListener("change", updateSttModelWarning);
+    }
+    const eng = String(sel.value || "");
+    const needId = (_lastModelsData.sttEngineToModel || {})[eng];
+    if (!needId) { warn.style.display = "none"; return; }
+    const item = (_lastModelsData.items || []).find((x) => x.id === needId);
+    if (!item || item.installed) { warn.style.display = "none"; return; }
+    warn.style.display = "";
+    warn.innerHTML = `${esc(t("stt_mdl_missing"))} <strong>${esc(needId)}</strong> ` +
+      `<button class="btn ghost small-btn" type="button" style="margin-left:6px" onclick="downloadModels('${esc(needId)}')">${esc(t("mdl_dl"))}</button>`;
+  }
+
   function _renderModelCard(it) {
     const row = document.createElement("div");
     row.className = "tl-item";
@@ -1431,6 +1464,7 @@
       items.filter((x) => x.category !== "stt").forEach((it) => ttsEl.appendChild(_renderModelCard(it)));
     }
     updateVoiceModelWarning();
+    updateSttModelWarning();
   }
 
   window.loadModels = async function () {

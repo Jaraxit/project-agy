@@ -477,17 +477,38 @@ class UnifiedTTS:
         speed = rate_to_speed_factor(rate, default=1.0)
         use_ssml = abs(speed - 1.0) > 0.03
         with self._silero_lock:
+            now = time.monotonic()
+            fail_until = float(getattr(self, "_silero_fail_until", 0.0) or 0.0)
+            if getattr(self, "_silero_model", None) is None and now < fail_until:
+                raise RuntimeError("Silero v5 temporarily skipped after load error (falling back to Piper/SAPI).")
             if getattr(self, "_silero_model", None) is None:
-                torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
-                model, _ = torch.hub.load(
-                    repo_or_dir="snakers4/silero-models",
-                    model="silero_tts",
-                    language="ru",
-                    speaker="v5_ru",
-                    trust_repo=True,
-                )
-                model.to(torch.device("cpu"))
-                self._silero_model = model
+                import ssl
+                from core.ssl_utils import apply_certifi_env, safe_torch_hub_dir
+
+                ca = apply_certifi_env()
+                hub_dir = safe_torch_hub_dir(getattr(self.config, "models_dir", None))
+                os.environ["TORCH_HOME"] = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
+                prev_ctx = ssl._create_default_https_context
+                try:
+                    if ca:
+                        ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)
+                    torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
+                    torch.hub.set_dir(str(hub_dir))
+                    model, _ = torch.hub.load(
+                        repo_or_dir="snakers4/silero-models",
+                        model="silero_tts",
+                        language="ru",
+                        speaker="v5_ru",
+                        trust_repo=True,
+                    )
+                    model.to(torch.device("cpu"))
+                    self._silero_model = model
+                    self._silero_fail_until = 0.0
+                except Exception:
+                    self._silero_fail_until = time.monotonic() + 120.0
+                    raise
+                finally:
+                    ssl._create_default_https_context = prev_ctx
             model = self._silero_model
             if use_ssml:
                 from xml.sax.saxutils import escape as _xml_escape

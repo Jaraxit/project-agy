@@ -187,6 +187,8 @@ class NevadaController:
                 try:
                     self.acp_client.start()
                     self._emit("nevada.ready", {"model": model, "bridge_port": self.bridge.port if self.bridge else 0})
+                except FileNotFoundError as exc:
+                    log.warning("Nevada ACP unavailable (agy.exe not found): %s", exc)
                 except Exception as exc:
                     log.warning("Nevada ACP background warm-up deferred: %s", exc)
 

@@ -26,7 +26,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-APP_VERSION = "2.3.2"
+APP_VERSION = "2.3.3"
 DEFAULT_REPO = "Jaraxit/project-agy"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 

@@ -4,6 +4,21 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.3.3] - 2026-12-26
+
+### Fixed — Out-of-the-Box Voice & UI Polish Report
+- **Automatic STT Fallback to `GigaAM` + Downloadable `Whisper Turbo` (`voice/engine.py`, `core/models_downloader.py`, `AgyHub`):**
+  - When a user selects `whisper_turbo` / `whisper_large_v3` / `smart` before its weights are downloaded (`whisper.ready == false`), `_effective_command_engine()` automatically falls back to `gigaam` (if `gigaam.ready == true`) **without overwriting the user's chosen `sttEngine`**.
+  - Added `whisper_turbo` (`deepdml/faster-whisper-large-v3-turbo-ct2`, `~1.6 GB`) to `MODEL_CATALOG`, added `STT_ENGINE_TO_MODEL`, hot-loads newly selected STT engines asynchronously in `set_stt_engine()`, and shows a 1-click download warning right under `#cfgStt` in `AgyHub`.
+- **Accurate `silero_v5_ru` Installation Check & Cyrillic Windows Path Safety (`core/ssl_utils.py`, `core/models_downloader.py`, `voice/tts_unified.py`):**
+  - `installed` now checks that an actual `v5_ru.pt` weight file exists and exceeds `50 MB` (never returning `true` from an empty repo folder).
+  - Redirects `TORCH_HOME` / `torch.hub.set_dir()` to an ASCII-safe directory when the Windows user profile contains non-ASCII/Cyrillic characters (fixes C++ `fopen errno 2`), and adds a 120 s cooldown in `UnifiedTTS` so missing Silero falls back cleanly to `local_piper` / `sapi` without log spam.
+- **Clear `Phone offline` Badge & `agy.exe` Banner (`bridge/server.py`, `bridge/public/index.html`, `bridge/public/app.js`, `nevada/brain.py`):**
+  - Renamed header badge from confusing `Оффлайн` / `Offline` to **`Телефон оффлайн` / `Phone offline`** (and `Телефон онлайн` / `Phone online`).
+  - Added `agyCliFound` / `agyCliInstallCmd` in `/health` and `/api/status`, an amber install banner in `AgyHub` when `agy.exe` is missing, and clean `FileNotFoundError` logging in `nevada/brain.py`.
+
+---
+
 ## [2.3.2] - 2026-12-26
 
 ### Added

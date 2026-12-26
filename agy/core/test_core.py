@@ -1266,5 +1266,53 @@ class V232FeaturesTests(unittest.TestCase):
         self.assertIn("antigravity.google/cli/install.ps1", str(ctx.exception))
 
 
+class V233OutOfTheBoxTests(unittest.TestCase):
+    """Tests for v2.3.3: Whisper Turbo download, GigaAM fallback, Silero v5 pt check & non-ASCII TORCH_HOME."""
+
+    def test_silero_installed_requires_real_weights_file(self) -> None:
+        from unittest.mock import patch
+        from core.ssl_utils import find_silero_v5_pt, safe_torch_hub_dir
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            # Repo dir alone (without v5_ru.pt) must NOT count as installed!
+            repo_dir = fake_home / ".cache" / "torch" / "hub" / "snakers4_silero-models_master" / "src" / "silero" / "model"
+            repo_dir.mkdir(parents=True)
+            with patch("core.ssl_utils.Path.home", return_value=fake_home):
+                self.assertIsNone(find_silero_v5_pt(Path(td) / "models"))
+                pt = repo_dir / "v5_ru.pt"
+                pt.write_bytes(b"0" * 1024)
+                self.assertIsNone(find_silero_v5_pt(Path(td) / "models"))
+                self.assertIsNotNone(find_silero_v5_pt(Path(td) / "models", min_bytes=512))
+
+            # Cyrillic home path redirects torch hub to an ASCII-safe directory!
+            cyr_home = Path(td) / "Админ"
+            with patch("core.ssl_utils.Path.home", return_value=cyr_home):
+                safe_dir = safe_torch_hub_dir(Path(td) / "ascii_models")
+                self.assertTrue(all(ord(c) < 128 for c in str(safe_dir)))
+
+    def test_whisper_turbo_in_catalog_and_stt_fallback_to_gigaam(self) -> None:
+        from unittest.mock import patch
+        from core.models_downloader import MODEL_CATALOG, STT_ENGINE_TO_MODEL
+        from voice.engine import VoiceConfig, UnifiedVoiceEngine
+
+        self.assertIn("whisper_turbo", MODEL_CATALOG)
+        self.assertEqual(MODEL_CATALOG["whisper_turbo"]["category"], "stt")
+        self.assertEqual(STT_ENGINE_TO_MODEL["whisper_turbo"], "whisper_turbo")
+
+        eng = UnifiedVoiceEngine(VoiceConfig(stt_engine="whisper_turbo"))
+        # User explicitly chose whisper_turbo; while whisper isn't loaded & gigaam IS ready,
+        # effective engine falls back to gigaam WITHOUT overwriting user's preference!
+        with patch.object(type(eng.whisper), "is_ready", new=property(lambda _: False)), patch.object(
+            type(eng.gigaam), "is_ready", new=property(lambda _: True)
+        ):
+            self.assertEqual(eng._effective_command_engine(), "gigaam")
+            self.assertEqual(eng.config.stt_engine, "whisper_turbo")
+        with patch.object(type(eng.whisper), "is_ready", new=property(lambda _: True)), patch.object(
+            type(eng.gigaam), "is_ready", new=property(lambda _: True)
+        ):
+            self.assertEqual(eng._effective_command_engine(), "whisper_turbo")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

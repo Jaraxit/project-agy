@@ -20,7 +20,7 @@ from typing import Any
 import urllib.error
 import urllib.request
 
-from core.ssl_utils import apply_certifi_env, get_ssl_context
+from core.ssl_utils import apply_certifi_env, find_silero_v5_pt, get_ssl_context, safe_torch_hub_dir
 
 log = logging.getLogger("project_agy.models_downloader")
 
@@ -62,6 +62,17 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
         "repo_id": "Systran/faster-whisper-large-v3",
         "url": "https://huggingface.co/Systran/faster-whisper-large-v3",
         "size_mb": 3090.0,
+    },
+    "whisper_turbo": {
+        "id": "whisper_turbo",
+        "label": "Whisper large-v3-turbo (~1.6 GB, fast CUDA)",
+        "category": "stt",
+        "group": "voice",
+        "usedBy": ["agyQuickTask"],
+        "kind": "hf_whisper",
+        "repo_id": "deepdml/faster-whisper-large-v3-turbo-ct2",
+        "url": "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2",
+        "size_mb": 1620.0,
     },
     # ── Speech Synthesis (TTS) ────────────────────────────────────────────────
     "silero_v5_ru": {
@@ -138,6 +149,14 @@ MODEL_BUNDLES: dict[str, list[str]] = {
     "all_en": ["en_US-amy-medium", "en_US-ryan-medium"],
 }
 
+# Explicit mapping from STT engine identifiers in AgyHub -> required model id.
+STT_ENGINE_TO_MODEL: dict[str, str] = {
+    "gigaam": "gigaam",
+    "whisper_turbo": "whisper_turbo",
+    "whisper_large_v3": "whisper_large_v3",
+    "smart": "whisper_large_v3",
+}
+
 # Explicit mapping from TTS voice identifiers in AgyHub / AgyPhone -> required model id.
 VOICE_TO_MODEL: dict[str, str] = {
     "baya": "silero_v5_ru",
@@ -178,11 +197,7 @@ class ModelDownloader:
     def _is_installed(self, item: dict[str, Any]) -> bool:
         kind = item["kind"]
         if kind == "silero_hub":
-            hub_dir = Path.home() / ".cache" / "torch" / "hub"
-            if not hub_dir.exists():
-                return False
-            repo_dir = hub_dir / "snakers4_silero-models_master"
-            return repo_dir.exists() or any(hub_dir.rglob("v5_ru.pt"))
+            return find_silero_v5_pt(self.models_dir) is not None
         if kind == "hf_whisper":
             return _hf_whisper_installed(str(item["repo_id"]))
         check = item.get("check_rel") or item.get("dest_rel")
@@ -226,6 +241,7 @@ class ModelDownloader:
             "modelsDir": str(self.models_dir),
             "bundles": MODEL_BUNDLES,
             "voiceToModel": VOICE_TO_MODEL,
+            "sttEngineToModel": STT_ENGINE_TO_MODEL,
             "items": items,
         }
 
@@ -316,6 +332,8 @@ class ModelDownloader:
             kind = meta["kind"]
             if kind == "silero_hub":
                 ca = apply_certifi_env()
+                hub_dir = safe_torch_hub_dir(self.models_dir)
+                os.environ["TORCH_HOME"] = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
                 with _SILERO_HUB_LOCK:
                     prev_ctx = ssl._create_default_https_context
                     try:
@@ -323,6 +341,7 @@ class ModelDownloader:
                             ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)
                         import torch
 
+                        torch.hub.set_dir(str(hub_dir))
                         torch.hub.load(
                             repo_or_dir="snakers4/silero-models",
                             model="silero_tts",
@@ -332,6 +351,8 @@ class ModelDownloader:
                         )
                     finally:
                         ssl._create_default_https_context = prev_ctx
+                if find_silero_v5_pt(self.models_dir) is None:
+                    raise RuntimeError("Silero v5_ru.pt weight file missing after download (check antivirus/disk/non-ASCII path).")
             elif kind == "hf_whisper":
                 apply_certifi_env()
                 self._set_job(mid, "downloading", 0.05)

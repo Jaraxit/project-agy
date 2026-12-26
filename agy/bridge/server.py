@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import threading
 import time
@@ -313,7 +314,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.3.2"
+    VERSION = "2.3.3"
 
     def __init__(
         self,
@@ -1825,12 +1826,21 @@ class BridgeServer:
                 nev_status = dict(self.nevada.status())
             except Exception as exc:
                 nev_status = {"error": str(exc)}
+        agy_path = str(_cfg_get(self.config, "agy_path", "agyPath", "") or "").strip()
+        agy_found = bool(
+            (agy_path and os.path.isfile(agy_path))
+            or shutil.which(agy_path or "agy")
+            or shutil.which("agy")
+            or shutil.which("agy.exe")
+        )
         return JSONResponse(
             {
                 "ok": True,
                 "version": self.VERSION,
                 "uptimeSeconds": round(time.time() - self._started_at, 1),
                 "port": self.port,
+                "agyCliFound": agy_found,
+                "agyCliInstallCmd": "irm https://antigravity.google/cli/install.ps1 | iex",
                 "identity": self._identity_snapshot(),
                 "voice": self._voice_health(),
                 "phonesOnline": len(self.get_connected_phones()),
@@ -1855,11 +1865,20 @@ class BridgeServer:
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         ips = _get_local_ips()
         apk_exists = self.apk_path.exists()
+        agy_path = str(_cfg_get(self.config, "agy_path", "agyPath", "") or "").strip()
+        agy_found = bool(
+            (agy_path and os.path.isfile(agy_path))
+            or shutil.which(agy_path or "agy")
+            or shutil.which("agy")
+            or shutil.which("agy.exe")
+        )
         return JSONResponse(
             {
                 "ok": True,
                 "version": self.VERSION,
                 "port": self.port,
+                "agyCliFound": agy_found,
+                "agyCliInstallCmd": "irm https://antigravity.google/cli/install.ps1 | iex",
                 "primaryIp": self._primary_ip(),
                 "ips": ips,
                 "baseUrl": self._base_url(),
