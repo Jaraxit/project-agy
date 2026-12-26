@@ -419,7 +419,7 @@ class TestProjectAgyApp(unittest.TestCase):
                 finally:
                     app.voice = v
                 h = app.health()
-                self.assertEqual(h["version"], "2.0.0")
+                self.assertEqual(h["version"], "2.2.9")
                 # Config validation: invalid port ignored, wakeWords deduped, agydiveMode normalized
                 changed = cfg.apply_dict({"port": 99999, "agydiveMode": "AUTO", "wakeWords": ["Невада", "невада", "AgyDive"]})
                 self.assertEqual(cfg.port, 18999)
@@ -851,6 +851,216 @@ class TestMcpSchemaAndFallback(unittest.TestCase):
         with patch.object(mod, "_bridge_request", side_effect=RuntimeError("HTTP 500: boom")):
             with self.assertRaises(RuntimeError):
                 mod._pc_call("mouse", {"action": "double_click", "x": 10, "y": 20})
+
+
+class V229FeaturesTests(unittest.TestCase):
+    """Tests for v2.2.9: modular prompt, 1× wake stops commentator, updater, auto gaming mode."""
+
+    def test_prompt_builder_modular_and_gemini_md_sync(self) -> None:
+        from core import prompt_builder as pb
+
+        self.assertEqual(len(pb.PROMPT_SECTIONS), 7)
+        full = pb.assemble_prompt(enabled=True)
+        self.assertIn("tester", full)
+        self.assertIn("check-limit", full)
+        self.assertIn("voice_speak", full)
+
+        # Disabled master toggle returns empty string
+        self.assertEqual(pb.assemble_prompt(enabled=False), "")
+
+        # Toggle off one section + override another + add custom text
+        partial = pb.assemble_prompt(
+            enabled=True,
+            modules={"voice_speak_caution": False, "calls_policy": False},
+            section_texts={"tester_push": "CUSTOM_TESTER_LINE"},
+            custom_text="EXTRA_USER_RULE",
+        )
+        self.assertNotIn("НЕ злоупотребляй озвучкой", partial)
+        self.assertNotIn("phone_background_task", partial)
+        self.assertIn("CUSTOM_TESTER_LINE", partial)
+        self.assertIn("EXTRA_USER_RULE", partial)
+
+        # sync_to_gemini_md preserves user content outside markers
+        with tempfile.TemporaryDirectory() as td:
+            gmd = Path(td) / "GEMINI.md"
+            gmd.write_text("# My Personal Rule\nKeep this intact.\n", encoding="utf-8")
+            pb.sync_to_gemini_md(gmd, "FIRST_BLOCK")
+            txt1 = gmd.read_text(encoding="utf-8")
+            self.assertIn("Keep this intact.", txt1)
+            self.assertIn("FIRST_BLOCK", txt1)
+            self.assertIn(pb.MARKER_START, txt1)
+            self.assertIn(pb.MARKER_END, txt1)
+            pb.sync_to_gemini_md(gmd, "SECOND_BLOCK")
+            txt2 = gmd.read_text(encoding="utf-8")
+            self.assertIn("Keep this intact.", txt2)
+            self.assertNotIn("FIRST_BLOCK", txt2)
+            self.assertIn("SECOND_BLOCK", txt2)
+
+    def test_updater_semver_protection_and_zip_traversal(self) -> None:
+        import zipfile
+        from core import updater as upd
+
+        self.assertTrue(upd.is_newer("v2.2.9", "2.2.8.1"))
+        self.assertTrue(upd.is_newer("2.2.10", "2.2.9"))
+        self.assertFalse(upd.is_newer("2.2.8.1", "2.2.9"))
+        self.assertFalse(upd.is_newer("v2.2.9", "2.2.9"))
+        self.assertEqual(upd.validate_repo("https://github.com/Jaraxit/project-agy.git"), "Jaraxit/project-agy")
+        with self.assertRaises(ValueError):
+            upd.validate_repo("not valid / repo!!")
+        self.assertEqual(upd.mask_token("ghp_1234567890abcd"), "ghp_…abcd")
+
+        # Protected paths check
+        self.assertTrue(upd._is_protected_rel(Path("data/config.json")))
+        self.assertTrue(upd._is_protected_rel(Path("models/gigaam/model.int8.onnx")))
+        self.assertTrue(upd._is_protected_rel(Path("android/app/my.jks")))
+        self.assertTrue(upd._is_protected_rel(Path("desktop-hub/node_modules/electron/index.js")))
+        self.assertFalse(upd._is_protected_rel(Path("project_agy.py")))
+        self.assertFalse(upd._is_protected_rel(Path("bridge/public/app.js")))
+
+        # Path traversal must be rejected
+        with tempfile.TemporaryDirectory() as td:
+            bad_zip = Path(td) / "evil.zip"
+            stage = Path(td) / "stage"
+            stage.mkdir()
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../escape.txt", "pwn")
+            with self.assertRaises(ValueError):
+                upd._safe_extract_zip(bad_zip, stage)
+
+    def test_auto_gaming_monitor_hysteresis_and_manual_override(self) -> None:
+        from core.load_monitor import AutoGamingMonitor
+
+        gaming = {"on": False}
+        events_log: list[tuple[bool, str]] = []
+        samples: list[dict[str, float]] = [
+            {"totalCpu": 80.0, "agyCpu": 70.0, "externalCpu": 10.0},  # AGY itself -> stay off!
+            {"totalCpu": 85.0, "agyCpu": 72.0, "externalCpu": 13.0},
+            {"totalCpu": 75.0, "agyCpu": 5.0, "externalCpu": 70.0},   # hit 1 > 60
+            {"totalCpu": 78.0, "agyCpu": 5.0, "externalCpu": 73.0},   # hit 2 -> ENTER!
+            {"totalCpu": 40.0, "agyCpu": 2.0, "externalCpu": 38.0},   # low 1 <= 45
+            {"totalCpu": 35.0, "agyCpu": 2.0, "externalCpu": 33.0},   # low 2 -> EXIT (exit_hits=2)
+        ]
+        idx = {"i": 0}
+
+        def _sample() -> dict[str, float] | None:
+            if idx["i"] >= len(samples):
+                return None
+            val = samples[idx["i"]]
+            idx["i"] += 1
+            return val
+
+        def _set(val: bool, meta: dict) -> None:
+            gaming["on"] = val
+            events_log.append((val, meta["reason"]))
+
+        mon = AutoGamingMonitor(
+            is_enabled_fn=lambda: True,
+            is_gaming_fn=lambda: gaming["on"],
+            set_gaming_fn=_set,
+            get_threshold_fn=lambda: 60.0,
+            sample_fn=_sample,
+            enter_hits=2,
+            exit_hits=2,
+            exit_margin_pct=15.0,
+            manual_cooldown_s=120.0,
+        )
+        mon.tick(); mon.tick()
+        self.assertFalse(gaming["on"], "AGY own CPU load must NOT trigger gaming mode")
+        mon.tick()
+        self.assertFalse(gaming["on"], "Need 2 consecutive external high samples")
+        mon.tick()
+        self.assertTrue(gaming["on"], "2nd high external sample must enter gaming mode")
+        mon.tick()
+        self.assertTrue(gaming["on"])
+        mon.tick()
+        self.assertFalse(gaming["on"], "Sustained low external load must exit auto gaming mode")
+        self.assertEqual(events_log, [(True, "high_external_load"), (False, "external_load_normal")])
+
+        # Manual ON must NOT auto-exit on low CPU
+        mon.notify_manual_override(True)
+        gaming["on"] = True
+        samples.extend([
+            {"totalCpu": 15.0, "agyCpu": 1.0, "externalCpu": 14.0},
+            {"totalCpu": 15.0, "agyCpu": 1.0, "externalCpu": 14.0},
+        ])
+        mon.tick(); mon.tick()
+        self.assertTrue(gaming["on"], "Manual gaming mode must not auto-disable")
+
+    def test_single_wake_word_stops_commentator(self) -> None:
+        from project_agy import ProjectAgyApp
+
+        class _StubSub:
+            def start(self) -> None: pass
+            def stop(self) -> None: pass
+
+        class _CommNev(_StubSub):
+            def __init__(self) -> None:
+                self.comm_enabled = True
+                self.calls: list[tuple[str, str, str | None]] = []
+            def commentator_status(self) -> dict:
+                return {"enabled": self.comm_enabled}
+            def set_commentator(self, enabled: bool, interval_s: float = 15.0) -> dict:
+                self.comm_enabled = bool(enabled)
+                return {"enabled": self.comm_enabled, "interval_s": interval_s}
+            def handle_command(self, text: str, source: str = "voice", force_target: str | None = None) -> dict:
+                self.calls.append((source, text, force_target))
+                return {"ok": True, "reply": "ok"}
+
+        class _WinVoice(_StubSub):
+            def __init__(self) -> None:
+                self.windows: list[float] = []
+                self.wake_cb = None
+                self.stopped_tts = 0
+            def on_wake(self, cb): self.wake_cb = cb
+            def stop_speaking(self) -> None: self.stopped_tts += 1
+            def open_active_window(self, s: float) -> None: self.windows.append(s)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = config.ProjectAgyConfig.load(
+                config_path=tmp_path / "config.json",
+                legacy_config_path=None,
+                create_if_missing=True,
+                apply_env_overrides=False,
+                models_dir=tmp_path / "models",
+            )
+            cnev = _CommNev()
+            wv = _WinVoice()
+            app = ProjectAgyApp(
+                cfg=cfg,
+                no_tray=True,
+                no_overlay=True,
+                voice=wv,
+                agydive=_StubSub(),
+                nevada=cnev,
+                bridge=_StubSub(),
+                write_runtime_file=False,
+                console_log=False,
+            )
+            app.chimes._play_fn = lambda _pcm, _sr: None
+            app.start()
+            try:
+                # 1. Bare "Невада" stops Commentator immediately & opens 4.0s window (no LLM call!)
+                app._handle_voice_text("Невада")
+                self.assertFalse(cnev.comm_enabled)
+                self.assertEqual(cnev.calls, [])
+                self.assertEqual(wv.windows, [4.0])
+
+                # 2. "Невада, который час" stops Commentator and runs command immediately
+                cnev.comm_enabled = True
+                app._handle_voice_text("Невада, который час")
+                self.assertFalse(cnev.comm_enabled)
+                self.assertEqual(cnev.calls[-1], ("voice", "который час", "nevada"))
+
+                # 3. Hardware _on_wake with bare wake word also stops Commentator
+                cnev.comm_enabled = True
+                class _W:
+                    actor = "nevada"
+                    command = ""
+                wv.wake_cb(_W())
+                self.assertFalse(cnev.comm_enabled)
+            finally:
+                app.stop()
 
 
 if __name__ == "__main__":

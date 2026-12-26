@@ -791,3 +791,37 @@ label { font-size: 12px; color: var(--muted); }
 }
 .toast.ok { border-left-color: var(--green); }
 .toast.err { border-left-color: var(--red); }
+
+/* Modular System Prompt Editor */
+.prompt-sections-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prompt-sec {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 10px 12px;
+  transition: border-color 0.16s ease, opacity 0.16s ease;
+}
+.prompt-sec.enabled { border-color: color-mix(in srgb, var(--brand-accent) 34%, var(--border-subtle)); }
+.prompt-sec.disabled { opacity: 0.62; }
+.prompt-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.prompt-sec-info { min-width: 0; flex: 1; }
+.prompt-sec-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13px; }
+.prompt-sec-desc { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+.prompt-sec-editor { margin-top: 8px; display: none; flex-direction: column; gap: 6px; }
+.prompt-sec-editor.open { display: flex; }
+.prompt-sec-editor textarea {
+  width: 100%;
+  min-height: 92px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+}

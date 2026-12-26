@@ -40,7 +40,8 @@
 
 Unified modular web console running locally at **`http://127.0.0.1:8765/`** (formerly `Control Center`).
 - **Live Hub Overview:** 4-card KPI strip (`AgyPhone`, `Modules 4/4`, `MCP Tools 35/35`, `Queue · Timers`), active mode cards (`Antigravity`, `AgyQuickTask`, `AgyDive`), chat with clear-history button, live activity feed, toast notifications, and language switcher.
-- **Modular Subsystems and Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, or any of the **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`) live with search and `All ON` / `All OFF` buttons. Settings persist in `data/config.json`, apply immediately in the MCP gate, and sync in real time to **`AgyPhone`**.
+- **Modular Subsystems, System Prompt, and Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, any of the **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`), and **7 modular Antigravity system prompt sections** (per-section editable text, custom rules, live preview, and marker-safe `GEMINI.md` sync). Settings persist in `data/config.json`, apply immediately in the MCP gate, and sync in real time to **`AgyPhone`**.
+- **Desktop App, Auto-Updater, and Auto Gaming Mode:** lightweight Electron desktop shell (`desktop-hub/` with Edge/Chrome `--app=` fallback and Desktop shortcut script), GitHub Releases / Git auto-updater (public repos or private Collaborator access via `gh` login or local PAT, preserving `data/` and `models/`), and zero-dependency Win32 **Auto Gaming Mode** (>60% non-AGY CPU load with hysteresis).
 - **Themes and Remote Access:** obsidian-black and red `#E61C1D` (**AGY**) or purple `#7A14FF` (**AGYstorm**), reduced-effects mode, on-demand speech model downloader, and 1-click **Cloudflare Tunnel**.
 
 ---
@@ -215,7 +216,7 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 
 | Folder | Description |
 |---|---|
-| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`). |
+| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), including `desktop-hub/` Electron shell and `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Unified **AgyPhone 2.2.8** (`versionCode=22`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
@@ -239,7 +240,9 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 4. Download speech models on demand from **`AgyHub` (`http://127.0.0.1:8765/`) → Settings → Speech Models** (`all_core` or `all_en`, keeping release archives around `13.6 MB`).
 5. Launch via `Start Project AGY.vbs` or `Start Project AGYstorm.vbs` (`--edition agystorm`). For remote access outside home Wi-Fi, enable **Cloudflare Tunnel** inside the **Phone** tab.
 6. Register `mcp/project_agy_mcp.py` in `%USERPROFILE%\.gemini\config\mcp_config.json` and restart Antigravity so all 35 MCP tools load.
-7. *(Optional)* Build `AgyPhone` locally with JDK 17 or 21 and Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
+7. *(Optional)* Run **`agy/INSTALL_WITH_ANTIGRAVITY.md`** inside Antigravity for an interactive guided install (asks edition, modules, speech models, autostart, `AgyHub` desktop shortcut, prompt sections, and GitHub updater).
+8. *(Optional)* Launch **`AgyHub` Desktop** via `agy/desktop-hub/Launch AgyHub Desktop.bat` (or run `npm.cmd install` in `agy/desktop-hub/` for the full Electron window + tray).
+9. *(Optional)* Build `AgyPhone` locally with JDK 17 or 21 and Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
 
 ---
 
@@ -287,7 +290,8 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 Единая модульная веб-панель управления на **`http://127.0.0.1:8765/`** (бывший `Control Center`).
 - **Живой обзор:** 4 KPI-карточки (`AgyPhone`, `Модули 4/4`, `MCP-инструменты 35/35`, `Очередь · Таймеры`), карточки активных режимов (`Antigravity`, `AgyQuickTask`, `AgyDive`), чат с кнопкой очистки истории, лента активности, toast-уведомления и переключатель языка.
-- **Модульность и отключение MCP:** выключай **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`** или любой из **35 MCP-инструментов** (`PHONE`, `PC`, `CORE`, `POWER`) в реальном времени с поиском и кнопками `Все вкл` и `Все выкл`. Настройки сохраняются в `data/config.json`, сразу применяются MCP-фильтром и синхронизируются с **`AgyPhone`**.
+- **Модульность, системный промпт и MCP-фильтры:** выключай **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, любой из **35 MCP-инструментов** (`PHONE`, `PC`, `CORE`, `POWER`) и **7 разделов системного промпта Antigravity** (редактируемый текст каждой части, свои правила, предпросмотр и безопасная синхронизация с `GEMINI.md`). Настройки сохраняются в `data/config.json`, сразу применяются MCP-фильтром и синхронизируются с **`AgyPhone`**.
+- **Настольный `AgyHub`, авто-обновление и авто-игровой режим:** лёгкая Electron-обёртка (`desktop-hub/` с автоматическим откатом на Edge/Chrome `--app=` и скриптом ярлыка), авто-обновление из GitHub Releases / Git (public или приватный доступ Collaborator через `gh` / локальный PAT с защитой `data/` и `models/`), отключение комментатора по **`1× Wake Word`** и авто-переход в игровой режим при внешней нагрузке CPU **>60%** (без учёта самой AGY).
 - **Темы и внешний доступ:** чёрно-красная `#E61C1D` (**AGY**) или фиолетовая `#7A14FF` (**AGYstorm**), облегчённая графика, докачка моделей речи по требованию и **Cloudflare Tunnel** в один клик.
 
 ---

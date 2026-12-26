@@ -1,0 +1,264 @@
+"use strict";
+
+const { app, BrowserWindow, Menu, Tray, shell, nativeImage } = require("electron");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const http = require("http");
+const path = require("path");
+
+const PROJECT_ROOT = path.resolve(__dirname, "..");
+const CONFIG_PATH = path.join(PROJECT_ROOT, "data", "config.json");
+const START_VBS = path.join(PROJECT_ROOT, "Start Project AGY.vbs");
+const ICON_PATH = path.join(__dirname, "icon.png");
+const ICON_STORM_PATH = path.join(__dirname, "icon-storm.png");
+
+let mainWindow = null;
+let tray = null;
+let isQuitting = false;
+
+function readConfig() {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+      return raw && typeof raw === "object" ? raw : {};
+    }
+  } catch {}
+  return {};
+}
+
+function getHubInfo() {
+  const cfg = readConfig();
+  const port = Number(cfg.port) > 0 && Number(cfg.port) <= 65535 ? Number(cfg.port) : 8765;
+  const theme = String(cfg.theme || cfg.edition || "agy").toLowerCase() === "agystorm" ? "agystorm" : "agy";
+  const accent = theme === "agystorm" ? "#7A14FF" : "#E61C1D";
+  return { port, url: `http://127.0.0.1:${port}/`, healthUrl: `http://127.0.0.1:${port}/health`, theme, accent };
+}
+
+function checkHealth(url, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(res.statusCode >= 200 && res.statusCode < 500);
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+  });
+}
+
+function spawnBackendIfAvailable() {
+  try {
+    if (process.platform === "win32" && fs.existsSync(START_VBS)) {
+      const child = spawn("wscript.exe", [START_VBS], {
+        cwd: PROJECT_ROOT,
+        detached: true,
+        stdio: "ignore",
+      });
+      child.unref();
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function splashHtml(accent, message) {
+  const safeMsg = String(message || "Starting Project AGY...").replace(/[<>&]/g, "");
+  return (
+    "data:text/html;charset=utf-8," +
+    encodeURIComponent(
+      `<!DOCTYPE html><html><head><meta charset="utf-8"><style>` +
+        `body{margin:0;height:100vh;display:grid;place-items:center;background:#050507;color:#F7F5F4;font-family:'Segoe UI',system-ui,sans-serif;}` +
+        `.box{text-align:center;display:flex;flex-direction:column;align-items:center;gap:14px;}` +
+        `.logo{width:56px;height:56px;border-radius:16px;background:${accent};color:#050507;font-weight:900;font-size:18px;display:grid;place-items:center;box-shadow:0 12px 32px ${accent}55;}` +
+        `.spin{width:22px;height:22px;border:2.5px solid rgba(255,255,255,.15);border-top-color:${accent};border-radius:50%;animation:s .8s linear infinite;}` +
+        `@keyframes s{to{transform:rotate(360deg)}}` +
+        `.sub{font-size:13px;color:#9D9696;}` +
+        `</style></head><body><div class="box"><div class="logo">AGY</div>` +
+        `<strong>AgyHub</strong><div class="spin"></div><div class="sub">${safeMsg}</div></div></body></html>`
+    )
+  );
+}
+
+function errorHtml(accent, url) {
+  const safeUrl = String(url).replace(/[<>&"']/g, "");
+  return (
+    "data:text/html;charset=utf-8," +
+    encodeURIComponent(
+      `<!DOCTYPE html><html><head><meta charset="utf-8"><style>` +
+        `body{margin:0;height:100vh;display:grid;place-items:center;background:#050507;color:#F7F5F4;font-family:'Segoe UI',system-ui,sans-serif;}` +
+        `.box{max-width:440px;text-align:center;padding:28px;border-radius:16px;background:#0e0d11;border:1px solid ${accent}44;}` +
+        `button{margin-top:16px;padding:9px 18px;border-radius:10px;border:none;background:${accent};color:#fff;font-weight:700;cursor:pointer;}` +
+        `p{color:#9D9696;font-size:13px;line-height:1.5;}` +
+        `</style></head><body><div class="box"><h2>AgyHub Offline</h2>` +
+        `<p>Project AGY server is not responding at <code>${safeUrl}</code>.<br/>Start <b>Start Project AGY.bat</b> or press Retry.</p>` +
+        `<button onclick="location.href='${safeUrl}'">Retry</button></div></body></html>`
+    )
+  );
+}
+
+function resolveIcon(theme) {
+  const preferred = theme === "agystorm" && fs.existsSync(ICON_STORM_PATH) ? ICON_STORM_PATH : ICON_PATH;
+  if (fs.existsSync(preferred)) {
+    return nativeImage.createFromPath(preferred);
+  }
+  return undefined;
+}
+
+function createTray(hub) {
+  if (process.argv.includes("--no-tray") || tray) return;
+  const img = resolveIcon(hub.theme);
+  if (!img || img.isEmpty()) return;
+  try {
+    tray = new Tray(img.resize({ width: 16, height: 16 }));
+    tray.setToolTip("AgyHub — Project AGY");
+    const menu = Menu.buildFromTemplate([
+      {
+        label: "Open AgyHub",
+        click: () => {
+          if (mainWindow) {
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        },
+      },
+      {
+        label: "Reload",
+        click: () => {
+          if (mainWindow) mainWindow.loadURL(hub.url);
+        },
+      },
+      { type: "separator" },
+      {
+        label: "Quit AgyHub Window",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(menu);
+    tray.on("click", () => {
+      if (!mainWindow) return;
+      if (mainWindow.isVisible()) mainWindow.focus();
+      else mainWindow.show();
+    });
+  } catch {}
+}
+
+async function waitForBackend(hub, maxWaitMs = 15000) {
+  if (await checkHealth(hub.healthUrl, 1200)) return true;
+  spawnBackendIfAvailable();
+  const start = Date.now();
+  while (Date.now() - start < maxWaitMs) {
+    await new Promise((r) => setTimeout(r, 600));
+    if (await checkHealth(hub.healthUrl, 1200)) return true;
+  }
+  return false;
+}
+
+async function createMainWindow() {
+  const hub = getHubInfo();
+  const icon = resolveIcon(hub.theme);
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 940,
+    minHeight: 620,
+    title: "AgyHub — Project AGY",
+    backgroundColor: "#050507",
+    autoHideMenuBar: true,
+    icon,
+    titleBarStyle: process.platform === "win32" ? "hidden" : "default",
+    titleBarOverlay:
+      process.platform === "win32"
+        ? { color: "#09090d", symbolColor: "#F7F5F4", height: 34 }
+        : undefined,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(`http://127.0.0.1:${hub.port}`) || url.startsWith(`http://localhost:${hub.port}`)) {
+      return { action: "allow" };
+    }
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+      shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    const isLocal =
+      url.startsWith(`http://127.0.0.1:${hub.port}`) ||
+      url.startsWith(`http://localhost:${hub.port}`) ||
+      url.startsWith("data:");
+    if (!isLocal && (url.startsWith("http://") || url.startsWith("https://"))) {
+      event.preventDefault();
+      shell.openExternal(url);
+    }
+  });
+
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    if (input.key === "F5" || (input.control && input.key.toLowerCase() === "r")) {
+      mainWindow.reload();
+      event.preventDefault();
+    } else if (input.key === "F12") {
+      mainWindow.webContents.toggleDevTools();
+      event.preventDefault();
+    } else if (input.control && input.key.toLowerCase() === "q") {
+      isQuitting = true;
+      app.quit();
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.on("close", (event) => {
+    if (!isQuitting && tray && !process.argv.includes("--no-tray")) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
+  createTray(hub);
+
+  const online = await checkHealth(hub.healthUrl, 1000);
+  if (online) {
+    await mainWindow.loadURL(hub.url);
+    return;
+  }
+
+  await mainWindow.loadURL(splashHtml(hub.accent, "Launching Project AGY backend..."));
+  const ready = await waitForBackend(hub, 15000);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    await mainWindow.loadURL(ready ? hub.url : errorHtml(hub.accent, hub.url));
+  }
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(createMainWindow);
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") app.quit();
+  });
+}

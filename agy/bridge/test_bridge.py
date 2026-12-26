@@ -212,7 +212,7 @@ class TestUnits(unittest.TestCase):
         self.assertNotIn("**", out)
 
     def test_qr_encoder(self):
-        m = encode_qr_matrix("projectagy://pair?url=http%3A%2F%2F<YOUR_PC_LAN_IP>%3A8765&token=abc123")
+        m = encode_qr_matrix("projectagy://pair?url=http%3A%2F%2F192.168.1.50%3A8765&token=abc123")
         self.assertGreaterEqual(len(m), 29)
         self.assertEqual(len(m), len(m[0]))
         svg = qr_to_svg("hello world")
@@ -372,7 +372,7 @@ class TestBridgeIntegration(unittest.TestCase):
             auth = {"Authorization": f"Bearer {self.token}"}
             code, status = self._req("/api/status", headers=auth)
             self.assertEqual(code, 200)
-            self.assertEqual(status["version"], "2.0.0")
+            self.assertEqual(status["version"], "2.2.9")
 
             code, qr = self._req("/api/qr", headers=auth)
             self.assertEqual(code, 200)
@@ -388,6 +388,55 @@ class TestBridgeIntegration(unittest.TestCase):
         self.assertTrue(h["ok"])
         self.assertTrue(h["voice"]["sttReady"])
         self.assertEqual(h["phonesOnline"], 0)
+
+    def test_v229_prompt_config_and_update_token_redaction(self):
+        auth = {"Authorization": f"Bearer {self.token}"}
+        # Prompt config GET / POST
+        code, pc = self._req("/api/prompt-config", headers=auth)
+        self.assertEqual(code, 200)
+        self.assertTrue(pc["ok"])
+        self.assertEqual(len(pc["sections"]), 7)
+
+        code, pc2 = self._req(
+            "/api/prompt-config",
+            method="POST",
+            headers=auth,
+            body={
+                "promptEnabled": True,
+                "promptModules": {"voice_speak_caution": False},
+                "promptCustomText": "MY_TEST_CUSTOM_RULE",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(pc2["promptModules"]["voice_speak_caution"])
+        self.assertIn("MY_TEST_CUSTOM_RULE", pc2["assembled"])
+
+        # Update config saves token locally but NEVER exposes raw token via /api/status
+        secret_pat = "test_redacted_tok_9999"
+        code, uc = self._req(
+            "/api/update/config",
+            method="POST",
+            headers=auth,
+            body={"repo": "Jaraxit/project-agy", "token": secret_pat},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(uc["hasToken"])
+        self.assertNotIn(secret_pat, str(uc))
+
+        code, st = self._req("/api/status", headers=auth)
+        self.assertEqual(code, 200)
+        self.assertTrue(st["config"]["hasUpdateToken"])
+        self.assertNotIn(secret_pat, str(st))
+
+        # Clear token cleanly
+        code, uc2 = self._req(
+            "/api/update/config",
+            method="POST",
+            headers=auth,
+            body={"clearToken": True},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(uc2["hasToken"])
 
         code, html = self._req("/")
         self.assertEqual(code, 200)

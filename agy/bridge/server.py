@@ -144,6 +144,14 @@ def _cfg_set(cfg: Any, snake: str, value: Any, camel: Optional[str] = None) -> N
         except AttributeError:
             if camel:
                 setattr(cfg, camel, value)
+        return
+    # Allow setting newly introduced fields (e.g. v2.2.9 keys) on SimpleNamespace / custom config mocks.
+    target_attr = camel or snake
+    if target_attr:
+        try:
+            setattr(cfg, target_attr, value)
+        except AttributeError:
+            pass
 
 
 def _cfg_save(cfg: Any) -> None:
@@ -305,7 +313,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.0.0"
+    VERSION = "2.2.9"
 
     def __init__(
         self,
@@ -504,6 +512,8 @@ class BridgeServer:
             "allowPcCommands": bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
             "nevadaSilent": bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False)),
             "gamingMode": bool(_cfg_get(self.config, "gaming_mode", "gamingMode", False)),
+            "autoGamingMode": bool(_cfg_get(self.config, "auto_gaming_mode", "autoGamingMode", True)),
+            "autoGamingThreshold": int(_cfg_get(self.config, "auto_gaming_threshold", "autoGamingThreshold", 60) or 60),
             "wakeEnabled": bool(_cfg_get(self.config, "wake_enabled", "wakeEnabled", True)),
             "workspaceDir": str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
             "publicUrl": str(_cfg_get(self.config, "public_url", "publicUrl", "")),
@@ -519,6 +529,48 @@ class BridgeServer:
             "uiLanguage": "en" if str(_cfg_get(self.config, "ui_language", "uiLanguage", "ru") or "ru").lower().startswith("en") else "ru",
             "modules": self._modules_dict(),
             "disabledMcpTools": self._disabled_mcp_list(),
+            "promptEnabled": bool(_cfg_get(self.config, "prompt_enabled", "promptEnabled", True)),
+            "updateRepo": str(_cfg_get(self.config, "update_repo", "updateRepo", "Jaraxit/project-agy") or "Jaraxit/project-agy"),
+            "hasUpdateToken": bool(str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "").strip()),
+        }
+
+    def _build_system_prompt(self, *, is_voice_call: bool) -> str:
+        from core import prompt_builder as _pb
+
+        return _pb.build_runner_prefix(
+            enabled=bool(_cfg_get(self.config, "prompt_enabled", "promptEnabled", True)),
+            modules=_cfg_get(self.config, "prompt_modules", "promptModules", None),
+            section_texts=_cfg_get(self.config, "prompt_section_texts", "promptSectionTexts", None),
+            custom_text=str(_cfg_get(self.config, "prompt_custom_text", "promptCustomText", "") or ""),
+            is_voice_call=is_voice_call,
+        )
+
+    def _prompt_config_payload(self) -> Dict[str, Any]:
+        from core import prompt_builder as _pb
+
+        enabled = bool(_cfg_get(self.config, "prompt_enabled", "promptEnabled", True))
+        raw_mods = _cfg_get(self.config, "prompt_modules", "promptModules", None)
+        raw_texts = _cfg_get(self.config, "prompt_section_texts", "promptSectionTexts", None)
+        custom = str(_cfg_get(self.config, "prompt_custom_text", "promptCustomText", "") or "")
+        mods = _pb.normalize_prompt_modules(raw_mods)
+        overrides = _pb.normalize_section_texts(raw_texts)
+        assembled = _pb.assemble_prompt(
+            enabled=enabled,
+            modules=mods,
+            section_texts=overrides,
+            custom_text=custom,
+        )
+        gmd = _pb.default_gemini_md_path()
+        return {
+            "ok": True,
+            "promptEnabled": enabled,
+            "promptModules": mods,
+            "promptSectionTexts": overrides,
+            "promptCustomText": custom,
+            "sections": _pb.get_sections_payload(prompt_modules=mods, section_texts=overrides),
+            "assembled": assembled,
+            "geminiMdPath": str(gmd),
+            "geminiMdExists": gmd.exists(),
         }
 
     def _modules_dict(self) -> Dict[str, bool]:
@@ -1135,6 +1187,7 @@ class BridgeServer:
             workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
             is_voice_call=False,
             conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+            system_prompt_prefix=self._build_system_prompt(is_voice_call=False),
             on_status=lambda lbl, _k: self.broadcast_threadsafe({"type": "chat_status", "streamId": stream_id, "status": lbl}),
             on_delta=lambda d, full: self.broadcast_threadsafe({"type": "chat_delta", "streamId": stream_id, "delta": d, "fullText": full}),
             on_conversation_id=self._update_conversation_id,
@@ -1317,6 +1370,7 @@ class BridgeServer:
             workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
             is_voice_call=True,
             conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+            system_prompt_prefix=self._build_system_prompt(is_voice_call=True),
             on_status=lambda lbl, _k: self._on_call_job_status(call, lbl),
             on_conversation_id=self._update_conversation_id,
         )
@@ -1474,6 +1528,7 @@ class BridgeServer:
             ("pcSilent", "nevada_silent"),
             ("pc_silent", "nevada_silent"),
             ("gamingMode", "gaming_mode"),
+            ("autoGamingMode", "auto_gaming_mode"),
             ("wakeEnabled", "wake_enabled"),
             ("reducedEffects", "reduced_effects"),
             ("enableDenoiser", "enable_denoiser"),
@@ -1578,6 +1633,11 @@ class BridgeServer:
             Route("/api/history/clear", self._route_history_clear, methods=["POST"]),
             Route("/api/modules", self._route_modules_get, methods=["GET"]),
             Route("/api/modules", self._route_modules_post, methods=["POST"]),
+            Route("/api/prompt-config", self._route_prompt_config_get, methods=["GET"]),
+            Route("/api/prompt-config", self._route_prompt_config_post, methods=["POST"]),
+            Route("/api/update/check", self._route_update_check, methods=["GET"]),
+            Route("/api/update/apply", self._route_update_apply, methods=["POST"]),
+            Route("/api/update/config", self._route_update_config, methods=["POST"]),
             Route("/api/events", self._route_events, methods=["GET"]),
             Route("/api/logs", self._route_logs, methods=["GET"]),
             Route("/api/screenshot", self._route_screenshot, methods=["GET"]),
@@ -2504,6 +2564,7 @@ class BridgeServer:
                 workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
                 is_voice_call=True,
                 conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+                system_prompt_prefix=self._build_system_prompt(is_voice_call=True),
                 on_conversation_id=self._update_conversation_id,
             )
             try:
@@ -3226,6 +3287,110 @@ class BridgeServer:
         summary = self._config_summary()
         await self.broadcast_all({"type": "settings_updated", "settings": summary, "modules": summary["modules"]})
         return JSONResponse({"ok": True, "modules": summary["modules"], "disabledMcpTools": summary["disabledMcpTools"]})
+
+    async def _route_prompt_config_get(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(self._prompt_config_payload())
+
+    async def _route_prompt_config_post(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        from core import prompt_builder as _pb
+
+        data = await self._json_body(request)
+        if isinstance(data.get("promptEnabled"), bool):
+            _cfg_set(self.config, "prompt_enabled", data["promptEnabled"], "promptEnabled")
+        if isinstance(data.get("promptModules"), dict):
+            cur = _pb.normalize_prompt_modules(_cfg_get(self.config, "prompt_modules", "promptModules", None))
+            for sid in _pb.SECTION_IDS:
+                if sid in data["promptModules"]:
+                    cur[sid] = bool(data["promptModules"][sid])
+            _cfg_set(self.config, "prompt_modules", cur, "promptModules")
+        if isinstance(data.get("promptSectionTexts"), dict):
+            cleaned_texts = _pb.normalize_section_texts(data["promptSectionTexts"])
+            _cfg_set(self.config, "prompt_section_texts", cleaned_texts, "promptSectionTexts")
+        if isinstance(data.get("resetSection"), str) and data["resetSection"].strip():
+            sid = data["resetSection"].strip()
+            cur_texts = dict(_pb.normalize_section_texts(_cfg_get(self.config, "prompt_section_texts", "promptSectionTexts", None)))
+            cur_texts.pop(sid, None)
+            _cfg_set(self.config, "prompt_section_texts", cur_texts, "promptSectionTexts")
+        if isinstance(data.get("promptCustomText"), str):
+            _cfg_set(self.config, "prompt_custom_text", data["promptCustomText"], "promptCustomText")
+        _cfg_save(self.config)
+
+        payload = self._prompt_config_payload()
+        if data.get("applyToGeminiMd"):
+            try:
+                sync_res = _pb.sync_to_gemini_md(None, payload["assembled"])
+                payload["geminiMdSynced"] = sync_res
+            except Exception as exc:
+                payload["geminiMdSynced"] = {"ok": False, "error": str(exc)}
+        await self.broadcast_all({"type": "prompt_config_updated", "promptEnabled": payload["promptEnabled"]})
+        return JSONResponse(payload)
+
+    async def _route_update_config(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        from core import updater as _upd
+
+        data = await self._json_body(request)
+        if isinstance(data.get("repo"), str) and data["repo"].strip():
+            try:
+                slug = _upd.validate_repo(data["repo"])
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            _cfg_set(self.config, "update_repo", slug, "updateRepo")
+        if data.get("clearToken"):
+            _cfg_set(self.config, "update_github_token", "", "updateGithubToken")
+        elif isinstance(data.get("token"), str) and data["token"].strip():
+            _cfg_set(self.config, "update_github_token", data["token"].strip(), "updateGithubToken")
+        _cfg_save(self.config)
+        tok = str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "")
+        return JSONResponse({
+            "ok": True,
+            "repo": str(_cfg_get(self.config, "update_repo", "updateRepo", _upd.DEFAULT_REPO) or _upd.DEFAULT_REPO),
+            "hasToken": bool(tok),
+            "tokenMasked": _upd.mask_token(tok),
+        })
+
+    async def _route_update_check(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        from core import updater as _upd
+
+        repo = str(_cfg_get(self.config, "update_repo", "updateRepo", _upd.DEFAULT_REPO) or _upd.DEFAULT_REPO)
+        tok = str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "")
+        edition = str(_cfg_get(self.config, "edition", "edition", "agy") or "agy")
+        res = await asyncio.to_thread(
+            _upd.check_for_update,
+            repo=repo,
+            current_version=self.VERSION,
+            token=tok,
+            edition=edition,
+            root_dir=PROJECT_ROOT,
+        )
+        res["hasToken"] = bool(tok)
+        res["tokenMasked"] = _upd.mask_token(tok)
+        return JSONResponse(res)
+
+    async def _route_update_apply(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        from core import updater as _upd
+
+        repo = str(_cfg_get(self.config, "update_repo", "updateRepo", _upd.DEFAULT_REPO) or _upd.DEFAULT_REPO)
+        tok = str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "")
+        edition = str(_cfg_get(self.config, "edition", "edition", "agy") or "agy")
+        res = await asyncio.to_thread(
+            _upd.apply_update,
+            root_dir=PROJECT_ROOT,
+            repo=repo,
+            current_version=self.VERSION,
+            token=tok,
+            edition=edition,
+        )
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
     async def _route_tunnel_stop(self, request: Request) -> Response:
         if not self._is_authorized_request(request):

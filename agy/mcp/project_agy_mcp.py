@@ -336,10 +336,24 @@ def _dump(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=2)
 
 
+def _load_dynamic_instructions() -> str:
+    try:
+        from core.prompt_builder import load_prompt_from_config
+
+        enabled, text = load_prompt_from_config()
+        if not enabled:
+            return ""
+        if text:
+            return text
+    except Exception:
+        pass
+    return SERVER_INSTRUCTIONS
+
+
 mcp = MCPServer(
     name="project-agy",
-    version="2.0.0",
-    instructions=SERVER_INSTRUCTIONS,
+    version="2.2.9",
+    instructions=_load_dynamic_instructions(),
 )
 
 

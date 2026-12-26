@@ -59,6 +59,8 @@
       tgl_silent_sub: "Без голоса и звуков на колонках",
       tgl_gaming: "Игровой режим",
       tgl_gaming_sub: "GigaAM на CPU (0 VRAM)",
+      tgl_auto_gaming: "Авто-игровой режим (>60%)",
+      tgl_auto_gaming_sub: "Включается при нагрузке ПК другими программами",
       tgl_commentator: "Комментатор (15с)",
       tgl_commentator_sub: "Короткий комментарий экрана",
       tgl_allow_pc: "Команды на ПК",
@@ -146,6 +148,31 @@
       ws_ok: "WS: онлайн",
       ws_off: "WS: переподключение...",
       empty_mcp: "Ничего не найдено",
+      sec_prompt_mod: "Системный промпт для Antigravity",
+      prompt_mod_hint: "Включай отдельные части промпта, правь их текст и синхронизируй с GEMINI.md",
+      prompt_master: "Активен",
+      prompt_custom_lbl: "Дополнительный текст (свой промпт)",
+      prompt_custom_ph: "Любые свои правила для Antigravity...",
+      btn_save_gemini: "Сохранить и в GEMINI.md",
+      btn_preview_prompt: "Предпросмотр",
+      btn_edit_text: "Текст",
+      btn_reset_sec: "Сбросить",
+      badge_custom: "изменён",
+      prompt_saved: "Промпт сохранён",
+      prompt_synced: "Синхронизировано с GEMINI.md",
+      sec_updates: "Обновления (GitHub)",
+      upd_hint: "Публичный репозиторий или приватный доступ Collaborator",
+      upd_repo_lbl: "Репозиторий (owner/repo)",
+      upd_token_lbl: "Collaborator PAT (необязательно для public / gh login)",
+      btn_clear_tok: "Сбросить",
+      btn_check_upd: "Проверить",
+      btn_apply_upd: "Обновить сейчас",
+      upd_checking: "Проверяю GitHub...",
+      upd_up_to_date: "Установлена последняя версия",
+      upd_available: "Доступно обновление:",
+      upd_confirm: "Обновить Project AGY из GitHub? Папки data/ и models/ сохранятся.",
+      upd_done: "Обновление применено! Перезапустите Project AGY.",
+      upd_tok_set: "Токен сохранён",
     },
     en: {
       ready_sub: "Ready for commands",
@@ -202,6 +229,8 @@
       tgl_silent_sub: "No voice or chimes on speakers",
       tgl_gaming: "Gaming mode",
       tgl_gaming_sub: "GigaAM on CPU (0 VRAM)",
+      tgl_auto_gaming: "Auto gaming mode (>60%)",
+      tgl_auto_gaming_sub: "Enables when non-AGY apps load the PC",
       tgl_commentator: "Commentator (15s)",
       tgl_commentator_sub: "Brief screen commentary",
       tgl_allow_pc: "PC commands",
@@ -289,6 +318,31 @@
       ws_ok: "WS: online",
       ws_off: "WS: reconnecting...",
       empty_mcp: "No matching tools",
+      sec_prompt_mod: "Antigravity System Prompt",
+      prompt_mod_hint: "Toggle prompt sections, edit their text, and sync to GEMINI.md",
+      prompt_master: "Enabled",
+      prompt_custom_lbl: "Additional custom text",
+      prompt_custom_ph: "Any extra rules for Antigravity...",
+      btn_save_gemini: "Save & Apply to GEMINI.md",
+      btn_preview_prompt: "Preview",
+      btn_edit_text: "Text",
+      btn_reset_sec: "Reset",
+      badge_custom: "edited",
+      prompt_saved: "Prompt saved",
+      prompt_synced: "Synced to GEMINI.md",
+      sec_updates: "Updates (GitHub)",
+      upd_hint: "Public repo or private Collaborator access",
+      upd_repo_lbl: "Repository (owner/repo)",
+      upd_token_lbl: "Collaborator PAT (optional for public / gh login)",
+      btn_clear_tok: "Clear",
+      btn_check_upd: "Check",
+      btn_apply_upd: "Update now",
+      upd_checking: "Checking GitHub...",
+      upd_up_to_date: "Up to date",
+      upd_available: "Update available:",
+      upd_confirm: "Update Project AGY from GitHub? data/ and models/ will be preserved.",
+      upd_done: "Update applied! Restart Project AGY.",
+      upd_tok_set: "Token saved",
     },
   };
 
@@ -370,6 +424,7 @@
     }
     renderModulesGrid();
     renderMcpTools();
+    renderPromptSections();
   }
 
   window.setUiLang = async function (lang, persistServer = true) {
@@ -414,9 +469,9 @@
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${id}`));
     if (id === "agydive") { refreshScreenshot(); loadTimelapses(); }
     if (id === "settings") { loadVocab(); loadModels(); }
-    if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); }
+    if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); loadUpdateMeta(); }
     if (id === "phone") { refreshQr(); loadTunnel(); }
-    if (id === "modules") { loadModules(); }
+    if (id === "modules") { loadModules(); loadPromptConfig(); }
   };
 
   window.previewTheme = function (val) {
@@ -605,6 +660,8 @@
     applyAssistantNameUi(cfg.assistantName || "Nevada");
     document.getElementById("cfgSilent").checked = Boolean(cfg.nevadaSilent);
     document.getElementById("cfgGaming").checked = Boolean(cfg.gamingMode);
+    const agEl = document.getElementById("cfgAutoGaming");
+    if (agEl) agEl.checked = cfg.autoGamingMode !== false;
     document.getElementById("cfgWake").checked = Boolean(cfg.wakeEnabled);
     document.getElementById("cfgAllowPc").checked = Boolean(cfg.allowPcCommands);
     document.getElementById("cfgAgyMode").value = cfg.agyMode || "accept-edits";
@@ -836,6 +893,7 @@
       body: JSON.stringify({
         nevadaSilent: document.getElementById("cfgSilent").checked,
         gamingMode: document.getElementById("cfgGaming").checked,
+        autoGamingMode: document.getElementById("cfgAutoGaming")?.checked !== false,
         wakeEnabled: document.getElementById("cfgWake").checked,
       }),
     });
@@ -850,6 +908,7 @@
       body: JSON.stringify({
         nevadaSilent: document.getElementById("cfgSilent").checked,
         gamingMode: document.getElementById("cfgGaming").checked,
+        autoGamingMode: document.getElementById("cfgAutoGaming")?.checked !== false,
         wakeEnabled: document.getElementById("cfgWake").checked,
         allowPcCommands: document.getElementById("cfgAllowPc").checked,
         agyMode: document.getElementById("cfgAgyMode").value,
@@ -1469,6 +1528,263 @@
     }
   };
 
+  // -------- Modular System Prompt --------
+  let _promptState = {
+    promptEnabled: true,
+    promptModules: {},
+    promptSectionTexts: {},
+    promptCustomText: "",
+    sections: [],
+    assembled: "",
+  };
+  const _openPromptEditors = new Set();
+
+  function updatePromptBadge() {
+    const secs = _promptState.sections || [];
+    const onCount = secs.filter((s) => _promptState.promptModules[s.id] !== false).length;
+    const badge = document.getElementById("promptActiveBadge");
+    if (badge) {
+      badge.textContent = _promptState.promptEnabled ? `${onCount} / ${secs.length || 7}` : t("mod_off");
+    }
+  }
+
+  function renderPromptSections() {
+    const el = document.getElementById("promptSectionsList");
+    if (!el) return;
+    const master = document.getElementById("promptMasterToggle");
+    if (master) master.checked = _promptState.promptEnabled !== false;
+    const customEl = document.getElementById("promptCustomText");
+    if (customEl && document.activeElement !== customEl) customEl.value = _promptState.promptCustomText || "";
+
+    const secs = _promptState.sections || [];
+    el.innerHTML = secs.map((s) => {
+      const on = _promptState.promptModules[s.id] !== false;
+      const title = uiLang === "en" ? s.titleEn : s.titleRu;
+      const desc = uiLang === "en" ? s.descEn : s.descRu;
+      const curText = (_promptState.promptSectionTexts[s.id] !== undefined) ? _promptState.promptSectionTexts[s.id] : s.text;
+      const isCustom = Boolean(_promptState.promptSectionTexts[s.id] && _promptState.promptSectionTexts[s.id].trim() !== s.defaultText.trim());
+      const open = _openPromptEditors.has(s.id);
+      return `<div class="prompt-sec${on && _promptState.promptEnabled ? " enabled" : " disabled"}">` +
+        `<div class="prompt-sec-head">` +
+          `<div class="prompt-sec-info">` +
+            `<div class="prompt-sec-title"><strong>${esc(title)}</strong>${isCustom ? `<span class="badge">${esc(t("badge_custom"))}</span>` : ""}</div>` +
+            `<div class="prompt-sec-desc">${esc(desc)}</div>` +
+          `</div>` +
+          `<div class="row nowrap compact-row">` +
+            `<button class="btn ghost small-btn" type="button" onclick="togglePromptEditor('${esc(s.id)}')">${esc(t("btn_edit_text"))}</button>` +
+            `<input class="switch sm" type="checkbox" ${on ? "checked" : ""} onchange="togglePromptSection('${esc(s.id)}', this.checked)" />` +
+          `</div>` +
+        `</div>` +
+        `<div class="prompt-sec-editor${open ? " open" : ""}" id="psec-ed-${esc(s.id)}">` +
+          `<textarea oninput="onPromptSectionEdit('${esc(s.id)}', this.value)">${esc(curText)}</textarea>` +
+          `<div class="row" style="justify-content:flex-end">` +
+            `<button class="btn ghost small-btn" type="button" onclick="resetPromptSection('${esc(s.id)}')">${esc(t("btn_reset_sec"))}</button>` +
+          `</div>` +
+        `</div>` +
+      `</div>`;
+    }).join("");
+    updatePromptBadge();
+  }
+
+  window.loadPromptConfig = async function () {
+    const res = await fetch("/api/prompt-config" + authQuery(), { headers: authHeaders() });
+    if (!res.ok) return;
+    const d = await res.json();
+    _promptState = {
+      promptEnabled: d.promptEnabled !== false,
+      promptModules: { ...(d.promptModules || {}) },
+      promptSectionTexts: { ...(d.promptSectionTexts || {}) },
+      promptCustomText: d.promptCustomText || "",
+      sections: d.sections || [],
+      assembled: d.assembled || "",
+    };
+    renderPromptSections();
+    const prev = document.getElementById("promptPreviewBox");
+    if (prev && prev.style.display !== "none") prev.textContent = _promptState.assembled || "—";
+  };
+
+  window.togglePromptEditor = function (sid) {
+    if (_openPromptEditors.has(sid)) _openPromptEditors.delete(sid); else _openPromptEditors.add(sid);
+    const box = document.getElementById(`psec-ed-${sid}`);
+    if (box) box.classList.toggle("open", _openPromptEditors.has(sid));
+  };
+
+  window.togglePromptSection = function (sid, enabled) {
+    _promptState.promptModules[sid] = Boolean(enabled);
+    renderPromptSections();
+    window.savePromptConfig(false);
+  };
+
+  window.onPromptSectionEdit = function (sid, value) {
+    _promptState.promptSectionTexts[sid] = value;
+  };
+
+  window.resetPromptSection = async function (sid) {
+    delete _promptState.promptSectionTexts[sid];
+    const res = await fetch("/api/prompt-config" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ resetSection: sid }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      _promptState.sections = d.sections || [];
+      _promptState.promptSectionTexts = { ...(d.promptSectionTexts || {}) };
+      _promptState.assembled = d.assembled || "";
+      renderPromptSections();
+      const prev = document.getElementById("promptPreviewBox");
+      if (prev && prev.style.display !== "none") prev.textContent = _promptState.assembled || "—";
+    }
+  };
+
+  window.togglePromptPreview = function () {
+    const prev = document.getElementById("promptPreviewBox");
+    if (!prev) return;
+    const show = prev.style.display === "none";
+    prev.style.display = show ? "block" : "none";
+    if (show) prev.textContent = _promptState.assembled || "—";
+  };
+
+  window.savePromptConfig = async function (applyToGeminiMd) {
+    const master = document.getElementById("promptMasterToggle");
+    const customEl = document.getElementById("promptCustomText");
+    _promptState.promptEnabled = master ? master.checked : true;
+    _promptState.promptCustomText = customEl ? customEl.value : _promptState.promptCustomText;
+    const res = await fetch("/api/prompt-config" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        promptEnabled: _promptState.promptEnabled,
+        promptModules: _promptState.promptModules,
+        promptSectionTexts: _promptState.promptSectionTexts,
+        promptCustomText: _promptState.promptCustomText,
+        applyToGeminiMd: Boolean(applyToGeminiMd),
+      }),
+    });
+    const stEl = document.getElementById("promptSyncStatus");
+    if (!res.ok) {
+      showToast(t("err_prefix"), "err");
+      return;
+    }
+    const d = await res.json();
+    _promptState.sections = d.sections || [];
+    _promptState.promptSectionTexts = { ...(d.promptSectionTexts || {}) };
+    _promptState.assembled = d.assembled || "";
+    renderPromptSections();
+    const prev = document.getElementById("promptPreviewBox");
+    if (prev && prev.style.display !== "none") prev.textContent = _promptState.assembled || "—";
+    if (applyToGeminiMd) {
+      const ok = d.geminiMdSynced?.ok !== false;
+      const msg = ok ? `${t("prompt_synced")}: ${d.geminiMdSynced?.path || d.geminiMdPath}` : `${t("err_prefix")}: ${d.geminiMdSynced?.error || ""}`;
+      if (stEl) stEl.textContent = msg;
+      showToast(ok ? t("prompt_synced") : t("err_prefix"), ok ? "ok" : "err");
+    } else {
+      if (stEl) stEl.textContent = t("prompt_saved");
+      showToast(t("prompt_saved"), "ok");
+    }
+  };
+
+  // -------- GitHub Auto-Updater --------
+  window.loadUpdateMeta = function () {
+    const repoEl = document.getElementById("updRepoInput");
+    const tokEl = document.getElementById("updTokenInput");
+    const curEl = document.getElementById("updCurVer");
+    if (curEl && statusData?.version) curEl.textContent = `v${statusData.version}`;
+    if (repoEl && document.activeElement !== repoEl) {
+      repoEl.value = statusData?.config?.updateRepo || "Jaraxit/project-agy";
+    }
+    if (tokEl && statusData?.config?.hasUpdateToken) {
+      tokEl.placeholder = `${t("upd_tok_set")} (••••••••)`;
+    }
+  };
+
+  window.saveUpdateConfig = async function () {
+    const repo = (document.getElementById("updRepoInput")?.value || "").trim();
+    const token = (document.getElementById("updTokenInput")?.value || "").trim();
+    const res = await fetch("/api/update/config" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ repo, token }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) {
+      showToast(d.error || t("err_prefix"), "err");
+      return;
+    }
+    const tokEl = document.getElementById("updTokenInput");
+    if (tokEl) {
+      tokEl.value = "";
+      if (d.hasToken) tokEl.placeholder = `${t("upd_tok_set")} (${d.tokenMasked})`;
+    }
+    showToast(t("saved_ok"), "ok");
+  };
+
+  window.clearUpdateToken = async function () {
+    const res = await fetch("/api/update/config" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ clearToken: true }),
+    });
+    if (res.ok) {
+      const tokEl = document.getElementById("updTokenInput");
+      if (tokEl) { tokEl.value = ""; tokEl.placeholder = "ghp_... / github_pat_..."; }
+      showToast(t("saved_ok"), "ok");
+    }
+  };
+
+  window.checkUpdates = async function () {
+    const stEl = document.getElementById("updStatusText");
+    const notesEl = document.getElementById("updNotesBox");
+    const btn = document.getElementById("updApplyBtn");
+    if (stEl) stEl.textContent = t("upd_checking");
+    if (notesEl) notesEl.style.display = "none";
+    if (btn) btn.style.display = "none";
+    const res = await fetch("/api/update/check" + authQuery(), { headers: authHeaders() });
+    const d = await res.json();
+    if (!d.ok) {
+      if (stEl) stEl.textContent = `${t("err_prefix")}: ${d.error || "failed"}`;
+      return;
+    }
+    if (d.updateAvailable) {
+      if (stEl) stEl.textContent = `${t("upd_available")} v${d.latestVersion} (${d.method}, auth: ${d.authSource})`;
+      if (notesEl && d.notes) { notesEl.textContent = d.notes; notesEl.style.display = "block"; }
+      if (btn) btn.style.display = "inline-flex";
+    } else {
+      if (stEl) stEl.textContent = `${t("upd_up_to_date")} (v${d.currentVersion} · ${d.repo} · auth: ${d.authSource})`;
+    }
+  };
+
+  window.applyUpdate = async function () {
+    if (!confirm(t("upd_confirm"))) return;
+    const stEl = document.getElementById("updStatusText");
+    if (stEl) stEl.textContent = "...";
+    const res = await fetch("/api/update/apply" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) {
+      if (stEl) stEl.textContent = `${t("err_prefix")}: ${d.error || "failed"}`;
+      showToast(d.error || t("err_prefix"), "err");
+      return;
+    }
+    const extra = d.method === "zip" ? ` (${d.filesUpdated} files)` : "";
+    if (stEl) stEl.textContent = `${t("upd_done")}${extra}`;
+    showToast(t("upd_done"), "ok");
+  };
+
+  window.saveAutoGaming = async function () {
+    const el = document.getElementById("cfgAutoGaming");
+    if (!el) return;
+    const res = await fetch("/api/config" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ autoGamingMode: el.checked }),
+    });
+    if (res.ok) showToast(t("saved_ok"), "ok");
+  };
+
   loadStatus();
   loadModules();
+  loadPromptConfig();
 })();

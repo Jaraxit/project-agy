@@ -15,8 +15,8 @@ from typing import Any, Callable
 from .events import get_logger
 
 _DEFAULT_ROOT = Path(__file__).resolve().parent.parent
-_LEGACY_AGY_PHONE_CONFIG = Path(
-    r"C:\Users\<USER>\.gemini\antigravity\scratch\agy-phone\server\data\config.json"
+_LEGACY_AGY_PHONE_CONFIG = (
+    Path.home() / ".gemini" / "antigravity" / "scratch" / "agy-phone" / "server" / "data" / "config.json"
 )
 _DEFAULT_AGY_EXE = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
 
@@ -174,6 +174,10 @@ _ALIAS_MAP: dict[str, str] = {
     "nevadasilent": "nevadaSilent",
     "gaming_mode": "gamingMode",
     "gamingmode": "gamingMode",
+    "auto_gaming_mode": "autoGamingMode",
+    "autogamingmode": "autoGamingMode",
+    "auto_gaming_threshold": "autoGamingThreshold",
+    "autogamingthreshold": "autoGamingThreshold",
     "wake_enabled": "wakeEnabled",
     "wakeenabled": "wakeEnabled",
     "wake_words": "wakeWords",
@@ -225,6 +229,18 @@ _ALIAS_MAP: dict[str, str] = {
     "disabled_mcp_tools": "disabledMcpTools",
     "disabledmcptools": "disabledMcpTools",
     "disabledMcpTools": "disabledMcpTools",
+    "prompt_enabled": "promptEnabled",
+    "promptenabled": "promptEnabled",
+    "prompt_modules": "promptModules",
+    "promptmodules": "promptModules",
+    "prompt_section_texts": "promptSectionTexts",
+    "promptsectiontexts": "promptSectionTexts",
+    "prompt_custom_text": "promptCustomText",
+    "promptcustomtext": "promptCustomText",
+    "update_repo": "updateRepo",
+    "updaterepo": "updateRepo",
+    "update_github_token": "updateGithubToken",
+    "updategithubtoken": "updateGithubToken",
 }
 
 _ENV_MAP: dict[str, tuple[str, str]] = {
@@ -297,6 +313,8 @@ class ProjectAgyConfig:
     language: str = "ru-RU"
     nevadaSilent: bool = False
     gamingMode: bool = False
+    autoGamingMode: bool = True
+    autoGamingThreshold: int = 60
     wakeEnabled: bool = True
     wakeWords: list[str] = field(default_factory=lambda: list(DEFAULT_WAKE_WORDS))
     overlayEnabled: bool = True
@@ -331,6 +349,22 @@ class ProjectAgyConfig:
         }
     )
     disabledMcpTools: list[str] = field(default_factory=list)
+    promptEnabled: bool = True
+    promptModules: dict[str, bool] = field(
+        default_factory=lambda: {
+            "mcp_awareness": True,
+            "mcp_proactive": True,
+            "tester_push": True,
+            "calls_policy": True,
+            "limit_control": True,
+            "admin_no_deflect": True,
+            "voice_speak_caution": True,
+        }
+    )
+    promptSectionTexts: dict[str, str] = field(default_factory=dict)
+    promptCustomText: str = ""
+    updateRepo: str = "Jaraxit/project-agy"
+    updateGithubToken: str = ""
 
     # Internal non-serialized bookkeeping
     _config_path: Path = field(default=paths.CONFIG_PATH, repr=False, compare=False)
@@ -360,6 +394,8 @@ class ProjectAgyConfig:
                 "language": self.language,
                 "nevadaSilent": bool(self.nevadaSilent),
                 "gamingMode": bool(self.gamingMode),
+                "autoGamingMode": bool(self.autoGamingMode),
+                "autoGamingThreshold": int(self.autoGamingThreshold),
                 "wakeEnabled": bool(self.wakeEnabled),
                 "wakeWords": list(self.wakeWords),
                 "overlayEnabled": bool(self.overlayEnabled),
@@ -390,6 +426,12 @@ class ProjectAgyConfig:
                     "agyQuickTask": bool((self.modules or {}).get("agyQuickTask", True)),
                 },
                 "disabledMcpTools": sorted({str(x).strip() for x in (self.disabledMcpTools or []) if str(x).strip()}),
+                "promptEnabled": bool(self.promptEnabled),
+                "promptModules": dict(self.promptModules) if isinstance(self.promptModules, dict) else {},
+                "promptSectionTexts": dict(self.promptSectionTexts) if isinstance(self.promptSectionTexts, dict) else {},
+                "promptCustomText": str(self.promptCustomText or ""),
+                "updateRepo": str(self.updateRepo or "Jaraxit/project-agy"),
+                "updateGithubToken": (self.updateGithubToken if include_secrets else ("<redacted>" if self.updateGithubToken else "")),
             }
         return data
 
@@ -417,6 +459,7 @@ class ProjectAgyConfig:
                 elif key in (
                     "nevadaSilent",
                     "gamingMode",
+                    "autoGamingMode",
                     "wakeEnabled",
                     "overlayEnabled",
                     "trayEnabled",
@@ -428,14 +471,20 @@ class ProjectAgyConfig:
                     "cpuOnly",
                     "enableDenoiser",
                     "enableSileroGate",
+                    "promptEnabled",
                 ):
                     coerced = _parse_bool(value, getattr(self, key))
-                elif key in ("gigaamThreads", "whisperBeamSize"):
+                elif key in ("gigaamThreads", "whisperBeamSize", "autoGamingThreshold"):
                     try:
                         iv = int(value)
                     except (TypeError, ValueError):
                         continue
-                    coerced = max(0, min(16, iv)) if key == "gigaamThreads" else max(1, min(8, iv))
+                    if key == "gigaamThreads":
+                        coerced = max(0, min(16, iv))
+                    elif key == "autoGamingThreshold":
+                        coerced = max(20, min(95, iv))
+                    else:
+                        coerced = max(1, min(8, iv))
                 elif key in ("edition", "theme"):
                     norm = str(value or "agy").strip().lower()
                     coerced = "agystorm" if norm in ("agystorm", "storm", "agy_storm", "agy-storm") else "agy"
@@ -460,6 +509,23 @@ class ProjectAgyConfig:
                         coerced = sorted({str(x).strip() for x in value if str(x).strip()})
                     else:
                         coerced = []
+                elif key == "promptModules" and isinstance(value, dict):
+                    from . import prompt_builder as _pb
+
+                    merged_pm = _pb.normalize_prompt_modules(self.promptModules)
+                    for sid in _pb.SECTION_IDS:
+                        if sid in value:
+                            merged_pm[sid] = _parse_bool(value[sid], merged_pm[sid])
+                    coerced = merged_pm
+                elif key == "promptSectionTexts" and isinstance(value, dict):
+                    from . import prompt_builder as _pb
+
+                    coerced = _pb.normalize_section_texts(value)
+                elif key == "updateRepo":
+                    rep = str(value or "").strip()
+                    coerced = rep or "Jaraxit/project-agy"
+                elif key == "updateGithubToken":
+                    coerced = "" if value is None else str(value).strip()
                 elif key == "wakeWords":
                     raw_list = _parse_list(value, DEFAULT_WAKE_WORDS)
                     seen_w: set[str] = set()

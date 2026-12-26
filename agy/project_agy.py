@@ -24,7 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 # Lightweight core stdlib-only imports FIRST.
-from core import __version__, chimes, config, events, identity, state
+from core import __version__, chimes, config, events, identity, load_monitor, state
 
 
 def _ensure_stdio_for_pythonw() -> None:
@@ -354,6 +354,16 @@ class ProjectAgyApp:
         self._restart_cooldown_until: float = 0.0
         self._restart_triggered: bool = False
         self._restart_launcher = restart_launcher
+        self.load_monitor = load_monitor.AutoGamingMonitor(
+            is_enabled_fn=lambda: bool(getattr(self.cfg, "autoGamingMode", True)),
+            is_gaming_fn=lambda: bool(self.cfg.gaming_mode),
+            set_gaming_fn=self._on_auto_gaming_change,
+            get_threshold_fn=lambda: float(getattr(self.cfg, "autoGamingThreshold", 60) or 60),
+            poll_interval_s=3.0,
+            enter_hits=2,
+            exit_hits=4,
+            exit_margin_pct=15.0,
+        )
 
     def _phone_callback(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Forward Nevada/timer outbound call requests into BridgeServer."""
@@ -424,6 +434,7 @@ class ProjectAgyApp:
             eff = bool(payload["gaming_mode"])
             self._syncing_mode = True
             try:
+                self.load_monitor.notify_manual_override(eff)
                 self.cfg.update({"gamingMode": eff}, persist=True)
                 if self.tray is not None:
                     self.tray.update_state(gaming=eff)
@@ -445,6 +456,9 @@ class ProjectAgyApp:
                 self.logger.info("Voice wake: actor=%s cmd=%r", wake_actor, wake_cmd)
 
                 if wake_actor == "nevada":
+                    # 1× Wake Word immediately stops Commentator mode (same UX as AgyDive).
+                    if self._is_commentator_active():
+                        self._stop_commentator(reason="voice_nevada_interrupt")
                     if not wake_cmd:
                         # Bare wake word ("Невада") counts as 1 hit (no trailing on_final duplicate).
                         if self._record_bare_nevada_hits(1, from_wake=True, expect_dup_final=False, source="wake"):
@@ -659,6 +673,38 @@ class ProjectAgyApp:
             return True, tail
         return False, ""
 
+    def _is_commentator_active(self) -> bool:
+        if self.nevada is None:
+            return False
+        comm = getattr(self.nevada, "commentator", None)
+        if comm is not None and getattr(comm, "enabled", False):
+            return True
+        fn = getattr(self.nevada, "commentator_status", None)
+        if callable(fn):
+            try:
+                st = fn()
+                if isinstance(st, dict) and st.get("enabled"):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _stop_commentator(self, reason: str = "voice_nevada_interrupt") -> None:
+        if self.nevada is None:
+            return
+        self.logger.info("Stopping ScreenCommentator (%s)", reason)
+        if hasattr(self.nevada, "set_commentator"):
+            try:
+                self.nevada.set_commentator(False)
+            except Exception:
+                self.logger.debug("set_commentator(False) failed", exc_info=True)
+        if self.voice is not None and hasattr(self.voice, "stop_speaking"):
+            try:
+                self.voice.stop_speaking()
+            except Exception:
+                pass
+        self.bus.emit("nevada.commentator", {"enabled": False, "reason": reason})
+
     def _exit_agydive_for_nevada(self) -> None:
         if self.agydive is None:
             return
@@ -842,13 +888,18 @@ class ProjectAgyApp:
         else:
             self._reset_bare_nevada_hits()
 
-        # Instant "Невада" / "Невада, <cmd>" interrupt while AgyDive is in session, busy, or watching!
+        # Instant "Невада" / "Невада, <cmd>" interrupt while AgyDive OR Commentator is active!
         in_dive = self._in_agydive_session()
-        if in_dive or self._is_agydive_busy_or_watching():
+        dive_active = in_dive or self._is_agydive_busy_or_watching()
+        comm_active = self._is_commentator_active()
+        if dive_active or comm_active:
             matched, trailing = self._match_nevada_interrupt(text)
             if matched:
                 self._pending_wake_actor = None
-                self._exit_agydive_for_nevada()
+                if dive_active:
+                    self._exit_agydive_for_nevada()
+                if comm_active:
+                    self._stop_commentator(reason="voice_nevada_interrupt")
                 if not trailing:
                     self.identity.set(
                         identity.Actor.NEVADA,
@@ -1078,22 +1129,42 @@ class ProjectAgyApp:
         if eff:
             self.chimes.play("silent_tick", force=True)
 
-    def set_gaming_mode(self, enabled: bool) -> None:
+    def _on_auto_gaming_change(self, enabled: bool, meta: dict[str, Any]) -> None:
+        self.set_gaming_mode(enabled, _auto=True, _meta=meta)
+
+    def set_gaming_mode(
+        self,
+        enabled: bool,
+        *,
+        _auto: bool = False,
+        _meta: dict[str, Any] | None = None,
+    ) -> None:
         eff = bool(enabled)
-        self.cfg.update({"gamingMode": eff}, persist=True)
-        if self.voice is not None and hasattr(self.voice, "set_gaming_mode"):
-            try:
-                self.voice.set_gaming_mode(eff)
-            except Exception:
-                pass
-        if self.nevada is not None and hasattr(self.nevada, "set_gaming_mode"):
-            try:
-                self.nevada.set_gaming_mode(eff)
-            except Exception:
-                pass
-        if self.tray is not None:
-            self.tray.update_state(gaming=eff)
-        self.bus.emit("mode.gaming", {"enabled": eff})
+        if not _auto and hasattr(self, "load_monitor") and self.load_monitor is not None:
+            self.load_monitor.notify_manual_override(eff)
+        self._syncing_mode = True
+        try:
+            self.cfg.update({"gamingMode": eff}, persist=not _auto)
+            if self.voice is not None and hasattr(self.voice, "set_gaming_mode"):
+                try:
+                    self.voice.set_gaming_mode(eff)
+                except Exception:
+                    pass
+            if self.nevada is not None and hasattr(self.nevada, "set_gaming_mode"):
+                try:
+                    self.nevada.set_gaming_mode(eff)
+                except Exception:
+                    pass
+            if self.tray is not None:
+                self.tray.update_state(gaming=eff)
+        finally:
+            self._syncing_mode = False
+        payload: dict[str, Any] = {"enabled": eff, "auto": bool(_auto)}
+        if _meta:
+            payload.update(_meta)
+        self.bus.emit("mode.gaming", payload)
+        if _auto:
+            self.bus.emit("mode.auto_gaming", payload)
 
     def switch_mode(self, mode: str) -> None:
         norm = str(mode or "").strip().lower()
@@ -1230,6 +1301,7 @@ class ProjectAgyApp:
             "voice": voice_h,
             "agydive": dive_h,
             "nevada": nev_h,
+            "load": self.load_monitor.status() if hasattr(self, "load_monitor") else {},
             "bridge_running": self.bridge is not None,
             "tray_running": self.tray is not None,
         }
@@ -1315,6 +1387,7 @@ class ProjectAgyApp:
                 self.tray = None
 
         self.cfg.start_watcher(self._handle_config_change, poll_interval=1.5)
+        self.load_monitor.start()
 
         if self.write_runtime_file:
             self._write_runtime_snapshot()
@@ -1352,6 +1425,7 @@ class ProjectAgyApp:
         if self._runtime_refresh_timer is not None:
             self._runtime_refresh_timer.cancel()
             self._runtime_refresh_timer = None
+        self.load_monitor.stop()
         self.cfg.stop_watcher()
 
         for name, comp in (

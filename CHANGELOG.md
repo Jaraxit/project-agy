@@ -4,6 +4,26 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.9] - 2026-12-26
+
+### Added
+- **Modular Toggleable System Prompt for Antigravity (`core/prompt_builder.py`, `AgyHub → Modules`, `bridge/agy_runner.py`, `mcp/project_agy_mcp.py`):**
+  - Split Antigravity's Project AGY instructions into 7 independent toggleable sections (`mcp_awareness`, `mcp_proactive`, `tester_push`, `calls_policy`, `limit_control`, `admin_no_deflect`, `voice_speak_caution`), each with editable text + reset-to-default, custom extra prompt text, master on/off switch, live assembled preview, and safe marker-based sync to `GEMINI.md` (`<!-- PROJECT_AGY_PROMPT_START -->` / `<!-- PROJECT_AGY_PROMPT_END -->`, preserving user rules outside markers).
+  - Wired into `GET/POST /api/prompt-config`, `bridge/agy_runner.py` (chat, voice calls, background tasks), and `mcp/project_agy_mcp.py` (`_load_dynamic_instructions()`).
+- **Stop Commentator Mode with `1× Wake Word` (`project_agy.py`):**
+  - Saying bare `"Nevada"` (or custom `assistantName`) once while `ScreenCommentator` is active immediately stops Commentator (plus active TTS) and opens the 4s listen window without calling the LLM; `"Nevada, <cmd>"` stops Commentator and runs the command right away. Preserves triple-wake restart and ignores random barge-in noise during `panic_stop("voice_interrupt")`.
+- **GitHub Auto-Updater for Public & Collaborator Repos (`core/updater.py`, `AgyHub → System`):**
+  - Added `GET /api/update/check`, `POST /api/update/apply`, and `POST /api/update/config` supporting both **public** repos (no token) and **private/Collaborator** repos (optional local `updateGithubToken` redacted from `/api/status`, env token, or `gh auth token`).
+  - Supports `git pull --ff-only` for git checkouts and safe ZIP staging (path-traversal + symlink checks, backup to `data/update_backup/<ts>/`) preserving `data/`, `models/`, `*.jks`, `keystore.properties`, and `desktop-hub/node_modules/`.
+- **`AgyHub` Electron Desktop Wrapper (`desktop-hub/`):**
+  - Lightweight Electron shell (`main.js`, `package.json`, `icon.png`/`icon-storm.png`/`icon.ico`, `Launch AgyHub Desktop.bat`, `Create AgyHub Shortcut.ps1`) wrapping `http://127.0.0.1:8765/` without rewriting the UI, with auto-backend launch, dark Windows 11 titlebar, single-instance lock, system tray, external link routing, and automatic Edge/Chrome `--app=` fallback when `node_modules` isn't installed.
+- **Interactive Installer Prompt (`INSTALL_WITH_ANTIGRAVITY.md`):**
+  - Baked into the source root and release archives: turns Antigravity into an interactive installer that asks edition (`AGY` / `AGYstorm`), fresh vs upgrade, initial main modules, speech models, assistant name/language, Windows autostart, desktop `AgyHub` shortcut + Electron install, prompt sections, and GitHub updater config before executing every step.
+- **Auto Gaming Mode Above 60% External CPU Load (`core/load_monitor.py`, `project_agy.py`, `AgyHub → Settings`):**
+  - Zero-dependency Win32 `GetSystemTimes` + `GetProcessTimes` + Toolhelp32 process-tree monitor subtracting `AGY` and all its child processes. Enters Gaming Mode automatically when non-AGY CPU exceeds `60%` for 2 consecutive samples (~6s), exits after 4 samples `<= 45%` (~12s), respects manual overrides (120s cooldown), and exposes `autoGamingMode` toggle in `AgyHub → Settings`.
+
+---
+
 ## [2.2.8.1] - 2026-12-26
 
 ### Changed

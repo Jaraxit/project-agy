@@ -122,7 +122,15 @@ def detect_agy_path(configured: str = "") -> str:
     return configured or "agy"
 
 
-def build_agy_prompt(prompt: str, is_voice_call: bool) -> str:
+def build_agy_prompt(
+    prompt: str,
+    is_voice_call: bool,
+    system_prompt_prefix: Optional[str] = None,
+) -> str:
+    if system_prompt_prefix is not None:
+        prefix = system_prompt_prefix.strip()
+        label = "Реплика пользователя:" if is_voice_call else "Сообщение пользователя:"
+        return f"{prefix}\n\n{label} {prompt}" if prefix else prompt
     if is_voice_call:
         return (
             "[ГОЛОСОВОЙ ЗВОНОК С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ (Project AGY)] "
@@ -194,6 +202,7 @@ def run_agy_prompt(
     workspace_dir: str = "",
     is_voice_call: bool = False,
     conversation_id: str = "",
+    system_prompt_prefix: Optional[str] = None,
     timeout_seconds: float = 180.0,
     on_delta: Optional[Callable[[str, str], None]] = None,
     on_status: Optional[Callable[[str, str], None]] = None,
@@ -221,7 +230,7 @@ def run_agy_prompt(
     if conversation_id:
         args.extend(["--conversation", conversation_id])
 
-    args.extend(["--print", build_agy_prompt(prompt, is_voice_call=is_voice_call)])
+    args.extend(["--print", build_agy_prompt(prompt, is_voice_call=is_voice_call, system_prompt_prefix=system_prompt_prefix)])
 
     cwd = workspace_dir if workspace_dir and Path(workspace_dir).exists() else os.getcwd()
     state: dict[str, Any] = {"proc": None, "aborted": False}

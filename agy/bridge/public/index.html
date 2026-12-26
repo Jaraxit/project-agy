@@ -23,7 +23,7 @@
           <div class="brand-row">
             <span class="brand-title">AgyHub</span>
             <span class="badge edition-badge" id="editionBadge">AGY</span>
-            <span class="ver-pill">v2.2.8.1</span>
+            <span class="ver-pill">v2.2.9</span>
           </div>
           <div class="actor-inline">
             <span class="live-dot" id="actorDot"></span>
@@ -196,6 +196,33 @@
         <div class="modules-grid" id="modulesGrid"></div>
       </div>
 
+      <div class="card glass" style="margin-bottom:14px">
+        <div class="card-head">
+          <div>
+            <h2 data-i18n="sec_prompt_mod">Системный промпт для Antigravity</h2>
+            <div class="muted small" data-i18n="prompt_mod_hint">Включай отдельные части промпта, правь их текст и синхронизируй с GEMINI.md</div>
+          </div>
+          <div class="row nowrap compact-row">
+            <span class="badge" id="promptActiveBadge">7 / 7</span>
+            <label class="inline-check" style="gap:8px"><span data-i18n="prompt_master">Активен</span><input class="switch sm" type="checkbox" id="promptMasterToggle" onchange="savePromptConfig(false)" /></label>
+          </div>
+        </div>
+        <div class="prompt-sections-list" id="promptSectionsList"></div>
+        <div class="field" style="margin-top:12px">
+          <label data-i18n="prompt_custom_lbl">Дополнительный текст (свой промпт)</label>
+          <textarea id="promptCustomText" rows="3" data-i18n-placeholder="prompt_custom_ph" placeholder="Любые свои правила для Antigravity..."></textarea>
+        </div>
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;margin-top:8px">
+          <div class="row">
+            <button class="btn ghost small-btn" type="button" onclick="savePromptConfig(false)" data-i18n="btn_save">Сохранить</button>
+            <button class="btn primary small-btn" type="button" onclick="savePromptConfig(true)" data-i18n="btn_save_gemini">Сохранить и в GEMINI.md</button>
+          </div>
+          <button class="btn ghost small-btn" type="button" onclick="togglePromptPreview()" data-i18n="btn_preview_prompt">Предпросмотр</button>
+        </div>
+        <pre class="mono" id="promptPreviewBox" style="display:none;max-height:240px;overflow:auto;margin-top:10px">—</pre>
+        <div class="small muted" id="promptSyncStatus" style="margin-top:6px"></div>
+      </div>
+
       <div class="card glass">
         <div class="card-head">
           <div>
@@ -347,6 +374,10 @@
           <label class="toggle-row">
             <span><strong data-i18n="tgl_gaming">Игровой режим</strong><small data-i18n="tgl_gaming_sub">GigaAM на CPU (0 VRAM)</small></span>
             <input class="switch" type="checkbox" id="cfgGaming" onchange="quickToggle()" />
+          </label>
+          <label class="toggle-row">
+            <span><strong data-i18n="tgl_auto_gaming">Авто-игровой режим (>60%)</strong><small data-i18n="tgl_auto_gaming_sub">Включается при нагрузке ПК другими программами</small></span>
+            <input class="switch" type="checkbox" id="cfgAutoGaming" onchange="saveAutoGaming()" />
           </label>
           <label class="toggle-row">
             <span><strong data-i18n="tgl_commentator">Комментатор (15с)</strong><small data-i18n="tgl_commentator_sub">Короткий комментарий экрана</small></span>
@@ -515,6 +546,36 @@
       </div>
       <div class="card glass" style="margin-top:14px">
         <div class="card-head">
+          <div>
+            <h2 data-i18n="sec_updates">Обновления (GitHub)</h2>
+            <div class="muted small" data-i18n="upd_hint">Публичный репозиторий или приватный доступ Collaborator</div>
+          </div>
+          <span class="badge" id="updCurVer">v2.2.9</span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label data-i18n="upd_repo_lbl">Репозиторий (owner/repo)</label>
+            <input id="updRepoInput" placeholder="Jaraxit/project-agy" />
+          </div>
+          <div class="field">
+            <label data-i18n="upd_token_lbl">Collaborator PAT (необязательно для public / gh login)</label>
+            <div class="row nowrap">
+              <input id="updTokenInput" type="password" placeholder="ghp_... / github_pat_..." />
+              <button class="btn ghost small-btn" type="button" onclick="clearUpdateToken()" data-i18n="btn_clear_tok">Сбросить</button>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px;flex-wrap:wrap">
+          <button class="btn ghost small-btn" type="button" onclick="saveUpdateConfig()" data-i18n="btn_save">Сохранить</button>
+          <button class="btn primary small-btn" type="button" onclick="checkUpdates()" data-i18n="btn_check_upd">Проверить</button>
+          <button class="btn success small-btn" id="updApplyBtn" type="button" onclick="applyUpdate()" style="display:none" data-i18n="btn_apply_upd">Обновить сейчас</button>
+        </div>
+        <div class="small muted" id="updStatusText" style="margin-top:8px">—</div>
+        <pre class="mono" id="updNotesBox" style="display:none;max-height:150px;overflow:auto;margin-top:8px"></pre>
+      </div>
+
+      <div class="card glass" style="margin-top:14px">
+        <div class="card-head">
           <h2 data-i18n="sec_logs">Логи</h2>
           <button class="btn ghost small-btn" type="button" onclick="loadLogs()" data-i18n="btn_refresh">Обновить</button>
         </div>
@@ -523,7 +584,7 @@
     </section>
 
     <footer class="hub-footer muted small">
-      <span><strong>AgyHub</strong> · Project AGY v2.2.8.1</span>
+      <span><strong>AgyHub</strong> · Project AGY v2.2.9</span>
       <span id="wsStatusFoot">WS: —</span>
     </footer>
   </div>
