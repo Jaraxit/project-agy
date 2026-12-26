@@ -1,4 +1,4 @@
-"""AgyDive Director Mode ("Режим Режиссёра") — crisp 3-5s MP4/GIF task timelapse generator.
+"""AgyDive Director Mode ("Режим Режиссёра") — crisp 10s MP4/GIF task timelapse generator.
 
 Stitches lightweight step screenshots into a sped-up H.264 MP4 (via ``imageio_ffmpeg``,
 with Pillow animated-GIF fallback) showing smooth interpolated cursor motion, click ripple
@@ -280,12 +280,12 @@ def _compose_rendered_frames(
         return ([], 0, 0, 0.0)
 
     n_steps = len(decoded)
-    clamped_target = max(3.0, min(5.0, float(target_duration_s)))
-    total_out_frames = max(int(fps * 3.0), min(int(fps * 5.0), int(round(clamped_target * fps))))
+    clamped_target = 10.0
+    total_out_frames = int(round(clamped_target * fps))
     per_step = max(1, total_out_frames // n_steps)
-    # Keep total duration strictly in [3.0, 5.0]s range.
-    if per_step * n_steps < int(fps * 3.0):
-        per_step = (int(fps * 3.0) + n_steps - 1) // n_steps
+    # Keep total duration at least 10.0s for every timelapse.
+    if per_step * n_steps < total_out_frames:
+        per_step = (total_out_frames + n_steps - 1) // n_steps
     scale = max(0.75, min(1.35, target_w / 960.0))
 
     rendered: list[Image.Image] = []
@@ -450,7 +450,7 @@ def render_timelapse(
     output_dir: str | Path | None = None,
     max_edge: int = 960,
     fps: int = 24,
-    target_duration_s: float = 4.0,
+    target_duration_s: float = 10.0,
     keep_latest: int = 15,
     force_gif: bool = False,
 ) -> dict[str, Any] | None:

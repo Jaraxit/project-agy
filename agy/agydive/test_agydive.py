@@ -999,8 +999,8 @@ class AgyDiveTimelapseAndWatchTests(unittest.TestCase):
             self.assertGreater(mp4_p.stat().st_size, 1024)
             self.assertEqual(res_mp4["mediaType"], "video/mp4")
             self.assertTrue(res_mp4["url"].startswith("/api/timelapses/dive_"))
-            self.assertGreaterEqual(res_mp4["duration_s"], 3.0)
-            self.assertLessEqual(res_mp4["duration_s"], 5.0)
+            self.assertGreaterEqual(res_mp4["duration_s"], 10.0)
+            self.assertLessEqual(res_mp4["duration_s"], 11.5)
 
             res_gif = render_timelapse(frames[:2], output_dir=out_dir, max_edge=320, fps=12, target_duration_s=3.0, force_gif=True)
             self.assertIsNotNone(res_gif)
