@@ -12,6 +12,8 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
   - Added `AppUpdater.kt`, `FileProvider` (`res/xml/file_paths.xml`), and `REQUEST_INSTALL_PACKAGES` in `AndroidManifest.xml`.
   - Automatic background check on PC connect (works over LAN, VPN, and Cloudflare Tunnel), compact update banner in `ChatScreen.kt`, **Updates** card in `SettingsScreen.kt` (RU/EN), download progress bar, `SHA-256` verification, and one-shot unknown-app-sources permission resume (no cancel loop).
   - Release build script now generates `apk_meta.json` alongside `AgyPhone.apk`.
+- **Renamed `Pulse Console` → `AgyConsole`** (`agy-console/` folder, sidecar display titles, installer docs, and `README.md`).
+- **Dedicated Showcase Sections in `README.md`:** Added standalone bilingual sections with isolated sandbox PNG + animated GIF demos for **`AgyPhone`**, **`AgyQuickTask`**, **`AgyDive`**, and **`AgyConsole`** (real built-in `DEMO` Swarm mode), and removed remaining Edge voice mentions from the main `README.md` (preserving historical entries here in `CHANGELOG.md`).
 
 ---
 

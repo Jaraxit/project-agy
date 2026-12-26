@@ -19,6 +19,7 @@ models/
 *.tar.bz2
 *.mp4
 *.gif
+!docs/assets/*.gif
 *.exe
 
 # Android signing & build outputs (NEVER commit keys!)

@@ -1,4 +1,4 @@
-# Pulse Console — Realtime Code Stream для Antigravity
+# AgyConsole — Realtime Code Stream для Antigravity
 
 Консольный плагин (UI Sidecar) для Antigravity, который в реальном времени показывает каждую добавленную (`+`), удалённую (`-`) и изменённую строку кода, команды терминала, чтения файлов и активность агентов — без зависших спиннеров загрузки.
 
@@ -29,7 +29,7 @@
 ## Открытие на втором мониторе (standalone)
 
 ```powershell
-node "$env:USERPROFILE\.gemini\config\plugins\pulse-console\sidecars\pulse\standalone.mjs" --port 7799
+node "$env:USERPROFILE\.gemini\config\plugins\agy-console\sidecars\pulse\standalone.mjs" --port 7799
 ```
 
 Откройте `http://127.0.0.1:7799` в отдельном окне браузера (или в режиме app: `msedge --app=http://127.0.0.1:7799`).

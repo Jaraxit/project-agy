@@ -1,5 +1,5 @@
 /**
- * Standalone loopback server for Pulse Console (e.g., second monitor or frameless browser window).
+ * Standalone loopback server for AgyConsole (e.g., second monitor or frameless browser window).
  * Usage: node standalone.mjs [--port 7799]
  */
 import { createServer } from 'node:http';
@@ -65,14 +65,14 @@ function listen(port) {
     if (err.code === 'EADDRINUSE' && port !== 0) {
       listen(0);
     } else {
-      console.error('[pulse-console] failed to listen:', err);
+      console.error('[agy-console] failed to listen:', err);
       process.exit(1);
     }
   });
   server.listen(port, HOST, () => {
     const addr = server.address();
-    console.log(`[pulse-console] standalone ready at http://${HOST}:${addr.port}`);
-    console.log(`[pulse-console] watching app data: ${resolveAppDataDirs().join(', ') || '(none)'}`);
+    console.log(`[agy-console] standalone ready at http://${HOST}:${addr.port}`);
+    console.log(`[agy-console] watching app data: ${resolveAppDataDirs().join(', ') || '(none)'}`);
   });
 }
 

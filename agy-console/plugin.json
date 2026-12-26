@@ -1,0 +1,12 @@
+{
+  "name": "agy-console",
+  "displayName": "AgyConsole",
+  "version": "1.0.0",
+  "description": "Realtime terminal-style live code diff console for Antigravity with a 6-pane Swarm matrix, velocity sparkline, and syntax-tinted streaming.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open AgyConsole side pane to watch live code diffs",
+    "Launch a 6-worker swarm and monitor all panes in AgyConsole",
+    "Explain how to run AgyConsole on a second monitor"
+  ]
+}

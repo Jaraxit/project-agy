@@ -2,16 +2,16 @@
   "command": "node",
   "args": ["main.mjs"],
   "restart_policy": "always",
-  "display_name": "Pulse Console",
+  "display_name": "AgyConsole",
   "description": "Realtime console-style code diff stream for the current agent, subagents, or a 6-pane native Swarm matrix.",
   "has_web_ui": true,
   "ui_config": {
-    "display_name": "Pulse Console",
+    "display_name": "AgyConsole",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "Pulse Console"
+        "title": "AgyConsole"
       }
     ]
   }
