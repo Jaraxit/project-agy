@@ -173,7 +173,11 @@ data class ServerRuntimeSettings(
     val ttsProvider: String = "silero",
     val voiceName: String = AppSettings.DEFAULT_VOICE_NAME,
     val activeActor: ActorId = ActorId.ANTIGRAVITY,
-    val assistantName: String = "Nevada"
+    val assistantName: String = "Nevada",
+    val agyDiveEnabled: Boolean = true,
+    val agyPhoneEnabled: Boolean = true,
+    val agyConsoleEnabled: Boolean = true,
+    val agyQuickTaskEnabled: Boolean = true
 )
 
 data class VoiceOption(

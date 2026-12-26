@@ -206,16 +206,18 @@ fun GlobalActorBanner(
 fun QuickModeSwitcherBar(
     selectedTarget: String,
     pcSilent: Boolean,
+    agyQuickTaskEnabled: Boolean = true,
+    agyDiveEnabled: Boolean = true,
     onSelectTarget: (ActorId) -> Unit,
     onTogglePcSilent: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val items = listOf(
-        ActorId.ANTIGRAVITY,
-        ActorId.NEVADA_SILENT,
-        ActorId.AGYDIVE
-    )
+    val items = buildList {
+        add(ActorId.ANTIGRAVITY)
+        if (agyQuickTaskEnabled) add(ActorId.NEVADA_SILENT)
+        if (agyDiveEnabled) add(ActorId.AGYDIVE)
+    }
 
     Row(
         modifier = modifier

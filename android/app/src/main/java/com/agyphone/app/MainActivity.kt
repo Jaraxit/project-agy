@@ -90,6 +90,15 @@ class MainActivity : ComponentActivity() {
                         AppUpdater.checkOnceForHost(this@MainActivity, activeHost, settings.pairingToken)
                     }
                 }
+                LaunchedEffect(runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled, settings.selectedTarget) {
+                    val cur = settings.selectedTarget.lowercase()
+                    val invalid = (cur == "agydive" && !runtimeSettings.agyDiveEnabled) ||
+                        ((cur == "nevada_silent" || cur == "nevada" || cur == "agyquicktask") && !runtimeSettings.agyQuickTaskEnabled)
+                    if (invalid) {
+                        val updated = prefsStore.updateTarget(ActorId.ANTIGRAVITY.wireId)
+                        BridgeRepository.updateSettings(updated)
+                    }
+                }
                 val handleInstallUpdate: () -> Unit = {
                     val host = activeHost.ifBlank { settings.serverUrl }
                     when (updateState.status) {
@@ -211,6 +220,9 @@ class MainActivity : ComponentActivity() {
                         },
                         onNewConversation = {
                             BridgeConnectionService.newConversation(this)
+                        },
+                        onClearAgyPhone = {
+                            BridgeConnectionService.clearAllHistory(this)
                         },
                         onOpenSettings = {
                             permissionRevision++

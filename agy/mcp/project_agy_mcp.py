@@ -147,6 +147,22 @@ def _enable_dpi_awareness() -> None:
 
 
 def _bridge_request(endpoint: str, method: str = "GET", body: Optional[Dict[str, Any]] = None, timeout: float = 120.0) -> Dict[str, Any]:
+    if endpoint.startswith("/api/agent/") or endpoint.startswith("/api/phone/"):
+        _blk = _check_tool_allowed("phone_call" if "call" in endpoint else "phone_message")
+        if _blk is not None:
+            return _blk
+    elif endpoint == "/api/nevada/command":
+        _blk = _check_tool_allowed("nevada_command")
+        if _blk is not None:
+            return _blk
+    elif endpoint == "/api/agydive/run":
+        _blk = _check_tool_allowed("agydive_task")
+        if _blk is not None:
+            return _blk
+    elif endpoint == "/api/tester":
+        _blk = _check_tool_allowed("tester")
+        if _blk is not None:
+            return _blk
     base_url, token = _read_bridge_config()
     url = f"{base_url}{endpoint}"
     headers = {"Content-Type": "application/json"}
@@ -175,8 +191,69 @@ def _bridge_request(endpoint: str, method: str = "GET", body: Optional[Dict[str,
         ) from exc
 
 
+_MOD_CACHE: tuple[int, dict[str, bool], set[str]] = (0, {}, set())
+
+
+def _tool_module(tool_name: str) -> Optional[str]:
+    if tool_name in ("agydive_task", "tester"):
+        return "agyDive"
+    if tool_name == "nevada_command":
+        return "agyQuickTask"
+    if tool_name.startswith("phone_"):
+        return "agyPhone"
+    return None
+
+
+def _check_tool_allowed(tool_name: str) -> Optional[Dict[str, Any]]:
+    """Live stat-cached check against data/config.json (modules + disabledMcpTools)."""
+    global _MOD_CACHE
+    cfg_path = Path(os.environ.get("PROJECT_AGY_CONFIG") or (PROJECT_ROOT / "data" / "config.json"))
+    try:
+        mt = cfg_path.stat().st_mtime_ns if cfg_path.exists() else -1
+    except OSError:
+        mt = -1
+    if mt != _MOD_CACHE[0]:
+        mods: dict[str, bool] = {}
+        dis: set[str] = set()
+        if mt >= 0:
+            try:
+                raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(raw.get("modules"), dict):
+                    mods = {k: bool(v) for k, v in raw["modules"].items()}
+                if isinstance(raw.get("disabledMcpTools"), list):
+                    dis = {str(x).strip() for x in raw["disabledMcpTools"] if str(x).strip()}
+            except Exception:
+                pass
+        _MOD_CACHE = (mt, mods, dis)
+    _, mods, dis = _MOD_CACHE
+    if tool_name in dis:
+        return {"ok": False, "disabled": True, "error": f"MCP tool '{tool_name}' is disabled in localhost Modules settings."}
+    req_mod = _tool_module(tool_name)
+    if req_mod and not mods.get(req_mod, True):
+        return {"ok": False, "disabled": True, "error": f"Module '{req_mod}' is disabled in localhost Modules settings."}
+    return None
+
+
 def _pc_call(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Hit fast in-process ``/api/pc/<action>`` on BridgeServer; fallback locally ONLY if offline."""
+    action_to_tool = {
+        "play_youtube": "pc_play_youtube",
+        "media": "pc_media_control",
+        "window": "pc_window_control",
+        "screenshot": "pc_screenshot",
+        "mouse": "pc_mouse",
+        "keyboard": "pc_keyboard",
+        "clipboard": "pc_clipboard",
+        "app": "pc_app",
+        "shell": "pc_shell",
+        "ocr": "pc_ocr",
+        "toast": "pc_toast",
+        "checkpoint": "pc_checkpoint",
+    }
+    t_name = action_to_tool.get(action, action)
+    blocked = _check_tool_allowed(t_name)
+    if blocked is not None:
+        return blocked
     timeout_s = 130.0
     if action == "shell":
         timeout_s = max(30.0, float(payload.get("timeout_seconds") or 30) + 15.0)
@@ -845,6 +922,9 @@ def check_limit(
     group: Literal["all", "gemini", "claude_gpt"] = "all",
     force_refresh: bool = False,
 ) -> str:
+    blocked = _check_tool_allowed("check-limit")
+    if blocked is not None:
+        return _dump(blocked)
     try:
         raw, cached = _fetch_usage_json(force_refresh=force_refresh)
         res = _parse_usage_payload(raw, group_filter=group)
@@ -1048,6 +1128,9 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
     )
 )
 def pc_run_admin(command: str, reason: str = "", timeout_seconds: int = 60) -> str:
+    blocked = _check_tool_allowed("pc_run_admin")
+    if blocked is not None:
+        return _dump(blocked)
     return _dump(_run_admin_command(command=command, reason=reason, timeout_seconds=timeout_seconds))
 
 

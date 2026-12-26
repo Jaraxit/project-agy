@@ -3,40 +3,54 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Project AGY — Control Center</title>
+  <title>AgyHub — Project AGY</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body data-actor="antigravity" data-theme="agy" data-low-spec="false">
   <div class="ambient"></div>
   <div class="shell">
-    <!-- Minimal Live Actor Header -->
+    <!-- AgyHub Brand + Live Actor Header -->
     <header class="actor-banner glass">
       <div class="actor-left">
-        <div class="mic-ring" id="micRing">
-          <div class="mic-core" id="actorIcon">⚡</div>
+        <div class="brand-mark" aria-label="AgyHub">
+          <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+            <rect width="36" height="36" rx="10" fill="var(--brand-accent)"/>
+            <text x="18" y="23.5" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="900" fill="#050507" letter-spacing="-0.4">AGY</text>
+          </svg>
         </div>
-        <div>
-          <div class="actor-top-row">
-            <span class="actor-badge" id="actorBadge">ANTIGRAVITY</span>
-            <span class="badge" id="editionBadge">AGY</span>
-            <span class="chain-pill" id="chainLabel">ANTIGRAVITY</span>
+        <div class="brand-meta">
+          <div class="brand-row">
+            <span class="brand-title">AgyHub</span>
+            <span class="badge edition-badge" id="editionBadge">AGY</span>
+            <span class="ver-pill">v2.2.4</span>
           </div>
-          <div class="actor-task" id="actorTask" data-i18n="ready_sub">Готов к командам</div>
+          <div class="actor-inline">
+            <span class="live-dot" id="actorDot"></span>
+            <span class="actor-badge" id="actorBadge">ANTIGRAVITY</span>
+            <span class="chain-pill" id="chainLabel">ANTIGRAVITY</span>
+            <span class="actor-task" id="actorTask" data-i18n="ready_sub">Готов к командам</span>
+          </div>
         </div>
       </div>
 
       <div class="actor-right">
-        <div class="pill" id="phonePill">
+        <button class="pill pill-btn" id="phonePill" type="button" onclick="switchTab('phone')" title="AgyPhone">
           <span class="dot" id="phoneDot"></span>
           <span id="phoneText" data-i18n="phone_offline">Оффлайн</span>
-        </div>
+        </button>
         <div class="lang-switch" role="group" aria-label="Language">
           <button class="lang-btn active" id="langRuBtn" type="button" onclick="setUiLang('ru')">RU</button>
           <button class="lang-btn" id="langEnBtn" type="button" onclick="setUiLang('en')">EN</button>
         </div>
-        <button class="btn ghost" id="webCallBtn" type="button" onclick="startWebCall()" data-i18n="btn_call">📞 Звонок</button>
-        <button class="btn danger" type="button" onclick="panicStop()" data-i18n="btn_stop">Стоп</button>
+        <button class="btn ghost icon-btn-text" id="webCallBtn" type="button" onclick="startWebCall()">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+          <span data-i18n="btn_call">Звонок</span>
+        </button>
+        <button class="btn danger icon-btn-text" type="button" onclick="panicStop()">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+          <span data-i18n="btn_stop">Стоп</span>
+        </button>
       </div>
     </header>
 
@@ -54,28 +68,80 @@
       </div>
     </div>
 
-    <!-- Navigation Tabs -->
-    <nav class="tabs glass">
-      <button class="tab active" data-tab="overview" onclick="switchTab('overview')" data-i18n="tab_overview">Обзор</button>
-      <button class="tab" data-tab="settings" onclick="switchTab('settings')" data-i18n="tab_settings">Настройки</button>
-      <button class="tab" data-tab="phone" onclick="switchTab('phone')" data-i18n="tab_phone">Телефон</button>
-      <button class="tab" data-tab="agydive" onclick="switchTab('agydive')">AgyDive</button>
-      <button class="tab" data-tab="system" onclick="switchTab('system')" data-i18n="tab_system">Система</button>
+    <!-- Navigation Bar -->
+    <nav class="tabs glass" role="tablist">
+      <button class="tab active" data-tab="overview" onclick="switchTab('overview')" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span data-i18n="tab_overview">Обзор</span>
+      </button>
+      <button class="tab" data-tab="modules" onclick="switchTab('modules')" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        <span data-i18n="tab_modules">Модули</span>
+        <span class="tab-badge" id="navModBadge">4/4</span>
+      </button>
+      <button class="tab" data-tab="agydive" onclick="switchTab('agydive')" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+        <span>AgyDive</span>
+      </button>
+      <button class="tab" data-tab="phone" onclick="switchTab('phone')" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/></svg>
+        <span data-i18n="tab_phone">Телефон</span>
+      </button>
+      <button class="tab" data-tab="settings" onclick="switchTab('settings')" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span data-i18n="tab_settings">Настройки</span>
+      </button>
+      <button class="tab" data-tab="system" onclick="switchTab('system')" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span data-i18n="tab_system">Система</span>
+        <span class="tab-badge" id="navTimerBadge" style="display:none">0</span>
+      </button>
     </nav>
 
     <!-- TAB 1: Overview -->
     <section class="tab-panel active" id="tab-overview">
-      <div class="mode-strip" style="grid-template-columns:repeat(3,1fr)">
-        <button class="mode-card" data-mode="antigravity" onclick="setMode('antigravity')">
-          <span class="mc-dot" style="background:var(--brand-accent)"></span>
+      <!-- Live Hub Status Strip -->
+      <div class="kpi-strip">
+        <button class="kpi-card glass" type="button" onclick="switchTab('phone')">
+          <span class="kpi-label">AgyPhone</span>
+          <strong class="kpi-value" id="kpiPhoneVal">—</strong>
+          <small class="kpi-sub" id="kpiPhoneSub" data-i18n="phone_offline">Оффлайн</small>
+        </button>
+        <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
+          <span class="kpi-label" data-i18n="kpi_modules">Модули</span>
+          <strong class="kpi-value" id="kpiModsVal">4 / 4</strong>
+          <div class="kpi-bar"><div class="kpi-bar-fill" id="kpiModsBar" style="width:100%"></div></div>
+        </button>
+        <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
+          <span class="kpi-label" data-i18n="kpi_mcp">MCP-инструменты</span>
+          <strong class="kpi-value" id="kpiMcpVal">35 / 35</strong>
+          <div class="kpi-bar"><div class="kpi-bar-fill" id="kpiMcpBar" style="width:100%"></div></div>
+        </button>
+        <button class="kpi-card glass" type="button" onclick="switchTab('system')">
+          <span class="kpi-label" data-i18n="kpi_queue_timers">Очередь · Таймеры</span>
+          <strong class="kpi-value" id="kpiQueueVal">0 · 0</strong>
+          <small class="kpi-sub" id="kpiVoiceSub">STT · TTS</small>
+        </button>
+      </div>
+
+      <!-- Active Mode Switcher -->
+      <div class="mode-strip" id="modeStrip">
+        <button class="mode-card active" data-mode="antigravity" onclick="setMode('antigravity')" type="button">
+          <span class="mc-icon">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </span>
           <div><strong>Antigravity</strong><small data-i18n="mc_agy">Код и задачи</small></div>
         </button>
-        <button class="mode-card" data-mode="nevada_silent" onclick="setMode('nevada_silent')">
-          <span class="mc-dot" style="background:#64748B"></span>
+        <button class="mode-card" data-mode="nevada_silent" onclick="setMode('nevada_silent')" type="button">
+          <span class="mc-icon mc-slate">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+          </span>
           <div><strong>AgyQuickTask</strong><small data-i18n="mc_qt">Тихие задачи на ПК</small></div>
         </button>
-        <button class="mode-card" data-mode="agydive" onclick="setMode('agydive')">
-          <span class="mc-dot" style="background:var(--brand-accent)"></span>
+        <button class="mode-card" data-mode="agydive" onclick="setMode('agydive')" type="button">
+          <span class="mc-icon">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+          </span>
           <div><strong>AgyDive</strong><small data-i18n="mc_dive">Управление экраном</small></div>
         </button>
       </div>
@@ -84,13 +150,16 @@
         <div class="card glass">
           <div class="card-head">
             <h2 data-i18n="chat_title">Чат</h2>
-            <div class="row">
+            <div class="row compact-row">
               <select id="chatTarget" class="compact">
                 <option value="antigravity">→ Antigravity</option>
                 <option value="nevada_silent">→ AgyQuickTask</option>
                 <option value="agydive">→ AgyDive</option>
               </select>
               <button class="btn ghost small-btn" type="button" onclick="newConversation()" data-i18n="btn_new">Новый</button>
+              <button class="btn ghost small-btn icon-only" type="button" onclick="clearHistory()" data-i18n-title="btn_clear_title" title="Очистить историю">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+              </button>
             </div>
           </div>
           <div class="chat-box" id="chatBox"></div>
@@ -111,7 +180,145 @@
       </div>
     </section>
 
-    <!-- TAB 2: Settings (Voice, Modes, Dictionary) -->
+    <!-- TAB 2: Modules & MCP Toggles -->
+    <section class="tab-panel" id="tab-modules">
+      <div class="card glass" style="margin-bottom:14px">
+        <div class="card-head">
+          <div>
+            <h2 data-i18n="sec_subsystems">Части Project AGY</h2>
+            <div class="muted small" data-i18n="mod_sync_hint">Синхронизируется с AgyPhone мгновенно</div>
+          </div>
+          <div class="mod-summary-pills">
+            <span class="badge" id="modCountBadge">4 / 4</span>
+            <span class="badge" id="mcpCountBadge">35 / 35 MCP</span>
+          </div>
+        </div>
+        <div class="modules-grid" id="modulesGrid"></div>
+      </div>
+
+      <div class="card glass">
+        <div class="card-head">
+          <div>
+            <h2 data-i18n="sec_mcp_tools">MCP-инструменты</h2>
+            <div class="muted small" id="mcpSubHint">35 / 35</div>
+          </div>
+          <div class="row nowrap compact-row">
+            <input id="mcpSearch" data-i18n-placeholder="mcp_search_ph" placeholder="Поиск инструмента..." oninput="renderMcpTools()" style="width:200px" />
+            <button class="btn ghost small-btn" type="button" onclick="setAllMcpTools(true)" data-i18n="btn_all_on">Все вкл</button>
+            <button class="btn ghost small-btn" type="button" onclick="setAllMcpTools(false)" data-i18n="btn_all_off">Все выкл</button>
+          </div>
+        </div>
+        <div class="mcp-groups" id="mcpToolsGrid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: AgyDive -->
+    <section class="tab-panel" id="tab-agydive">
+      <div class="grid-2">
+        <div class="card glass">
+          <h2>AgyDive</h2>
+          <div class="field">
+            <textarea id="diveGoal" rows="3" data-i18n-placeholder="dive_ph" placeholder="Что сделать на экране..."></textarea>
+          </div>
+          <div class="row">
+            <select id="diveRunMode" class="compact">
+              <option value="auto">auto</option>
+              <option value="guide">guide</option>
+            </select>
+            <label class="inline-check"><input type="checkbox" id="diveSilent" /> <span data-i18n="lbl_silent">Тихо</span></label>
+            <button class="btn primary" type="button" onclick="runDive()" data-i18n="btn_run">Запустить</button>
+            <button class="btn danger" type="button" onclick="cancelDive()" data-i18n="btn_cancel">Отмена</button>
+          </div>
+          <h3 data-i18n="sec_steps">Шаги</h3>
+          <div class="timeline" id="diveStepsList"></div>
+        </div>
+
+        <div class="card glass">
+          <div class="card-head">
+            <h2 data-i18n="sec_screen">Экран</h2>
+            <button class="btn ghost small-btn" type="button" onclick="refreshScreenshot()" data-i18n="btn_refresh">Обновить</button>
+          </div>
+          <div class="screen-wrap">
+            <img id="liveScreen" alt="screen" />
+          </div>
+          <div class="card-head" style="margin-top:8px">
+            <h3 data-i18n="sec_timelapse">Таймлапс</h3>
+            <button class="btn ghost small-btn" type="button" onclick="loadTimelapses()" data-i18n="btn_refresh">Обновить</button>
+          </div>
+          <div class="screen-wrap" id="latestTimelapseWrap" style="min-height:110px">
+            <span class="muted small" data-i18n="empty_timelapse">Нет записей</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Phone -->
+    <section class="tab-panel" id="tab-phone">
+      <div class="notice-banner" id="phonePausedBanner" style="display:none">
+        <span data-i18n="phone_paused_warn">Модуль AgyPhone выключен — входящие звонки поставлены на паузу. Включите его во вкладке «Модули».</span>
+        <button class="btn ghost small-btn" type="button" onclick="switchTab('modules')" data-i18n="tab_modules">Модули</button>
+      </div>
+      <div class="grid-2">
+        <div class="card glass">
+          <h2>AgyPhone</h2>
+          <div class="field">
+            <label data-i18n="lbl_host">Адрес ПК</label>
+            <select id="hostSelect" onchange="refreshQr()"></select>
+          </div>
+          <div class="qr-grid">
+            <div class="qr-box">
+              <strong data-i18n="qr_apk">APK</strong>
+              <img id="downloadQrImg" alt="QR APK" />
+              <a id="apkLink" href="#" class="badge" style="text-decoration:none" data-i18n="btn_download_apk">Скачать APK</a>
+              <small class="muted" id="apkHint"></small>
+            </div>
+            <div class="qr-box">
+              <strong data-i18n="qr_pair">Привязка</strong>
+              <img id="pairQrImg" alt="QR Pair" />
+            </div>
+          </div>
+          <div class="row nowrap">
+            <div class="mono" id="pairManualText" style="flex:1">—</div>
+            <button class="btn ghost small-btn" type="button" onclick="copyLanUrl()" data-i18n="btn_copy">Копировать</button>
+          </div>
+          <div class="toggle-row static-row" style="margin-top:6px">
+            <span>
+              <strong data-i18n="tunnel_title">Внешний доступ (Cloudflare)</strong>
+              <small id="tunnelStatusText" data-i18n="tunnel_off">Выключен</small>
+            </span>
+            <div class="row">
+              <button class="btn primary small-btn" id="tunnelStartBtn" type="button" onclick="startTunnel()" data-i18n="btn_tunnel_on">Включить</button>
+              <button class="btn danger small-btn" id="tunnelStopBtn" type="button" onclick="stopTunnel()" style="display:none" data-i18n="btn_tunnel_off">Выкл</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card glass">
+          <h2 data-i18n="sec_phone_test">Звонок / сообщение</h2>
+          <div class="field">
+            <textarea id="agentTestText" rows="3" data-i18n-placeholder="msg_ph" placeholder="Текст..."></textarea>
+          </div>
+          <div class="row">
+            <select id="agentTestActor" class="compact">
+              <option value="antigravity">Antigravity</option>
+              <option value="nevada_silent">AgyQuickTask</option>
+              <option value="agydive">AgyDive</option>
+            </select>
+            <button class="btn success" type="button" onclick="testCallPhone()" data-i18n="btn_ring">Позвонить</button>
+            <button class="btn ghost" type="button" onclick="testMessagePhone()" data-i18n="btn_msg">Написать</button>
+          </div>
+          <div class="card-head" style="margin-top:6px">
+            <h3 data-i18n="sec_call_hist" style="margin:0">История звонков</h3>
+            <button class="btn ghost small-btn icon-only" type="button" onclick="clearHistory()" data-i18n-title="btn_clear_title" title="Очистить историю">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+            </button>
+          </div>
+          <div class="timeline" id="callHistoryList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: Settings -->
     <section class="tab-panel" id="tab-settings">
       <div class="grid-2">
         <div class="card glass">
@@ -131,30 +338,30 @@
           </div>
           <label class="toggle-row">
             <span><strong data-i18n="tgl_wake">Wake Word</strong><small id="wakeSubText" data-i18n="tgl_wake_sub">Слушать имя с микрофона</small></span>
-            <input type="checkbox" id="cfgWake" onchange="quickToggle()" />
+            <input class="switch" type="checkbox" id="cfgWake" onchange="quickToggle()" />
           </label>
           <label class="toggle-row">
             <span><strong data-i18n="tgl_silent">AgyQuickTask на ПК</strong><small data-i18n="tgl_silent_sub">Без голоса и звуков на колонках</small></span>
-            <input type="checkbox" id="cfgSilent" onchange="quickToggle()" />
+            <input class="switch" type="checkbox" id="cfgSilent" onchange="quickToggle()" />
           </label>
           <label class="toggle-row">
             <span><strong data-i18n="tgl_gaming">Игровой режим</strong><small data-i18n="tgl_gaming_sub">GigaAM на CPU (0 VRAM)</small></span>
-            <input type="checkbox" id="cfgGaming" onchange="quickToggle()" />
+            <input class="switch" type="checkbox" id="cfgGaming" onchange="quickToggle()" />
           </label>
           <label class="toggle-row">
             <span><strong data-i18n="tgl_commentator">Комментатор (15с)</strong><small data-i18n="tgl_commentator_sub">Короткий комментарий экрана</small></span>
-            <input type="checkbox" id="cfgCommentator" onchange="toggleCommentator()" />
+            <input class="switch" type="checkbox" id="cfgCommentator" onchange="toggleCommentator()" />
           </label>
           <label class="toggle-row">
             <span><strong data-i18n="tgl_allow_pc">Команды на ПК</strong><small data-i18n="tgl_allow_pc_sub">Выполнять действия в Windows</small></span>
-            <input type="checkbox" id="cfgAllowPc" />
+            <input class="switch" type="checkbox" id="cfgAllowPc" />
           </label>
           <div class="form-grid">
             <div class="field">
               <label data-i18n="lbl_theme">Тема</label>
               <select id="cfgTheme" onchange="previewTheme(this.value)">
-                <option value="agy">AGY</option>
-                <option value="agystorm">AGYstorm</option>
+                <option value="agy">AGY (Red / Black)</option>
+                <option value="agystorm">AGYstorm (Purple)</option>
               </select>
             </div>
             <div class="field">
@@ -167,7 +374,7 @@
           </div>
           <label class="toggle-row">
             <span><strong data-i18n="tgl_low_fx">Облегчённая графика</strong><small data-i18n="tgl_low_fx_sub">Без blur и анимаций</small></span>
-            <input type="checkbox" id="cfgReducedEffects" onchange="previewLowSpec(this.checked)" />
+            <input class="switch" type="checkbox" id="cfgReducedEffects" onchange="previewLowSpec(this.checked)" />
           </label>
           <div class="form-grid">
             <div class="field">
@@ -241,7 +448,7 @@
           </div>
           <div class="field">
             <label data-i18n="lbl_tts_test">Проверка голоса</label>
-            <input id="ttsTestInput" value="Привет! Project AGY на связи." />
+            <input id="ttsTestInput" value="Привет! AgyHub на связи." />
           </div>
           <div class="row">
             <button class="btn ghost" type="button" onclick="testTts()" data-i18n="btn_test_voice">Прослушать</button>
@@ -279,104 +486,7 @@
       </div>
     </section>
 
-    <!-- TAB 3: Phone -->
-    <section class="tab-panel" id="tab-phone">
-      <div class="grid-2">
-        <div class="card glass">
-          <h2>AgyPhone</h2>
-          <div class="field">
-            <label data-i18n="lbl_host">Адрес ПК</label>
-            <select id="hostSelect" onchange="refreshQr()"></select>
-          </div>
-          <div class="qr-grid">
-            <div class="qr-box">
-              <strong data-i18n="qr_apk">APK</strong>
-              <img id="downloadQrImg" alt="QR APK" />
-              <a id="apkLink" href="#" class="badge" style="text-decoration:none" data-i18n="btn_download_apk">Скачать APK</a>
-              <small class="muted" id="apkHint"></small>
-            </div>
-            <div class="qr-box">
-              <strong data-i18n="qr_pair">Привязка</strong>
-              <img id="pairQrImg" alt="QR Pair" />
-            </div>
-          </div>
-          <div class="row nowrap">
-            <div class="mono" id="pairManualText" style="flex:1">—</div>
-            <button class="btn ghost small-btn" type="button" onclick="copyLanUrl()" data-i18n="btn_copy">Копировать</button>
-          </div>
-          <div class="toggle-row" style="margin-top:6px">
-            <span>
-              <strong data-i18n="tunnel_title">Внешний доступ (Cloudflare)</strong>
-              <small id="tunnelStatusText" data-i18n="tunnel_off">Выключен</small>
-            </span>
-            <div class="row">
-              <button class="btn primary small-btn" id="tunnelStartBtn" type="button" onclick="startTunnel()" data-i18n="btn_tunnel_on">Включить</button>
-              <button class="btn danger small-btn" id="tunnelStopBtn" type="button" onclick="stopTunnel()" style="display:none" data-i18n="btn_tunnel_off">Выкл</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card glass">
-          <h2 data-i18n="sec_phone_test">Звонок / сообщение</h2>
-          <div class="field">
-            <textarea id="agentTestText" rows="3" data-i18n-placeholder="msg_ph" placeholder="Текст..."></textarea>
-          </div>
-          <div class="row">
-            <select id="agentTestActor" class="compact">
-              <option value="antigravity">Antigravity</option>
-              <option value="nevada_silent">AgyQuickTask</option>
-              <option value="agydive">AgyDive</option>
-            </select>
-            <button class="btn success" type="button" onclick="testCallPhone()" data-i18n="btn_ring">Позвонить</button>
-            <button class="btn ghost" type="button" onclick="testMessagePhone()" data-i18n="btn_msg">Написать</button>
-          </div>
-          <h3 data-i18n="sec_call_hist">История звонков</h3>
-          <div class="timeline" id="callHistoryList"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 4: AgyDive -->
-    <section class="tab-panel" id="tab-agydive">
-      <div class="grid-2">
-        <div class="card glass">
-          <h2>AgyDive</h2>
-          <div class="field">
-            <textarea id="diveGoal" rows="3" data-i18n-placeholder="dive_ph" placeholder="Что сделать на экране..."></textarea>
-          </div>
-          <div class="row">
-            <select id="diveRunMode" class="compact">
-              <option value="auto">auto</option>
-              <option value="guide">guide</option>
-            </select>
-            <label class="inline-check"><input type="checkbox" id="diveSilent" /> <span data-i18n="lbl_silent">Тихо</span></label>
-            <button class="btn primary" type="button" onclick="runDive()" data-i18n="btn_run">Запустить</button>
-            <button class="btn danger" type="button" onclick="cancelDive()" data-i18n="btn_cancel">Отмена</button>
-          </div>
-          <h3 data-i18n="sec_steps">Шаги</h3>
-          <div class="timeline" id="diveStepsList"></div>
-        </div>
-
-        <div class="card glass">
-          <div class="card-head">
-            <h2 data-i18n="sec_screen">Экран</h2>
-            <button class="btn ghost small-btn" type="button" onclick="refreshScreenshot()" data-i18n="btn_refresh">Обновить</button>
-          </div>
-          <div class="screen-wrap">
-            <img id="liveScreen" alt="screen" />
-          </div>
-          <div class="card-head" style="margin-top:8px">
-            <h3 data-i18n="sec_timelapse">Таймлапс</h3>
-            <button class="btn ghost small-btn" type="button" onclick="loadTimelapses()" data-i18n="btn_refresh">Обновить</button>
-          </div>
-          <div class="screen-wrap" id="latestTimelapseWrap" style="min-height:110px">
-            <span class="muted small" data-i18n="empty_timelapse">Нет записей</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 5: System (Timers, Health, Logs) -->
+    <!-- TAB 6: System -->
     <section class="tab-panel" id="tab-system">
       <div class="grid-2">
         <div class="card glass">
@@ -411,7 +521,15 @@
         <pre class="mono" id="logsTail" style="max-height:220px;overflow:auto">—</pre>
       </div>
     </section>
+
+    <footer class="hub-footer muted small">
+      <span><strong>AgyHub</strong> · Project AGY v2.2.4</span>
+      <span id="wsStatusFoot">WS: —</span>
+    </footer>
   </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
 </body>

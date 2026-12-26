@@ -78,7 +78,13 @@ data class UiStrings(
     val updateNeedsPerm: String,
     val updateAllowBtn: String,
     val updateReadyBtn: String,
-    val updateError: (String) -> String
+    val updateError: (String) -> String,
+    val clearPhoneCd: String,
+    val clearPhoneTitle: String,
+    val clearPhoneDesc: String,
+    val clearPhoneConfirm: String,
+    val cancelBtn: String,
+    val phonePausedBanner: String
 )
 
 private val RU_STRINGS = UiStrings(
@@ -132,7 +138,7 @@ private val RU_STRINGS = UiStrings(
     themeStormSub = "чёрный · #7A14FF",
     iconTitle = "Иконка",
     iconNote = "Обновится на главном экране через пару секунд.",
-    footer = "AgyPhone 2.2.3 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.4 · Project AGY / AGYstorm",
     connectingToast = "Подключаюсь к ПК...",
     invalidQrToast = "Неверный QR-код Project AGY",
     connectedFallback = "На связи",
@@ -162,7 +168,13 @@ private val RU_STRINGS = UiStrings(
     updateNeedsPerm = "Разреши установку из неизвестных источников для AgyPhone",
     updateAllowBtn = "Разрешить",
     updateReadyBtn = "Установить",
-    updateError = { e -> "Ошибка обновления: $e" }
+    updateError = { e -> "Ошибка обновления: $e" },
+    clearPhoneCd = "Очистить AgyPhone",
+    clearPhoneTitle = "Очистить AgyPhone?",
+    clearPhoneDesc = "Удалит все чаты и историю звонков на телефоне и ПК.",
+    clearPhoneConfirm = "Очистить",
+    cancelBtn = "Отмена",
+    phonePausedBanner = "Модуль AgyPhone выключен в настройках localhost на ПК."
 )
 
 private val EN_STRINGS = UiStrings(
@@ -216,7 +228,7 @@ private val EN_STRINGS = UiStrings(
     themeStormSub = "black · #7A14FF",
     iconTitle = "App icon",
     iconNote = "Updates on your launcher in a few seconds.",
-    footer = "AgyPhone 2.2.3 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.2.4 · Project AGY / AGYstorm",
     connectingToast = "Connecting to PC...",
     invalidQrToast = "Invalid Project AGY QR code",
     connectedFallback = "Connected",
@@ -246,7 +258,13 @@ private val EN_STRINGS = UiStrings(
     updateNeedsPerm = "Allow installing unknown apps for AgyPhone",
     updateAllowBtn = "Allow",
     updateReadyBtn = "Install",
-    updateError = { e -> "Update error: $e" }
+    updateError = { e -> "Update error: $e" },
+    clearPhoneCd = "Clear AgyPhone",
+    clearPhoneTitle = "Clear AgyPhone?",
+    clearPhoneDesc = "Deletes all chats and call history on phone and PC.",
+    clearPhoneConfirm = "Clear",
+    cancelBtn = "Cancel",
+    phonePausedBanner = "AgyPhone module is disabled in localhost settings on PC."
 )
 
 fun stringsForLang(lang: String?): UiStrings =

@@ -420,7 +420,7 @@ class TrayIcon:
             def add(flags: int, cmd_id: int, label: str) -> None:
                 user32.AppendMenuW(hmenu, flags, cmd_id, label)
 
-            add(MF_STRING, IDM_OPEN_CC, "Открыть Control Center")
+            add(MF_STRING, IDM_OPEN_CC, "Открыть AgyHub")
             add(MF_SEPARATOR, 0, "")
             add(
                 MF_STRING | (MF_CHECKED if actor == "antigravity" else MF_UNCHECKED),

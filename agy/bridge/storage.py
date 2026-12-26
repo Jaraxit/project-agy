@@ -144,6 +144,12 @@ class BridgeStorage:
                 "calls": list(self.history["calls"][-min(lim, self.MAX_CALLS) :]),
             }
 
+    def clear_history(self) -> None:
+        with self._lock:
+            self.history["messages"] = []
+            self.history["calls"] = []
+            self._save_history_locked()
+
     def _save_history_locked(self) -> None:
         _atomic_write_json(self.history_path, self.history)
 

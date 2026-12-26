@@ -221,6 +221,10 @@ _ALIAS_MAP: dict[str, str] = {
     "ui_language": "uiLanguage",
     "uilanguage": "uiLanguage",
     "ui_lang": "uiLanguage",
+    "modules": "modules",
+    "disabled_mcp_tools": "disabledMcpTools",
+    "disabledmcptools": "disabledMcpTools",
+    "disabledMcpTools": "disabledMcpTools",
 }
 
 _ENV_MAP: dict[str, tuple[str, str]] = {
@@ -318,6 +322,15 @@ class ProjectAgyConfig:
     whisperBeamSize: int = 5
     assistantName: str = "Nevada"
     uiLanguage: str = "ru"
+    modules: dict[str, bool] = field(
+        default_factory=lambda: {
+            "agyDive": True,
+            "agyPhone": True,
+            "agyConsole": True,
+            "agyQuickTask": True,
+        }
+    )
+    disabledMcpTools: list[str] = field(default_factory=list)
 
     # Internal non-serialized bookkeeping
     _config_path: Path = field(default=paths.CONFIG_PATH, repr=False, compare=False)
@@ -370,6 +383,13 @@ class ProjectAgyConfig:
                 "whisperBeamSize": int(self.whisperBeamSize),
                 "assistantName": str(self.assistantName or "Nevada"),
                 "uiLanguage": "en" if str(self.uiLanguage or "ru").lower().startswith("en") else "ru",
+                "modules": {
+                    "agyDive": bool((self.modules or {}).get("agyDive", True)),
+                    "agyPhone": bool((self.modules or {}).get("agyPhone", True)),
+                    "agyConsole": bool((self.modules or {}).get("agyConsole", True)),
+                    "agyQuickTask": bool((self.modules or {}).get("agyQuickTask", True)),
+                },
+                "disabledMcpTools": sorted({str(x).strip() for x in (self.disabledMcpTools or []) if str(x).strip()}),
             }
         return data
 
@@ -424,6 +444,22 @@ class ProjectAgyConfig:
                     coerced = cleaned_name or "Nevada"
                 elif key == "uiLanguage":
                     coerced = "en" if str(value or "ru").strip().lower().startswith("en") else "ru"
+                elif key == "modules" and isinstance(value, dict):
+                    merged = {
+                        "agyDive": bool((self.modules or {}).get("agyDive", True)),
+                        "agyPhone": bool((self.modules or {}).get("agyPhone", True)),
+                        "agyConsole": bool((self.modules or {}).get("agyConsole", True)),
+                        "agyQuickTask": bool((self.modules or {}).get("agyQuickTask", True)),
+                    }
+                    for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask"):
+                        if mk in value:
+                            merged[mk] = bool(value[mk])
+                    coerced = merged
+                elif key == "disabledMcpTools":
+                    if isinstance(value, (list, tuple, set)):
+                        coerced = sorted({str(x).strip() for x in value if str(x).strip()})
+                    else:
+                        coerced = []
                 elif key == "wakeWords":
                     raw_list = _parse_list(value, DEFAULT_WAKE_WORDS)
                     seen_w: set[str] = set()

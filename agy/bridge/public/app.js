@@ -8,7 +8,9 @@
       ready_sub: "Готов к командам",
       phone_offline: "Оффлайн",
       phone_online: "Онлайн: ",
-      btn_call: "📞 Звонок",
+      phone_paused: "На паузе",
+      phone_paused_warn: "Модуль AgyPhone выключен — входящие звонки поставлены на паузу. Включите его во вкладке «Модули».",
+      btn_call: "Звонок",
       btn_stop: "Стоп",
       call_active: "Звонок",
       call_incoming: "Входящий звонок",
@@ -21,11 +23,30 @@
       tab_settings: "Настройки",
       tab_phone: "Телефон",
       tab_system: "Система",
+      tab_modules: "Модули",
+      kpi_modules: "Модули",
+      kpi_mcp: "MCP-инструменты",
+      kpi_queue_timers: "Очередь · Таймеры",
+      sec_subsystems: "Части Project AGY",
+      mod_sync_hint: "Синхронизируется с AgyPhone мгновенно",
+      sec_mcp_tools: "MCP-инструменты",
+      mcp_search_ph: "Поиск инструмента...",
+      btn_all_on: "Все вкл",
+      btn_all_off: "Все выкл",
+      mod_on: "ВКЛ",
+      mod_off: "ВЫКЛ",
+      mod_agydive_desc: "Визуальное управление экраном и тестер",
+      mod_agyphone_desc: "Звонки, чат и пульт с Android-телефона",
+      mod_agyqt_desc: "Голосовой wake word и тихие команды на ПК",
+      mod_agyconsole_desc: "Боковая консоль диффов, мыслей и Swarm",
       mc_agy: "Код и задачи",
       mc_qt: "Тихие задачи на ПК",
       mc_dive: "Управление экраном",
       chat_title: "Чат",
       btn_new: "Новый",
+      btn_clear_title: "Очистить историю чата и звонков",
+      clear_confirm: "Очистить все сообщения и записи звонков на ПК и AgyPhone?",
+      history_cleared: "История очищена",
       chat_ph: "Напиши задачу...",
       btn_send: "Отправить",
       activity_title: "Активность",
@@ -99,7 +120,7 @@
       stopped: "Остановлено",
       apk_missing: "APK не собран",
       token_lbl: "Токен",
-      default_test_phrase: "Привет! Project AGY на связи.",
+      default_test_phrase: "Привет! AgyHub на связи.",
       logs_empty: "Лог пуст",
       vocab_counts: (w, c, a) => `Слов: ${w} · Замен: ${c} · Алиасов: ${a}`,
       queue_lbl: (q) => `Очередь: ${q}`,
@@ -122,12 +143,17 @@
       tunnel_downloading: "Скачиваю cloudflared...",
       btn_tunnel_on: "Включить",
       btn_tunnel_off: "Выкл",
+      ws_ok: "WS: онлайн",
+      ws_off: "WS: переподключение...",
+      empty_mcp: "Ничего не найдено",
     },
     en: {
       ready_sub: "Ready for commands",
       phone_offline: "Offline",
       phone_online: "Online: ",
-      btn_call: "📞 Call",
+      phone_paused: "Paused",
+      phone_paused_warn: "AgyPhone module is disabled — incoming calls are paused. Re-enable it in the Modules tab.",
+      btn_call: "Call",
       btn_stop: "Stop",
       call_active: "Call",
       call_incoming: "Incoming call",
@@ -140,11 +166,30 @@
       tab_settings: "Settings",
       tab_phone: "Phone",
       tab_system: "System",
+      tab_modules: "Modules",
+      kpi_modules: "Modules",
+      kpi_mcp: "MCP Tools",
+      kpi_queue_timers: "Queue · Timers",
+      sec_subsystems: "Project AGY Modules",
+      mod_sync_hint: "Syncs to AgyPhone instantly",
+      sec_mcp_tools: "MCP Tools",
+      mcp_search_ph: "Search tool...",
+      btn_all_on: "All ON",
+      btn_all_off: "All OFF",
+      mod_on: "ON",
+      mod_off: "OFF",
+      mod_agydive_desc: "Visual screen control & UI tester",
+      mod_agyphone_desc: "Android calls, chat & remote bridge",
+      mod_agyqt_desc: "Voice wake word & quiet PC tasks",
+      mod_agyconsole_desc: "Sidecar diff, thoughts & Swarm console",
       mc_agy: "Code & tasks",
       mc_qt: "Quiet PC tasks",
       mc_dive: "Screen control",
       chat_title: "Chat",
       btn_new: "New",
+      btn_clear_title: "Clear chat & call history",
+      clear_confirm: "Clear all chat messages and call records on PC and AgyPhone?",
+      history_cleared: "History cleared",
       chat_ph: "Type a task...",
       btn_send: "Send",
       activity_title: "Activity",
@@ -218,7 +263,7 @@
       stopped: "Stopped",
       apk_missing: "APK not built",
       token_lbl: "Token",
-      default_test_phrase: "Hello! Project AGY is online.",
+      default_test_phrase: "Hello! AgyHub is online.",
       logs_empty: "Log is empty",
       vocab_counts: (w, c, a) => `Words: ${w} · Fixes: ${c} · Aliases: ${a}`,
       queue_lbl: (q) => `Queue: ${q}`,
@@ -241,6 +286,9 @@
       tunnel_downloading: "Downloading cloudflared...",
       btn_tunnel_on: "Enable",
       btn_tunnel_off: "Off",
+      ws_ok: "WS: online",
+      ws_off: "WS: reconnecting...",
+      empty_mcp: "No matching tools",
     },
   };
 
@@ -252,18 +300,42 @@
   let audioEl = new Audio();
   let recognition = null;
   let lastBaseUrl = "";
+  let lastQueueCount = 0;
+  let lastTimersCount = 0;
+  let _modState = {
+    modules: { agyDive: true, agyPhone: true, agyConsole: true, agyQuickTask: true },
+    mcpTools: [],
+    disabledMcpTools: [],
+  };
 
   const ACTOR_META = {
-    antigravity: { icon: "⚡", label: "ANTIGRAVITY", bodyAttr: "antigravity" },
-    nevada: { icon: "🎙", label: "NEVADA", bodyAttr: "nevada" },
-    nevada_silent: { icon: "⚡", label: "AGYQUICKTASK", bodyAttr: "nevada_silent" },
-    agydive: { icon: "🪂", label: "AGYDIVE", bodyAttr: "agydive" },
+    antigravity: { label: "ANTIGRAVITY", bodyAttr: "antigravity", mode: "antigravity" },
+    nevada: { label: "NEVADA", bodyAttr: "nevada", mode: "nevada_silent" },
+    nevada_silent: { label: "AGYQUICKTASK", bodyAttr: "nevada_silent", mode: "nevada_silent" },
+    agydive: { label: "AGYDIVE", bodyAttr: "agydive", mode: "agydive" },
+  };
+
+  const MOD_ICONS = {
+    agyDive: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>`,
+    agyPhone: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/></svg>`,
+    agyQuickTask: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>`,
+    agyConsole: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
   };
 
   function t(key, ...args) {
     const dict = I18N[uiLang] || I18N.ru;
     const val = dict[key] ?? I18N.ru[key] ?? key;
     return typeof val === "function" ? val(...args) : val;
+  }
+
+  function showToast(msg, kind = "") {
+    const stack = document.getElementById("toastStack");
+    if (!stack || !msg) return;
+    const el = document.createElement("div");
+    el.className = "toast" + (kind ? ` ${kind}` : "");
+    el.textContent = msg;
+    stack.appendChild(el);
+    setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity 0.25s"; setTimeout(() => el.remove(), 260); }, 2600);
   }
 
   function applyTranslations() {
@@ -275,6 +347,10 @@
     document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
       const k = el.getAttribute("data-i18n-placeholder");
       if (k) el.placeholder = t(k);
+    });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-title");
+      if (k) el.title = t(k);
     });
     const ruBtn = document.getElementById("langRuBtn");
     const enBtn = document.getElementById("langEnBtn");
@@ -288,10 +364,12 @@
     }
     if (statusData) {
       updateIdentityBanner(statusData.identity);
-      updatePresence(statusData.phones, statusData.pendingQueueCount);
+      updatePresence(statusData.phones, lastQueueCount);
       renderTimers(statusData.timers || []);
       applyAssistantNameUi(statusData.config?.assistantName || "Nevada");
     }
+    renderModulesGrid();
+    renderMcpTools();
   }
 
   window.setUiLang = async function (lang, persistServer = true) {
@@ -338,6 +416,7 @@
     if (id === "settings") { loadVocab(); loadModels(); }
     if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); }
     if (id === "phone") { refreshQr(); loadTunnel(); }
+    if (id === "modules") { loadModules(); }
   };
 
   window.previewTheme = function (val) {
@@ -359,6 +438,12 @@
     if (inp && document.activeElement !== inp) inp.value = clean;
   }
 
+  function updateModeActiveCards(activeMode) {
+    document.querySelectorAll(".mode-card[data-mode]").forEach((card) => {
+      card.classList.toggle("active", card.dataset.mode === activeMode);
+    });
+  }
+
   function updateIdentityBanner(id) {
     if (!id) return;
     const actor = String(id.actor || "antigravity").toLowerCase();
@@ -366,32 +451,58 @@
     const key = actor === "nevada" && silent ? "nevada_silent" : (ACTOR_META[actor] ? actor : "antigravity");
     const meta = ACTOR_META[key];
     document.body.dataset.actor = meta.bodyAttr;
-    document.getElementById("actorIcon").textContent = meta.icon;
     document.getElementById("actorBadge").textContent = meta.label;
     document.getElementById("chainLabel").textContent = id.chain_label || meta.label;
     document.getElementById("actorTask").textContent = id.task
       ? `${id.task}${id.total_steps ? ` (${id.step || 0}/${id.total_steps})` : ""}`
       : t("ready_sub");
+    updateModeActiveCards(meta.mode);
+  }
+
+  function updateQueueTimersKpi() {
+    const qv = document.getElementById("kpiQueueVal");
+    if (qv) qv.textContent = `${lastQueueCount} · ${lastTimersCount}`;
+    const tb = document.getElementById("navTimerBadge");
+    if (tb) {
+      tb.textContent = String(lastTimersCount);
+      tb.style.display = lastTimersCount > 0 ? "inline-flex" : "none";
+    }
+    const badge = document.getElementById("statusSummary");
+    if (badge) badge.textContent = t("queue_lbl", lastQueueCount);
   }
 
   function updatePresence(phones, queueCount) {
     const dot = document.getElementById("phoneDot");
     const txt = document.getElementById("phoneText");
-    if (phones && phones.length > 0) {
+    const kv = document.getElementById("kpiPhoneVal");
+    const ks = document.getElementById("kpiPhoneSub");
+    const phoneEnabled = _modState.modules.agyPhone !== false;
+
+    if (!phoneEnabled) {
+      dot.classList.remove("online");
+      txt.textContent = t("phone_paused");
+      if (kv) kv.textContent = t("phone_paused");
+      if (ks) ks.textContent = t("mod_off");
+    } else if (phones && phones.length > 0) {
+      const names = phones.map((p) => p.deviceName).join(", ");
       dot.classList.add("online");
-      txt.textContent = t("phone_online") + phones.map((p) => p.deviceName).join(", ");
+      txt.textContent = t("phone_online") + names;
+      if (kv) kv.textContent = `${phones.length} online`;
+      if (ks) ks.textContent = names;
     } else {
       dot.classList.remove("online");
       txt.textContent = t("phone_offline");
+      if (kv) kv.textContent = t("phone_offline");
+      if (ks) ks.textContent = "AgyPhone";
     }
-    if (typeof queueCount === "number") {
-      const badge = document.getElementById("statusSummary");
-      if (badge) badge.textContent = t("queue_lbl", queueCount);
-    }
+
+    if (typeof queueCount === "number") lastQueueCount = queueCount;
+    updateQueueTimersKpi();
   }
 
   function appendMessage(msg) {
     const box = document.getElementById("chatBox");
+    if (!box) return;
     const div = document.createElement("div");
     div.className = "msg " + (msg.role === "user" ? "user" : "agent");
     const locale = uiLang === "en" ? "en-US" : "ru-RU";
@@ -412,16 +523,16 @@
     box.scrollTop = box.scrollHeight;
   }
 
-  function pushTimeline(elId, title, detail = "") {
+  function pushTimeline(elId, title, detail = "", kind = "") {
     const el = document.getElementById(elId);
     if (!el) return;
     const item = document.createElement("div");
-    item.className = "tl-item";
+    item.className = "tl-item" + (kind ? ` tl-${kind}` : "");
     const locale = uiLang === "en" ? "en-US" : "ru-RU";
     const tm = new Date().toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     item.innerHTML = `<div><strong>${esc(title)}</strong>${detail ? `<div class="muted small">${esc(detail)}</div>` : ""}</div><small>${tm}</small>`;
     el.prepend(item);
-    while (el.children.length > 35) el.removeChild(el.lastChild);
+    while (el.children.length > 40) el.removeChild(el.lastChild);
   }
 
   function renderCallHistory(calls) {
@@ -431,7 +542,7 @@
     const locale = uiLang === "en" ? "en-US" : "ru-RU";
     (calls || []).slice().reverse().forEach((c) => {
       const div = document.createElement("div");
-      div.className = "tl-item";
+      div.className = "tl-item tl-phone";
       const tm = new Date(c.startedAt || Date.now()).toLocaleString(locale, { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
       const act = c.actor === "nevada" ? "AGYQUICKTASK" : String(c.actor || "antigravity").toUpperCase();
       div.innerHTML = `<div><strong>${esc(act)} · ${esc(c.status)}</strong><div class="muted small">${esc(c.reason || "")}</div></div><small>${tm}</small>`;
@@ -440,14 +551,17 @@
   }
 
   function renderTimers(timers) {
+    const list = timers || [];
+    lastTimersCount = list.length;
+    updateQueueTimersKpi();
     const el = document.getElementById("timersList");
     if (!el) return;
     el.innerHTML = "";
-    if (!timers || !timers.length) {
+    if (!list.length) {
       el.innerHTML = `<div class="muted small">${esc(t("no_timers"))}</div>`;
       return;
     }
-    timers.forEach((tm) => {
+    list.forEach((tm) => {
       const div = document.createElement("div");
       div.className = "tl-item";
       const tid = tm.timerId || tm.id;
@@ -462,6 +576,7 @@
 
   function applyConfigToUi(cfg, voices, voiceHealth) {
     if (!cfg) return;
+    if (cfg.modules) applyModulesUi(cfg.modules);
     if (cfg.theme) previewTheme(cfg.theme);
     if (cfg.edition) {
       const eb = document.getElementById("editionBadge");
@@ -503,7 +618,10 @@
       });
     }
     if (voiceHealth) {
-      document.getElementById("sttBadge").textContent = `STT: ${voiceHealth.sttReady ? "OK" : "OFF"} · TTS: ${voiceHealth.ttsReady ? "OK" : "OFF"}`;
+      const txt = `STT: ${voiceHealth.sttReady ? "OK" : "OFF"} · TTS: ${voiceHealth.ttsReady ? "OK" : "OFF"}`;
+      document.getElementById("sttBadge").textContent = txt;
+      const kv = document.getElementById("kpiVoiceSub");
+      if (kv) kv.textContent = txt;
     }
   }
 
@@ -557,8 +675,11 @@
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const tok = urlToken || statusData?.pairingToken || "";
     const ctype = isWebPhoneMode ? "webphone" : "dashboard";
-    const sock = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(tok)}&client=${ctype}&device=ControlCenter`);
+    const sock = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(tok)}&client=${ctype}&device=AgyHub`);
     ws = sock;
+
+    const wf = document.getElementById("wsStatusFoot");
+    sock.onopen = () => { if (wf) wf.textContent = t("ws_ok"); };
 
     sock.onmessage = (ev) => {
       const d = JSON.parse(ev.data);
@@ -576,21 +697,36 @@
         renderTimelapsePreview(d);
         pushTimeline("diveStepsList", t("tl_ready"), `${d.steps || 0} · ${d.durationS || 0}s`);
       } else if (d.type === "presence") {
+        if (statusData) statusData.phones = d.phones;
         updatePresence(d.phones, d.pendingQueueCount);
         if (d.identity) updateIdentityBanner(d.identity);
       } else if (d.type === "identity_updated") {
+        if (statusData) statusData.identity = d.identity;
         updateIdentityBanner(d.identity);
-        pushTimeline("overviewTimeline", d.identity?.chain_label || d.identity?.actor || "", d.identity?.task || "");
+        const actor = String(d.identity?.actor || "");
+        const kind = actor === "nevada" && d.identity?.silent ? "qt" : "";
+        pushTimeline("overviewTimeline", d.identity?.chain_label || actor || "", d.identity?.task || "", kind);
       } else if (d.type === "settings_updated") {
-        applyConfigToUi(d.serverInfo, d.serverInfo?.availableVoices);
+        applyConfigToUi(d.settings || d.serverInfo, d.serverInfo?.availableVoices);
+        if (d.modules || d.settings?.modules) applyModulesUi(d.modules || d.settings.modules);
+        if (Array.isArray(d.settings?.disabledMcpTools)) {
+          _modState.disabledMcpTools = d.settings.disabledMcpTools;
+          updateModuleStats();
+          renderMcpTools();
+        }
+      } else if (d.type === "history_cleared") {
+        const box = document.getElementById("chatBox");
+        if (box) box.innerHTML = "";
+        const ch = document.getElementById("callHistoryList");
+        if (ch) ch.innerHTML = "";
       } else if (d.type === "timers_updated") {
         renderTimers(d.timers || []);
       } else if (d.type === "tunnel_updated") {
         renderTunnel(d.tunnel);
         refreshQr();
       } else if (d.type === "pending_queue_updated") {
-        const badge = document.getElementById("statusSummary");
-        if (badge) badge.textContent = t("queue_lbl", d.count ?? 0);
+        lastQueueCount = d.count ?? 0;
+        updateQueueTimersKpi();
       } else if (d.type === "chat_message") {
         if (streamBubble) { streamBubble.remove(); streamBubble = null; }
         document.getElementById("streamStatus").textContent = "";
@@ -633,6 +769,7 @@
       }
     };
     sock.onclose = () => {
+      if (wf) wf.textContent = t("ws_off");
       if (ws === sock) setTimeout(connectWs, 3000);
     };
   }
@@ -677,6 +814,7 @@
       headers: authHeaders(),
       body: JSON.stringify({ mode }),
     });
+    updateModeActiveCards(mode);
     if (mode === "nevada_silent" || mode === "agydive" || mode === "antigravity") {
       document.getElementById("chatTarget").value = mode;
     }
@@ -692,6 +830,7 @@
         wakeEnabled: document.getElementById("cfgWake").checked,
       }),
     });
+    showToast(t("saved_ok"), "ok");
   };
 
   window.saveSettings = async function () {
@@ -722,6 +861,7 @@
     });
     applyAssistantNameUi(savedName);
     document.getElementById("ttsTestStatus").textContent = t("saved_ok");
+    showToast(t("saved_ok"), "ok");
   };
 
   window.testTts = async function () {
@@ -746,6 +886,7 @@
       audioEl.play().catch(() => {});
     } else {
       st.textContent = `${t("err_prefix")}: ${d.error || "—"}`;
+      showToast(`${t("err_prefix")}: ${d.error || "TTS"}`, "err");
     }
   };
 
@@ -759,6 +900,18 @@
 
   window.newConversation = function () {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "new_conversation" }));
+  };
+
+  window.clearHistory = async function () {
+    if (!confirm(t("clear_confirm"))) return;
+    const res = await fetch("/api/history/clear" + authQuery(), { method: "POST", headers: authHeaders() });
+    if (res.ok) {
+      document.getElementById("chatBox").innerHTML = "";
+      document.getElementById("callHistoryList").innerHTML = "";
+      showToast(t("history_cleared"), "ok");
+    } else {
+      showToast(t("err_prefix"), "err");
+    }
   };
 
   window.startWebCall = function () {
@@ -811,7 +964,7 @@
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
-        reason: "Project AGY",
+        reason: "AgyHub",
         openingMessage: document.getElementById("agentTestText").value.trim(),
         actor: document.getElementById("agentTestActor").value,
         continueConversation: true,
@@ -819,7 +972,8 @@
       }),
     });
     const d = await res.json();
-    pushTimeline("overviewTimeline", "Call", d.status || d.message || "");
+    pushTimeline("overviewTimeline", "Call", d.status || d.message || "", "phone");
+    showToast(d.status || d.message || "Call", d.ok === false ? "err" : "ok");
   };
 
   window.testMessagePhone = async function () {
@@ -833,7 +987,9 @@
       }),
     });
     const d = await res.json();
-    pushTimeline("overviewTimeline", "Message", d.queued ? t("queued_offline") : t("delivered"));
+    const msg = d.queued ? t("queued_offline") : t("delivered");
+    pushTimeline("overviewTimeline", "Message", msg, "phone");
+    showToast(msg, "ok");
   };
 
   window.previewVoice = async function () {
@@ -849,6 +1005,7 @@
     try {
       await navigator.clipboard.writeText(url);
       pushTimeline("overviewTimeline", t("copied"), url);
+      showToast(t("copied"), "ok");
     } catch {
       prompt("URL:", url);
     }
@@ -857,6 +1014,7 @@
   window.panicStop = async function () {
     await fetch("/api/panic-stop" + authQuery(), { method: "POST", headers: authHeaders() });
     pushTimeline("overviewTimeline", t("stopped"));
+    showToast(t("stopped"), "err");
   };
 
   window.runDive = async function () {
@@ -874,11 +1032,15 @@
       }),
     });
     const d = await res.json();
-    if (!d.ok) pushTimeline("diveStepsList", t("err_prefix"), d.error || "failed");
+    if (!d.ok) {
+      pushTimeline("diveStepsList", t("err_prefix"), d.error || "failed");
+      showToast(d.error || t("err_prefix"), "err");
+    }
   };
 
   window.cancelDive = async function () {
     await fetch("/api/agydive/cancel" + authQuery(), { method: "POST", headers: authHeaders() });
+    showToast(t("stopped"));
   };
 
   window.refreshScreenshot = function () {
@@ -906,6 +1068,7 @@
       }),
     });
     loadTimers();
+    showToast(t("saved_ok"), "ok");
   };
 
   window.deleteTimer = async function (id) {
@@ -937,7 +1100,9 @@
     if (res.ok) {
       const d = await res.json();
       applyCommentatorToUi(d.commentator);
-      pushTimeline("overviewTimeline", t("tgl_commentator"), el.checked ? t("comm_on") : t("comm_off"));
+      const txt = el.checked ? t("comm_on") : t("comm_off");
+      pushTimeline("overviewTimeline", t("tgl_commentator"), txt);
+      showToast(`${t("tgl_commentator")}: ${txt}`, "ok");
     } else {
       el.checked = !el.checked;
     }
@@ -1119,5 +1284,182 @@
     }, 1200);
   };
 
+  // -------- Modules & MCP Toggles --------
+  function updateModuleStats() {
+    const keys = ["agyDive", "agyPhone", "agyQuickTask", "agyConsole"];
+    const modOn = keys.filter((k) => _modState.modules[k] !== false).length;
+    const totalTools = (_modState.mcpTools || []).length || 35;
+    const disSet = new Set(_modState.disabledMcpTools || []);
+    const toolsOn = _modState.mcpTools?.length
+      ? _modState.mcpTools.filter((x) => !disSet.has(x.name)).length
+      : Math.max(0, totalTools - disSet.size);
+
+    const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+    setTxt("navModBadge", `${modOn}/4`);
+    setTxt("kpiModsVal", `${modOn} / 4`);
+    setTxt("modCountBadge", `${modOn} / 4`);
+    setTxt("kpiMcpVal", `${toolsOn} / ${totalTools}`);
+    setTxt("mcpCountBadge", `${toolsOn} / ${totalTools} MCP`);
+    setTxt("mcpSubHint", `${toolsOn} / ${totalTools}`);
+    const mb = document.getElementById("kpiModsBar");
+    if (mb) mb.style.width = `${Math.round((modOn / 4) * 100)}%`;
+    const tb = document.getElementById("kpiMcpBar");
+    if (tb) tb.style.width = `${totalTools ? Math.round((toolsOn / totalTools) * 100) : 0}%`;
+  }
+
+  function syncSelectTargetOptions(selId, showDive, showQt) {
+    const sel = document.getElementById(selId);
+    if (!sel) return;
+    Array.from(sel.options).forEach((opt) => {
+      if (opt.value === "agydive") { opt.hidden = !showDive; opt.disabled = !showDive; }
+      if (opt.value === "nevada_silent") { opt.hidden = !showQt; opt.disabled = !showQt; }
+    });
+    if ((sel.value === "agydive" && !showDive) || (sel.value === "nevada_silent" && !showQt)) {
+      sel.value = "antigravity";
+    }
+  }
+
+  function applyModulesUi(mods) {
+    if (!mods) return;
+    _modState.modules = { ..._modState.modules, ...mods };
+    const showDive = _modState.modules.agyDive !== false;
+    const showQt = _modState.modules.agyQuickTask !== false;
+    const showPhone = _modState.modules.agyPhone !== false;
+
+    document.querySelectorAll('[data-tab="agydive"], [data-mode="agydive"]').forEach((el) => {
+      el.style.display = showDive ? "" : "none";
+    });
+    document.querySelectorAll('[data-mode="nevada_silent"]').forEach((el) => {
+      el.style.display = showQt ? "" : "none";
+    });
+    syncSelectTargetOptions("chatTarget", showDive, showQt);
+    syncSelectTargetOptions("agentTestActor", showDive, showQt);
+
+    const activeDiveTab = document.querySelector('.tab[data-tab="agydive"]')?.classList.contains("active");
+    if (!showDive && activeDiveTab) window.switchTab("overview");
+
+    const pausedBanner = document.getElementById("phonePausedBanner");
+    if (pausedBanner) pausedBanner.style.display = showPhone ? "none" : "flex";
+
+    updateModuleStats();
+    updatePresence(statusData?.phones || [], lastQueueCount);
+    renderModulesGrid();
+  }
+
+  function renderModulesGrid() {
+    const el = document.getElementById("modulesGrid");
+    if (!el) return;
+    const defs = [
+      ["agyDive", "AgyDive", t("mod_agydive_desc")],
+      ["agyPhone", "AgyPhone", t("mod_agyphone_desc")],
+      ["agyQuickTask", "AgyQuickTask", t("mod_agyqt_desc")],
+      ["agyConsole", "AgyConsole", t("mod_agyconsole_desc")],
+    ];
+    el.innerHTML = defs.map(([k, title, desc]) => {
+      const on = _modState.modules[k] !== false;
+      return `<label class="mod-card${on ? " enabled" : ""}">` +
+        `<div class="mod-card-left">` +
+          `<div class="mod-icon">${MOD_ICONS[k] || ""}</div>` +
+          `<div>` +
+            `<div class="mod-title-row"><strong>${esc(title)}</strong><span class="mod-state">${esc(on ? t("mod_on") : t("mod_off"))}</span></div>` +
+            `<div class="mod-desc">${esc(desc)}</div>` +
+          `</div>` +
+        `</div>` +
+        `<input class="switch" type="checkbox" ${on ? "checked" : ""} onchange="toggleModule('${k}', this.checked)" />` +
+        `</label>`;
+    }).join("");
+  }
+
+  window.renderMcpTools = function () {
+    const el = document.getElementById("mcpToolsGrid");
+    if (!el) return;
+    const q = (document.getElementById("mcpSearch")?.value || "").trim().toLowerCase();
+    const dis = new Set(_modState.disabledMcpTools || []);
+    const filtered = (_modState.mcpTools || []).filter(
+      (x) => !q || x.name.toLowerCase().includes(q) || x.group.toLowerCase().includes(q)
+    );
+    if (!filtered.length) {
+      el.innerHTML = `<div class="muted small" style="padding:12px 0">${esc(t("empty_mcp"))}</div>`;
+      return;
+    }
+    const groups = new Map();
+    filtered.forEach((x) => {
+      const g = x.group || "Other";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(x);
+    });
+    el.innerHTML = Array.from(groups.entries()).map(([g, items]) => {
+      const onCount = items.filter((i) => !dis.has(i.name)).length;
+      const cards = items.map((x) => {
+        const on = !dis.has(x.name);
+        return `<label class="mcp-item${on ? "" : " disabled"}">` +
+          `<code title="${esc(x.name)}">${esc(x.name)}</code>` +
+          `<input class="switch sm" type="checkbox" ${on ? "checked" : ""} onchange="toggleMcpTool('${esc(x.name)}', this.checked)" />` +
+          `</label>`;
+      }).join("");
+      return `<div>` +
+        `<div class="mcp-group-head"><span>${esc(g)}</span><span>${onCount} / ${items.length}</span></div>` +
+        `<div class="mcp-group-grid">${cards}</div>` +
+        `</div>`;
+    }).join("");
+  };
+
+  window.loadModules = async function () {
+    const res = await fetch("/api/modules" + authQuery(), { headers: authHeaders() });
+    if (!res.ok) return;
+    const d = await res.json();
+    _modState = d;
+    applyModulesUi(d.modules);
+    renderMcpTools();
+  };
+
+  window.toggleModule = async function (name, enabled) {
+    const res = await fetch("/api/modules" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ modules: { [name]: !!enabled } }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      _modState.modules = d.modules;
+      _modState.disabledMcpTools = d.disabledMcpTools;
+      applyModulesUi(d.modules);
+      showToast(`${name}: ${enabled ? t("mod_on") : t("mod_off")}`, enabled ? "ok" : "");
+    }
+  };
+
+  window.toggleMcpTool = async function (name, enabled) {
+    const dis = new Set(_modState.disabledMcpTools || []);
+    if (enabled) dis.delete(name); else dis.add(name);
+    const res = await fetch("/api/modules" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ disabledMcpTools: Array.from(dis) }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      _modState.disabledMcpTools = d.disabledMcpTools;
+      updateModuleStats();
+      renderMcpTools();
+    }
+  };
+
+  window.setAllMcpTools = async function (enableAll) {
+    const list = enableAll ? [] : (_modState.mcpTools || []).map((x) => x.name);
+    const res = await fetch("/api/modules" + authQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ disabledMcpTools: list }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      _modState.disabledMcpTools = d.disabledMcpTools;
+      updateModuleStats();
+      renderMcpTools();
+      showToast(enableAll ? t("btn_all_on") : t("btn_all_off"), "ok");
+    }
+  };
+
   loadStatus();
+  loadModules();
 })();

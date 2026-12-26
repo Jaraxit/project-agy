@@ -4,6 +4,25 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.4] - 2026-12-26
+
+### Added
+- **`AgyHub` Redesign (`http://127.0.0.1:8765/`):** Renamed Control Center to **`AgyHub`** with an obsidian-black & `#E61C1D` red (or `#7A14FF` AGYstorm) brand header, matching red-black **`AGY`** SVG favicon, navigation tabs with live counts (`4/4` modules, active timers), 4-card Overview KPI status strip, sleek pill toggle switches, toast feedback, auto-fit active mode cards, and updated tray label (`Открыть AgyHub`).
+- **Modular Subsystems & Per-Tool MCP Toggles:**
+  - Added `modules` (`agyDive`, `agyPhone`, `agyConsole`, `agyQuickTask`) and `disabledMcpTools` in `core/config.py`, plus `GET/POST /api/modules` in `bridge/server.py` (immediately stops `AgyDive` / pauses wake word when toggled off and broadcasts `settings_updated`).
+  - Added **Modules** tab in **`AgyHub`** with live 4-subsystem toggles and grouped toggles for all **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`) with search and `All ON / All OFF`.
+  - Added live stat-cached gating in `mcp/project_agy_mcp.py` (`_check_tool_allowed`) and server route guards across `nevada_command`, `agydive_run`, `tester`, and `/api/pc/*`.
+- **Real-Time Mobile Sync & Clear History (`AgyPhone 2.2.4`, `versionCode=18`):**
+  - Turning off `AgyDive` or `AgyQuickTask` hides its mode pill and messages in `AgyPhone` (falling back to `Antigravity`); turning off `AgyPhone` pauses incoming call ringing.
+  - Added `POST /api/history/clear`, WS `clear_history`, `BridgeStorage.clear_history()`, and a confirmation-guarded **`DeleteSweep`** clear icon button in `AgyPhone` (and **`AgyHub`** Chat / Call History) clearing messages and call logs on both phone and PC.
+
+### Fixed
+- Added `modules` and `disabledMcpTools` aliases to `_ALIAS_MAP` in `core/config.py` so saved modular states persist cleanly across server restarts.
+- Fixed `AgyHub` `history_cleared` handler to clear `#callHistoryList` (previously targeted `#callHistory`) and synced `#chatTarget` / `#agentTestActor` options + `agydive` tab visibility when modules are disabled.
+- Fixed `BridgeConnectionService.kt` clear-history HTTP fallback to use existing `httpExecutor` and `pollHttpClient` with non-deprecated `ByteArray(0).toRequestBody(null)`.
+
+---
+
 ## [2.2.3] - 2026-12-26
 
 ### Fixed

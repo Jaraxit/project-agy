@@ -507,7 +507,28 @@ class BridgeServer:
             "enableDenoiser": bool(_cfg_get(self.config, "enable_denoiser", "enableDenoiser", True)),
             "assistantName": str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada"),
             "uiLanguage": "en" if str(_cfg_get(self.config, "ui_language", "uiLanguage", "ru") or "ru").lower().startswith("en") else "ru",
+            "modules": self._modules_dict(),
+            "disabledMcpTools": self._disabled_mcp_list(),
         }
+
+    def _modules_dict(self) -> Dict[str, bool]:
+        raw = _cfg_get(self.config, "modules", "modules", None)
+        d = raw if isinstance(raw, dict) else {}
+        return {
+            "agyDive": bool(d.get("agyDive", True)),
+            "agyPhone": bool(d.get("agyPhone", True)),
+            "agyConsole": bool(d.get("agyConsole", True)),
+            "agyQuickTask": bool(d.get("agyQuickTask", True)),
+        }
+
+    def _disabled_mcp_list(self) -> List[str]:
+        raw = _cfg_get(self.config, "disabled_mcp_tools", "disabledMcpTools", None)
+        if not isinstance(raw, (list, tuple, set)):
+            return []
+        return sorted({str(x).strip() for x in raw if str(x).strip()})
+
+    def _module_enabled(self, name: str) -> bool:
+        return bool(self._modules_dict().get(name, True))
 
     def _get_personal_vocab(self) -> Any:
         if self.voice is not None and getattr(self.voice, "personal_vocab", None) is not None:
@@ -1378,6 +1399,9 @@ class BridgeServer:
             Route("/api/apk", self._route_apk, methods=["GET"]),
             Route("/api/apk/info", self._route_apk_info, methods=["GET"]),
             Route("/api/history", self._route_history, methods=["GET"]),
+            Route("/api/history/clear", self._route_history_clear, methods=["POST"]),
+            Route("/api/modules", self._route_modules_get, methods=["GET"]),
+            Route("/api/modules", self._route_modules_post, methods=["POST"]),
             Route("/api/events", self._route_events, methods=["GET"]),
             Route("/api/logs", self._route_logs, methods=["GET"]),
             Route("/api/screenshot", self._route_screenshot, methods=["GET"]),
@@ -1431,22 +1455,17 @@ class BridgeServer:
         idx = PUBLIC_DIR / "index.html"
         if idx.exists():
             return FileResponse(str(idx), media_type="text/html; charset=utf-8")
-        return PlainTextResponse("Project AGY Control Center UI not found", status_code=404)
+        return PlainTextResponse("AgyHub UI not found", status_code=404)
 
     async def _route_favicon(self, request: Request) -> Response:
-        snap = self._identity_snapshot()
-        actor = str(snap.get("actor") or "antigravity").lower()
-        silent = bool(snap.get("silent"))
-        color = "#64748B" if (actor == "nevada" and silent) else {
-            "antigravity": "#7C5CFC",
-            "nevada": "#00C2A8",
-            "agydive": "#FF8A00",
-        }.get(actor, "#7C5CFC")
+        theme = str(getattr(self.config, "theme", "agy") or "agy").lower()
+        bg = "#7A14FF" if theme == "agystorm" else "#E61C1D"
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-            '<rect width="32" height="32" rx="9" fill="#0b0f17"/>'
-            f'<circle cx="16" cy="16" r="9" fill="{color}"/>'
-            '<circle cx="16" cy="16" r="4" fill="#eef3ff"/></svg>'
+            f'<rect width="32" height="32" rx="8" fill="{bg}"/>'
+            '<text x="16" y="21.5" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" '
+            'font-size="12" font-weight="900" fill="#050507" letter-spacing="-0.5">AGY</text>'
+            '</svg>'
         )
         return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
 
@@ -1945,6 +1964,8 @@ class BridgeServer:
     async def _route_nevada_command(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not self._module_enabled("agyQuickTask"):
+            return JSONResponse({"ok": False, "disabled": True, "error": "Модуль AgyQuickTask выключен в настройках localhost."}, status_code=403)
         data = await self._json_body(request)
         text = str(data.get("text") or data.get("command") or "").strip()
         if not text:
@@ -1970,6 +1991,8 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         data = await self._json_body(request)
+        if not self._module_enabled("agyDive"):
+            return JSONResponse({"ok": False, "disabled": True, "error": "Модуль AgyDive выключен в настройках localhost."}, status_code=403)
         goal = str(data.get("goal") or data.get("task") or "").strip()
         if not goal:
             return JSONResponse({"error": "goal is required"}, status_code=400)
@@ -2049,6 +2072,8 @@ class BridgeServer:
         """Developer QA / UI-settings controller backed by AgyDive in silent tester mode."""
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not self._module_enabled("agyDive"):
+            return JSONResponse({"ok": False, "disabled": True, "error": "Модуль AgyDive выключен в настройках localhost."}, status_code=403)
         if self.agydive is None:
             return JSONResponse({"ok": False, "error": "AgyDive controller not attached"}, status_code=503)
 
@@ -2411,6 +2436,15 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         act = request.path_params["action"]
+        _act_to_tool = {
+            "play_youtube": "pc_play_youtube", "media": "pc_media_control", "window": "pc_window_control",
+            "screenshot": "pc_screenshot", "mouse": "pc_mouse", "keyboard": "pc_keyboard",
+            "clipboard": "pc_clipboard", "app": "pc_app", "shell": "pc_shell",
+            "ocr": "pc_ocr", "toast": "pc_toast", "checkpoint": "pc_checkpoint",
+        }
+        _tn = _act_to_tool.get(act, act)
+        if _tn in set(self._disabled_mcp_list()):
+            return JSONResponse({"ok": False, "disabled": True, "error": f"MCP tool '{_tn}' выключен в настройках localhost."}, status_code=403)
         data = await self._json_body(request)
         try:
             if act == "play_youtube":
@@ -2722,6 +2756,9 @@ class BridgeServer:
             _cfg_set(self.config, "active_conversation_id", "", "activeConversationId")
             _cfg_save(self.config)
             self.record_message(role="agent", sender="Система", text="Начат новый диалог с Antigravity.")
+        elif mtype == "clear_history":
+            self.storage.clear_history()
+            await self.broadcast_all({"type": "history_cleared"})
         elif mtype == "call_start":
             await self.calls.start_user_call(
                 client_id=conn.id,
@@ -2905,6 +2942,70 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         return JSONResponse(self.tunnel.start())
+
+    async def _route_history_clear(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        self.storage.clear_history()
+        await self.broadcast_all({"type": "history_cleared"})
+        return JSONResponse({"ok": True})
+
+    async def _route_modules_get(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        ALL_TOOLS = [
+            ("phone", "phone_status"), ("phone", "phone_message"), ("phone", "phone_ask"),
+            ("phone", "phone_call"), ("phone", "phone_schedule_call"), ("phone", "phone_background_task"), ("phone", "phone_history"),
+            ("pc", "pc_play_youtube"), ("pc", "pc_media_control"), ("pc", "pc_window_control"),
+            ("pc", "pc_screenshot"), ("pc", "pc_mouse"), ("pc", "pc_keyboard"), ("pc", "pc_clipboard"),
+            ("pc", "pc_app"), ("pc", "pc_shell"), ("pc", "pc_run_admin"),
+            ("core", "agy_status"), ("core", "agy_switch_mode"), ("core", "nevada_command"),
+            ("core", "agydive_task"), ("core", "agy_timer"), ("core", "tester"), ("core", "check-limit"),
+            ("power", "ui_tree"), ("power", "ui_action"), ("power", "screen_wait_change"),
+            ("power", "pc_ocr"), ("power", "service_ctl"), ("power", "system_diag"),
+            ("power", "active_context"), ("power", "pc_toast"), ("power", "voice_speak"),
+            ("power", "shared_memory"), ("power", "pc_checkpoint"),
+        ]
+        disabled = set(self._disabled_mcp_list())
+        return JSONResponse({
+            "ok": True,
+            "modules": self._modules_dict(),
+            "disabledMcpTools": sorted(disabled),
+            "mcpTools": [{"name": n, "group": g, "enabled": n not in disabled} for g, n in ALL_TOOLS],
+        })
+
+    async def _route_modules_post(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        data = await self._json_body(request)
+        if isinstance(data.get("modules"), dict):
+            cur = self._modules_dict()
+            for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask"):
+                if mk in data["modules"]:
+                    cur[mk] = bool(data["modules"][mk])
+            _cfg_set(self.config, "modules", cur, "modules")
+            # Apply immediate runtime effects!
+            if not cur["agyDive"] and self.agydive is not None:
+                try:
+                    self.agydive.cancel()
+                except Exception:
+                    pass
+                try:
+                    self.agydive.stop_session()
+                except Exception:
+                    pass
+            if self.voice is not None and hasattr(self.voice, "pause_wake"):
+                try:
+                    self.voice.pause_wake(not cur["agyQuickTask"])
+                except Exception:
+                    pass
+        if isinstance(data.get("disabledMcpTools"), list):
+            clean = sorted({str(x).strip() for x in data["disabledMcpTools"] if str(x).strip()})
+            _cfg_set(self.config, "disabled_mcp_tools", clean, "disabledMcpTools")
+        _cfg_save(self.config)
+        summary = self._config_summary()
+        await self.broadcast_all({"type": "settings_updated", "settings": summary, "modules": summary["modules"]})
+        return JSONResponse({"ok": True, "modules": summary["modules"], "disabledMcpTools": summary["disabledMcpTools"]})
 
     async def _route_tunnel_stop(self, request: Request) -> Response:
         if not self._is_authorized_request(request):

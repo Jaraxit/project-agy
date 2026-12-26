@@ -31,10 +31,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
@@ -47,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,12 +109,25 @@ fun ChatScreen(
     onToggleDictation: () -> Unit,
     onStartCall: () -> Unit,
     onNewConversation: () -> Unit,
+    onClearAgyPhone: () -> Unit,
     onOpenSettings: () -> Unit,
     onScanQr: () -> Unit
 ) {
     val s = LocalStrings.current
     var inputText by remember { mutableStateOf("") }
+    var showClearDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val visibleMessages = remember(messages, runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled) {
+        messages.filter { msg ->
+            val isDive = msg.actor == ActorId.AGYDIVE || msg.diveStep != null || msg.chainLabel.contains("AGYDIVE", ignoreCase = true)
+            val isQt = msg.actor == ActorId.NEVADA || msg.actor == ActorId.NEVADA_SILENT || msg.chainLabel.contains("AGYQUICKTASK", ignoreCase = true)
+            when {
+                isDive && !runtimeSettings.agyDiveEnabled -> false
+                isQt && !isDive && !runtimeSettings.agyQuickTaskEnabled -> false
+                else -> true
+            }
+        }
+    }
     val targetActor = ActorId.fromWire(selectedTarget, selectedTarget == "nevada_silent")
     val targetAccent by animateColorAsState(
         targetValue = targetActor.accentColor(),
@@ -119,8 +135,8 @@ fun ChatScreen(
         label = "targetAccent"
     )
 
-    LaunchedEffect(messages.size, streamingText.length) {
-        val total = messages.size + (if (streamingText.isNotEmpty() || agentStatus.isNotEmpty()) 1 else 0)
+    LaunchedEffect(visibleMessages.size, streamingText.length) {
+        val total = visibleMessages.size + (if (streamingText.isNotEmpty() || agentStatus.isNotEmpty()) 1 else 0)
         if (total > 0) {
             listState.animateScrollToItem(total - 1)
         }
@@ -190,6 +206,14 @@ fun ChatScreen(
                     )
                 }
 
+                IconButton(onClick = { showClearDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteSweep,
+                        contentDescription = s.clearPhoneCd,
+                        tint = TextSecondary
+                    )
+                }
+
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
@@ -204,9 +228,25 @@ fun ChatScreen(
         QuickModeSwitcherBar(
             selectedTarget = selectedTarget,
             pcSilent = runtimeSettings.pcSilent,
+            agyQuickTaskEnabled = runtimeSettings.agyQuickTaskEnabled,
+            agyDiveEnabled = runtimeSettings.agyDiveEnabled,
             onSelectTarget = onSelectTarget,
             onTogglePcSilent = onTogglePcSilent
         )
+
+        if (!runtimeSettings.agyPhoneEnabled) {
+            Surface(
+                color = WarnAmber.copy(alpha = 0.16f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = s.phonePausedBanner,
+                    color = WarnAmber,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
 
         // Compact In-App Update Banner
         if (isPaired && updateState.status in setOf(
@@ -383,7 +423,7 @@ fun ChatScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(messages, key = { it.id }) { msg ->
+                items(visibleMessages, key = { it.id }) { msg ->
                     val step = msg.diveStep
                     if (step != null) {
                         AgyDiveStepCardView(step = step)
@@ -514,6 +554,30 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text(s.clearPhoneTitle, color = TextPrimary) },
+            text = { Text(s.clearPhoneDesc, color = TextSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearDialog = false
+                        onClearAgyPhone()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = HangupRed, contentColor = Color.White)
+                ) {
+                    Text(s.clearPhoneConfirm, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) {
+                    Text(s.cancelBtn, color = TextSecondary)
+                }
+            }
+        )
     }
 }
 

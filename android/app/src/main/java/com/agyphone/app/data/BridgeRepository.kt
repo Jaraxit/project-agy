@@ -78,6 +78,12 @@ object BridgeRepository {
         _messages.value = list
     }
 
+    fun clearHistory() {
+        _messages.value = emptyList()
+        _streamingText.value = ""
+        _agentStatus.value = ""
+    }
+
     fun addOrUpdateMessage(msg: ChatMessage) {
         _messages.update { current ->
             val existingIdx = current.indexOfFirst { it.id == msg.id }

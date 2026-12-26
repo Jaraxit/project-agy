@@ -69,6 +69,7 @@ class BridgeConnectionService : Service() {
         private const val CMD_CHAT_SEND = "cmd_chat_send"
         private const val CMD_CHAT_AUDIO = "cmd_chat_audio"
         private const val CMD_NEW_CONV = "cmd_new_conv"
+        private const val CMD_CLEAR_HISTORY = "cmd_clear_history"
         private const val CMD_CALL_START = "cmd_call_start"
         private const val CMD_CALL_ACCEPT = "cmd_call_accept"
         private const val CMD_CALL_DECLINE = "cmd_call_decline"
@@ -112,6 +113,7 @@ class BridgeConnectionService : Service() {
         }
 
         fun newConversation(context: Context) = sendCommand(context, CMD_NEW_CONV)
+        fun clearAllHistory(context: Context) = sendCommand(context, CMD_CLEAR_HISTORY)
 
         fun startOutgoingCall(context: Context, target: String? = null) =
             sendCommand(context, CMD_CALL_START) {
@@ -294,6 +296,27 @@ class BridgeConnectionService : Service() {
                 }
             }
             CMD_NEW_CONV -> sendWsJson(JSONObject().put("type", "new_conversation"))
+            CMD_CLEAR_HISTORY -> {
+                BridgeRepository.clearHistory()
+                val sent = sendWsJson(JSONObject().put("type", "clear_history"))
+                if (!sent) {
+                    val host = BridgeRepository.activeHost.value.ifBlank { prefsStore.load().serverUrl }
+                    val tok = prefsStore.load().pairingToken
+                    if (host.isNotBlank() && tok.isNotBlank()) {
+                        httpExecutor.execute {
+                            runCatching {
+                                val base = if (host.startsWith("http", true)) host.trimEnd('/') else "http://${host.trimEnd('/')}"
+                                val req = Request.Builder()
+                                    .url("$base/api/history/clear")
+                                    .addHeader("Authorization", "Bearer $tok")
+                                    .post(ByteArray(0).toRequestBody(null))
+                                    .build()
+                                pollHttpClient.newCall(req).execute().close()
+                            }
+                        }
+                    }
+                }
+            }
             CMD_CALL_START -> {
                 val target = intent.getStringExtra("target")?.takeIf { it.isNotBlank() }
                     ?: prefsStore.load().selectedTarget
@@ -821,6 +844,12 @@ class BridgeConnectionService : Service() {
                 ActorId.fromWire(activeRaw, activeRaw == "nevada" && pcSilent)
             } else cur.activeActor
 
+            val modsObj = sources.firstNotNullOfOrNull { it.optJSONObject("modules") }
+            val agyDiveEnabled = modsObj?.optBoolean("agyDive", cur.agyDiveEnabled) ?: cur.agyDiveEnabled
+            val agyPhoneEnabled = modsObj?.optBoolean("agyPhone", cur.agyPhoneEnabled) ?: cur.agyPhoneEnabled
+            val agyConsoleEnabled = modsObj?.optBoolean("agyConsole", cur.agyConsoleEnabled) ?: cur.agyConsoleEnabled
+            val agyQuickTaskEnabled = modsObj?.optBoolean("agyQuickTask", cur.agyQuickTaskEnabled) ?: cur.agyQuickTaskEnabled
+
             cur.copy(
                 pcSilent = pcSilent,
                 gamingMode = gamingMode,
@@ -828,7 +857,11 @@ class BridgeConnectionService : Service() {
                 ttsProvider = ttsProvider,
                 voiceName = voiceName,
                 activeActor = activeActor,
-                assistantName = assistantName
+                assistantName = assistantName,
+                agyDiveEnabled = agyDiveEnabled,
+                agyPhoneEnabled = agyPhoneEnabled,
+                agyConsoleEnabled = agyConsoleEnabled,
+                agyQuickTaskEnabled = agyQuickTaskEnabled
             )
         }
     }
@@ -880,6 +913,10 @@ class BridgeConnectionService : Service() {
 
             "settings_updated" -> {
                 parseSettingsUpdate(json)
+            }
+
+            "history_cleared" -> {
+                BridgeRepository.clearHistory()
             }
 
             "agydive_step" -> {
@@ -1145,6 +1182,9 @@ class BridgeConnectionService : Service() {
         chainLabel: String = "",
         isLocalTest: Boolean = false
     ) {
+        if (!isLocalTest && !BridgeRepository.runtimeSettings.value.agyPhoneEnabled) {
+            return
+        }
         acquireWakeLock(65_000L)
         val settings = prefsStore.load()
         val effectiveChain = chainLabel.ifBlank {
