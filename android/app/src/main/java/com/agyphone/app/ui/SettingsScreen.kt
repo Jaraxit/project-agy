@@ -268,13 +268,24 @@ fun SettingsScreen(
                                 )
                             }
                             if (item.level != ReadinessLevel.OK && item.fixable) {
-                                TextButton(onClick = { onFixReadinessItem(item.id) }) {
-                                    Text(
-                                        text = s.fix,
-                                        color = color,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(onClick = { onFixReadinessItem(item.id) }) {
+                                        Text(
+                                            text = s.fix,
+                                            color = color,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (item.id == "overlay") {
+                                        TextButton(onClick = { onFixReadinessItem("app_info") }) {
+                                            Text(
+                                                text = s.appInfoBtn,
+                                                color = TextSecondary,
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

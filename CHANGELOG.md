@@ -4,6 +4,14 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.2.2] - 2026-12-26
+
+### Fixed
+- **Android Back Button in Settings (`AgyPhone 2.2.2`, `versionCode=16`):** Added `BackHandler(enabled = showSettings)` in `MainActivity.kt` so pressing Back inside Settings returns to Chat instead of closing the app.
+- **Android 13–16 Restricted Settings for Overlay Permission:** Added an **App Info / О прилож.** button and clear unlock hint (`App Info → ⋮ → Allow restricted settings`) beneath the `overlay` readiness item, and stopped showing the top Chat warning banner for `overlay` when `USE_FULL_SCREEN_INTENT` is already granted.
+
+---
+
 ## [2.2.1] - 2026-12-26
 
 ### Added

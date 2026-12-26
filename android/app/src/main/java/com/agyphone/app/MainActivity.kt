@@ -11,6 +11,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
@@ -106,9 +107,17 @@ class MainActivity : ComponentActivity() {
                     ttsReady = ttsReady,
                     revision = rev
                 )
+                val fullScreenOk = readiness.firstOrNull { it.id == "fullscreen" }?.level == ReadinessLevel.OK
                 val needsFix = readiness.any {
-                    it.fixable && it.level != ReadinessLevel.OK &&
-                        it.id in setOf("notifications", "fullscreen", "overlay", "battery", "mic", "dnd")
+                    it.fixable && it.level != ReadinessLevel.OK && (
+                        it.id in setOf("notifications", "fullscreen", "battery", "mic", "dnd") ||
+                            (it.id == "overlay" && !fullScreenOk)
+                        )
+                }
+
+                // Android Back gesture / button closes Settings instead of exiting the whole app
+                BackHandler(enabled = showSettings && (activeCall.phase == CallPhase.IDLE || activeCall.phase == CallPhase.RINGING_INCOMING)) {
+                    showSettings = false
                 }
 
                 if (activeCall.phase != CallPhase.IDLE && activeCall.phase != CallPhase.RINGING_INCOMING) {
@@ -421,7 +430,11 @@ class MainActivity : ComponentActivity() {
             ReadinessItem(
                 id = "overlay",
                 title = "Поверх других окон",
-                detail = if (overlayGranted) "Разрешено" else "Помогает открывать звонок в фоне",
+                detail = if (overlayGranted) {
+                    "Разрешено"
+                } else {
+                    "Необязательно. Если серый (Android 13+/Pixel): О приложении → ⋮ → Разрешить ограниченные настройки"
+                },
                 level = if (overlayGranted) ReadinessLevel.OK else ReadinessLevel.WARN,
                 fixable = true
             ),
@@ -504,6 +517,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             "overlay" -> {
+                Toast.makeText(
+                    this,
+                    "Если переключатель серый: нажми «О приложении» → ⋮ → «Разрешить ограниченные настройки»",
+                    Toast.LENGTH_LONG
+                ).show()
                 safeStart(
                     Intent(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -511,6 +529,7 @@ class MainActivity : ComponentActivity() {
                     )
                 )
             }
+            "app_info" -> openAppDetailsSettings()
             "battery" -> {
                 safeStart(
                     Intent(
