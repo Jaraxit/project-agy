@@ -1,6 +1,7 @@
-# Runtime data, logs, screenshots, timelapses, and personal configs
-data/
-**/data/
+# Runtime data, logs, screenshots, timelapses, and personal configs (keep Android Kotlin data/ package!)
+/data/
+/agy/data/
+/agystorm/data/
 *.log
 *.bak
 
