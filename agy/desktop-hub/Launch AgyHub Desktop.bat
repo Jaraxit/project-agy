@@ -9,8 +9,13 @@ if exist "%HUB_DIR%..\data\config.json" (
     )
 )
 
+if exist "%HUB_DIR%node_modules\electron\dist\electron.exe" (
+    start "" "%HUB_DIR%node_modules\electron\dist\electron.exe" "%HUB_DIR%."
+    exit /b 0
+)
+
 if exist "%HUB_DIR%node_modules\.bin\electron.cmd" (
-    start "" /D "%HUB_DIR%" cmd /c ""%HUB_DIR%node_modules\.bin\electron.cmd" ."
+    start "" /MIN /D "%HUB_DIR%" cmd /c ""%HUB_DIR%node_modules\.bin\electron.cmd" ."
     exit /b 0
 )
 
