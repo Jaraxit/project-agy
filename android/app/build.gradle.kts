@@ -5,7 +5,9 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val keystorePropsFile = rootProject.file("keystore.properties")
+val keystorePropsFile = rootProject.file(
+    providers.environmentVariable("AGYPHONE_SIGNING_PROPERTIES").orElse("keystore.properties").get()
+)
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
         keystorePropsFile.inputStream().use { load(it) }
@@ -20,14 +22,14 @@ android {
         applicationId = "com.agyphone.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "2.2.8"
+        versionCode = 23
+        versionName = "2.4.0beta1"
     }
 
     signingConfigs {
         if (keystorePropsFile.exists()) {
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storeFile = keystorePropsFile.parentFile.resolve(keystoreProps.getProperty("storeFile"))
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")

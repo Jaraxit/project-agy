@@ -118,6 +118,7 @@ private val RU_STRINGS = UiStrings(
         when (actor) {
             ActorId.ANTIGRAVITY -> "Код и сложные задачи"
             ActorId.NEVADA, ActorId.NEVADA_SILENT -> "Быстрые задачи на ПК без звука"
+            ActorId.AGYSCOUT -> "Фоновый анализ AGY и GitHub. Напишите /task и поручение для длительной работы."
             ActorId.AGYDIVE -> "Визуальное управление экраном"
         }
     },
@@ -183,7 +184,7 @@ private val RU_STRINGS = UiStrings(
     updateError = { e -> "Ошибка обновления: $e" },
     clearPhoneCd = "Очистить AgyPhone",
     clearPhoneTitle = "Очистить AgyPhone?",
-    clearPhoneDesc = "Удалит все чаты и историю звонков на телефоне и ПК.",
+    clearPhoneDesc = "Удалит чаты и историю звонков на обоих устройствах и отменит все задания AgyScout.",
     clearPhoneConfirm = "Очистить",
     cancelBtn = "Отмена",
     phonePausedBanner = "Модуль AgyPhone выключен в настройках localhost на ПК.",
@@ -220,6 +221,7 @@ private val EN_STRINGS = UiStrings(
         when (actor) {
             ActorId.ANTIGRAVITY -> "Code & complex tasks"
             ActorId.NEVADA, ActorId.NEVADA_SILENT -> "Quick PC tasks (no PC audio)"
+            ActorId.AGYSCOUT -> "Background AGY and GitHub analysis. Send /task followed by a long-running assignment."
             ActorId.AGYDIVE -> "Visual screen control"
         }
     },
@@ -285,7 +287,7 @@ private val EN_STRINGS = UiStrings(
     updateError = { e -> "Update error: $e" },
     clearPhoneCd = "Clear AgyPhone",
     clearPhoneTitle = "Clear AgyPhone?",
-    clearPhoneDesc = "Deletes all chats and call history on phone and PC.",
+    clearPhoneDesc = "Deletes chats and call history on both devices and cancels all AgyScout tasks.",
     clearPhoneConfirm = "Clear",
     cancelBtn = "Cancel",
     phonePausedBanner = "AgyPhone module is disabled in localhost settings on PC.",

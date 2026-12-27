@@ -78,6 +78,10 @@ object BridgeRepository {
         _messages.value = list
     }
 
+    fun setScoutHistory(list: List<ChatMessage>) {
+        _messages.update { current -> current.filterNot { it.actor == ActorId.AGYSCOUT } + list }
+    }
+
     fun clearHistory() {
         _messages.value = emptyList()
         _streamingText.value = ""
@@ -90,10 +94,13 @@ object BridgeRepository {
             if (existingIdx >= 0) {
                 current.toMutableList().apply { set(existingIdx, msg) }
             } else {
-                (current + msg).takeLast(200)
+                val next = current + msg
+                val scout = msg.actor == ActorId.AGYSCOUT
+                val sameChat = next.filter { (it.actor == ActorId.AGYSCOUT) == scout }
+                if (sameChat.size > 200) next - sameChat.first() else next
             }
         }
-        if (msg.role == "agent") {
+        if (msg.role == "agent" && msg.actor != ActorId.AGYSCOUT) {
             _streamingText.value = ""
             _agentStatus.value = ""
         }

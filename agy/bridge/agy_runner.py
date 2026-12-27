@@ -122,6 +122,23 @@ def detect_agy_path(configured: str = "") -> str:
     return configured or "agy"
 
 
+def list_agy_models(configured: str = "") -> list[dict[str, str]]:
+    """Use the installed CLI's exact IDs for both ACP and --model."""
+    result = subprocess.run([detect_agy_path(configured), "models"], capture_output=True,
+                            timeout=15, encoding="utf-8", errors="replace", check=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    models = []
+    for line in result.stdout.splitlines():
+        ident, sep, label = line.strip().partition("\t")
+        if not sep or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", ident):
+            continue
+        match = re.search(r"-(none|low|medium|high|xhigh|max)$", ident)
+        models.append({"id": ident, "name": re.sub(r"\s*\((none|low|medium|high|xhigh|max)\)$",
+                                                  "", label, flags=re.I) if match else label,
+                       "effort": match[1] if match else ""})
+    return models
+
+
 def build_agy_prompt(
     prompt: str,
     is_voice_call: bool,
@@ -204,6 +221,7 @@ def run_agy_prompt(
     conversation_id: str = "",
     system_prompt_prefix: Optional[str] = None,
     timeout_seconds: float = 180.0,
+    sandbox: bool = False,
     on_delta: Optional[Callable[[str, str], None]] = None,
     on_status: Optional[Callable[[str, str], None]] = None,
     on_conversation_id: Optional[Callable[[str], None]] = None,
@@ -219,7 +237,9 @@ def run_agy_prompt(
         "--model",
         chosen_model,
     ]
-    if allow_pc_commands:
+    if sandbox:
+        args.extend(["--sandbox", "--mode", "plan"])
+    elif allow_pc_commands:
         args.append("--dangerously-skip-permissions")
     elif mode in ("accept-edits", "plan"):
         args.extend(["--mode", mode])
@@ -257,6 +277,9 @@ def run_agy_prompt(
             raise RuntimeError(f"Не удалось запустить agy: {exc}") from exc
 
         state["proc"] = proc
+        if state["aborted"]:
+            _abort()
+            raise asyncio.CancelledError
         stderr_chunks: list[str] = []
 
         async def _drain_stderr() -> None:
@@ -330,6 +353,9 @@ def run_agy_prompt(
         try:
             await asyncio.wait_for(_read_stdout(), timeout=timeout_seconds)
             rc = await asyncio.wait_for(proc.wait(), timeout=10.0)
+        except asyncio.CancelledError:
+            _abort()
+            raise
         except asyncio.TimeoutError:
             _abort()
             await asyncio.sleep(0.1)

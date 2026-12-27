@@ -24,6 +24,11 @@
       tab_phone: "Телефон",
       tab_system: "Система",
       tab_modules: "Модули",
+      agy_models: "Модели агентов",
+      scout_task: "Долгая задача", scout_tasks: "Активные поручения",
+      scout_ph: "Спроси или дай поручение…",
+      scout_desc: "Фоновый анализ. Отправляет выбранной модели выдержки текстовых команд AGY и заголовки GitHub, включая приватные.",
+      scout_help: "Выбери «Долгая задача», чтобы следить за изменениями или продолжать анализ после перезапуска AGY. Пример — сообщи, когда закроют issue #12. Для паузы выключи модуль.",
       kpi_modules: "Модули",
       kpi_mcp: "MCP-инструменты",
       kpi_queue_timers: "Очередь · Таймеры",
@@ -45,7 +50,7 @@
       chat_title: "Чат",
       btn_new: "Новый",
       btn_clear_title: "Очистить историю чата и звонков",
-      clear_confirm: "Очистить все сообщения и записи звонков на ПК и AgyPhone?",
+      clear_confirm: "Удалить историю чатов и звонков на обоих устройствах и отменить все задания AgyScout?",
       history_cleared: "История очищена",
       chat_ph: "Напиши задачу...",
       btn_send: "Отправить",
@@ -206,6 +211,11 @@
       tab_phone: "Phone",
       tab_system: "System",
       tab_modules: "Modules",
+      agy_models: "Agent models",
+      scout_task: "Long task", scout_tasks: "Active tasks",
+      scout_ph: "Ask or assign a task…",
+      scout_desc: "Background analysis. Sends AGY text command excerpts and GitHub titles, including private ones, to the selected model.",
+      scout_help: "Choose Long task to track changes or continue analysis after AGY restarts. For example, tell me when issue #12 closes. Disable the module to pause.",
       kpi_modules: "Modules",
       kpi_mcp: "MCP Tools",
       kpi_queue_timers: "Queue · Timers",
@@ -227,7 +237,7 @@
       chat_title: "Chat",
       btn_new: "New",
       btn_clear_title: "Clear chat & call history",
-      clear_confirm: "Clear all chat messages and call records on PC and AgyPhone?",
+      clear_confirm: "Delete chat and call history on both devices and cancel all AgyScout tasks?",
       history_cleared: "History cleared",
       chat_ph: "Type a task...",
       btn_send: "Send",
@@ -381,7 +391,7 @@
   let lastQueueCount = 0;
   let lastTimersCount = 0;
   let _modState = {
-    modules: { agyDive: true, agyPhone: true, agyConsole: true, agyQuickTask: true },
+    modules: { agyDive: true, agyPhone: true, agyConsole: true, agyQuickTask: true, agyScout: false },
     mcpTools: [],
     disabledMcpTools: [],
   };
@@ -394,6 +404,7 @@
   };
 
   const MOD_ICONS = {
+    agyScout: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12L21 3"/></svg>`,
     agyDive: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>`,
     agyPhone: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/></svg>`,
     agyQuickTask: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>`,
@@ -416,7 +427,129 @@
     setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity 0.25s"; setTimeout(() => el.remove(), 260); }, 2600);
   }
 
+  let scoutInfo = {};
+  function renderScout(info) {
+    scoutInfo = info || {};
+    const el = (id) => document.getElementById(id);
+    const en = uiLang === "en";
+    const stamp = (ts) => new Date(ts * 1000).toLocaleString(en ? "en-US" : "ru-RU", { dateStyle: "short", timeStyle: "short" });
+    el("scoutState").textContent = info.model || (info.queued ? (en ? "Queued" : "В очереди") : (en ? "Monitoring" : "Наблюдаю"));
+    el("scoutRepo").textContent = [info.repo, info.github, info.lastScan && stamp(info.lastScan)].filter(Boolean).join(" · ");
+    el("scoutHint").textContent = !info.github || ["OK", "…"].includes(info.github) ? "" :
+      (en ? "Check repository and token in System. Local monitoring continues." : "Проверь репозиторий и токен в разделе «Система». Локальный анализ продолжается.");
+    const list = el("scoutTasks");
+    list.replaceChildren();
+    for (const job of info.tasks || []) {
+      const row = document.createElement("div");
+      row.className = "scout-job";
+      const goal = document.createElement("strong");
+      goal.textContent = job.goal;
+      const meta = document.createElement("div");
+      meta.className = "muted small";
+      meta.textContent = job.id + " · " + (en ? "Steps " : "Шагов ") + job.steps + (job.due ? " · " + stamp(job.due) : "");
+      const stop = document.createElement("button");
+      stop.className = "btn ghost small-btn";
+      stop.textContent = en ? "Stop" : "Остановить";
+      stop.onclick = () => window.sendScout("/stop " + job.id);
+      row.append(goal, meta, stop);
+      list.append(row);
+    }
+    if (!list.childElementCount) list.textContent = en ? "No active tasks" : "Нет активных заданий";
+  }
+
+  window.sendScout = function (command) {
+    const input = document.getElementById("scoutInput");
+    const mode = document.getElementById("scoutMode");
+    if (!command && !input.value.trim()) return;
+    if (!ws || ws.readyState !== 1) return showToast(t("ws_off"), "err");
+    const text = command || (mode.value === "task" ? "/task " : "") + input.value.trim();
+    ws.send(JSON.stringify({ type: "chat_send", target: "agyscout", text }));
+    if (!command) { input.value = ""; mode.value = "chat"; input.focus(); }
+  };
+
+  let modelCatalog = [];
+  let modelChoices = {};
+  let noXhigh = false;
+  function setModelChoices(cfg) {
+    noXhigh = cfg.disableXhigh || cfg.edition === "agystorm";
+    const low = cfg.voiceModel || "gemini-helium-low";
+    const high = cfg.fallbackModel || "gemini-helium-xhigh";
+    modelChoices = {
+      voiceModel: low, fallbackModel: high,
+      diveModel: cfg.diveModel || low, diveDeepModel: cfg.diveDeepModel || high,
+      scoutModel: cfg.scoutModel || "gemini-helium-low", scoutDeepModel: cfg.scoutDeepModel || "gemini-helium-xhigh",
+      chatModel: cfg.chatModel || low, callModel: cfg.callModel || low,
+    };
+    if (noXhigh) for (const k of ["fallbackModel", "diveDeepModel", "scoutDeepModel"]) delete modelChoices[k];
+    renderModelChoices();
+  }
+
+  async function loadAgyModels() {
+    try {
+      const res = await fetch("/api/agy-models" + authQuery(), { headers: authHeaders() });
+      if (res.ok) modelCatalog = (await res.json()).models || [];
+    } catch { /* editable IDs remain available offline */ }
+    renderModelChoices();
+  }
+
+  function renderModelChoices() {
+    const en = uiLang === "en";
+    const names = {
+      voiceModel: "AgyQuickTask", fallbackModel: en ? "QuickTask · retry" : "QuickTask · повтор",
+      diveModel: "AgyDive", diveDeepModel: en ? "AgyDive · deep" : "AgyDive · сложный шаг",
+      scoutModel: "AgyScout", scoutDeepModel: en ? "AgyScout · deep" : "AgyScout · сложный шаг",
+      chatModel: en ? "Antigravity · chat" : "Antigravity · чат", callModel: en ? "Antigravity · calls" : "Antigravity · звонки",
+    };
+    const grid = document.getElementById("agyModelGrid");
+    grid.replaceChildren();
+    const ranks = ["", "none", "low", "medium", "high", "xhigh", "max"];
+    for (const [k, current] of Object.entries(modelChoices)) {
+      const row = document.createElement("div");
+      row.className = "model-choice";
+      const label = document.createElement("label");
+      label.textContent = names[k];
+      label.htmlFor = "cfg-" + k;
+      const models = modelCatalog.filter(m => !noXhigh || m.effort !== "xhigh");
+      if (k.endsWith("DeepModel")) models.push({id:"off", name:en ? "Disabled" : "Отключено", effort:""});
+      if (!models.some(m => m.id === current)) models.push({id: current, name: current, effort: ""});
+      if (!modelCatalog.length) {
+        const input = document.createElement("input");
+        input.id = label.htmlFor;
+        input.value = current;
+        input.oninput = () => { if (input.value.trim()) modelChoices[k] = input.value.trim(); };
+        row.append(label, input);
+      } else {
+        const family = document.createElement("select"), effort = document.createElement("select");
+        family.id = label.htmlFor;
+        effort.setAttribute("aria-label", names[k] + " effort");
+        const selected = models.find(m => m.id === current);
+        for (const name of new Set(models.map(m => m.name))) family.add(new Option(name, name));
+        family.value = selected.name;
+        const fill = (preferred) => {
+          const options = models.filter(m => m.name === family.value).sort((a,b) => ranks.indexOf(a.effort) - ranks.indexOf(b.effort));
+          effort.replaceChildren();
+          for (const m of options) effort.add(new Option(m.effort || "—", m.id));
+          const pick = options.find(m => m.effort === preferred) || options[0];
+          effort.value = modelChoices[k] = pick.id;
+          effort.disabled = options.length === 1;
+        };
+        family.onchange = () => fill(models.find(m => m.id === modelChoices[k])?.effort);
+        effort.onchange = () => { modelChoices[k] = effort.value; };
+        fill(selected.effort);
+        row.append(label, family, effort);
+      }
+      grid.append(row);
+    }
+    document.getElementById("agyCatalogHint").textContent = modelCatalog.length
+      ? (en ? "Available in agy · model / effort" : "Доступно в agy · модель / effort")
+      : (en ? "Enter the full model ID including effort" : "Введи полный ID модели с уровнем effort");
+  }
+
+  window.reloadAgyModels = loadAgyModels;
+
   function applyTranslations() {
+    renderScout(scoutInfo);
+    renderModelChoices();
     document.documentElement.lang = uiLang;
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const k = el.getAttribute("data-i18n");
@@ -492,7 +625,14 @@
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${id}`));
     if (id === "agydive") { refreshScreenshot(); loadTimelapses(); }
-    if (id === "settings") { loadVocab(); loadModels(); }
+    if (id === "scout") {
+      const badge = document.getElementById("scoutUnread");
+      badge.hidden = true;
+      badge.textContent = "";
+      const box = document.getElementById("scoutBox");
+      box.scrollTop = box.scrollHeight;
+    }
+    if (id === "settings") { loadAgyModels(); loadVocab(); loadModels(); }
     if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); loadUpdateMeta(); }
     if (id === "phone") { refreshQr(); loadTunnel(); }
     if (id === "modules") { loadModules(); loadPromptConfig(); }
@@ -580,7 +720,7 @@
   }
 
   function appendMessage(msg) {
-    const box = document.getElementById("chatBox");
+    const box = document.getElementById(msg.actor === "agyscout" ? "scoutBox" : "chatBox");
     if (!box) return;
     const div = document.createElement("div");
     div.className = "msg " + (msg.role === "user" ? "user" : "agent");
@@ -712,8 +852,7 @@
     document.getElementById("cfgAllowPc").checked = Boolean(cfg.allowPcCommands);
     document.getElementById("cfgAgyMode").value = cfg.agyMode || "accept-edits";
     document.getElementById("cfgDiveMode").value = cfg.agydiveMode || "auto";
-    document.getElementById("cfgVoiceModel").value = cfg.voiceModel || "";
-    document.getElementById("cfgChatModel").value = cfg.chatModel || "";
+    setModelChoices(cfg);
     document.getElementById("cfgPublicUrl").value = cfg.publicUrl || "";
     document.getElementById("cfgStt").value = cfg.sttEngine || "smart";
     if (typeof updateSttModelWarning === "function") updateSttModelWarning();
@@ -799,6 +938,8 @@
       try { d = JSON.parse(ev.data); } catch { return; }
       if (d.type === "welcome") {
         document.getElementById("chatBox").innerHTML = "";
+        document.getElementById("scoutBox").replaceChildren();
+        renderScout(d.scout || {});
         (d.history || []).forEach(appendMessage);
         renderCallHistory(d.calls || []);
         renderTimers(d.timers || []);
@@ -830,7 +971,18 @@
           updateModuleStats();
           renderMcpTools();
         }
+      } else if (d.type === "scout_status") {
+        renderScout(d);
+        if (d.messages) {
+          document.getElementById("scoutBox").replaceChildren();
+          d.messages.forEach(appendMessage);
+        }
+      } else if (d.type === "scout_error") {
+        showToast(d.message, "err");
       } else if (d.type === "history_cleared") {
+        document.getElementById("scoutBox").replaceChildren();
+        document.getElementById("scoutUnread").hidden = true;
+        document.getElementById("scoutUnread").textContent = "";
         const box = document.getElementById("chatBox");
         if (box) box.innerHTML = "";
         const ch = document.getElementById("callHistoryList");
@@ -843,6 +995,14 @@
       } else if (d.type === "pending_queue_updated") {
         lastQueueCount = d.count ?? 0;
         updateQueueTimersKpi();
+      } else if (d.type === "chat_message" && d.message?.actor === "agyscout") {
+        appendMessage(d.message);
+        if (d.message.role === "agent" && !document.getElementById("tab-scout").classList.contains("active")) {
+          const badge = document.getElementById("scoutUnread");
+          badge.hidden = false;
+          badge.textContent = String(Number(badge.textContent) + 1);
+          showToast("AgyScout · " + d.message.text.slice(0, 100));
+        }
       } else if (d.type === "chat_message") {
         if (streamBubble) { streamBubble.remove(); streamBubble = null; }
         document.getElementById("streamStatus").textContent = "";
@@ -960,7 +1120,7 @@
 
   window.saveSettings = async function () {
     const savedName = (document.getElementById("cfgAssistantName")?.value || "Nevada").trim() || "Nevada";
-    await fetch("/api/config" + authQuery(), {
+    const response = await fetch("/api/config" + authQuery(), {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
@@ -971,8 +1131,7 @@
         allowPcCommands: document.getElementById("cfgAllowPc").checked,
         agyMode: document.getElementById("cfgAgyMode").value,
         agydiveMode: document.getElementById("cfgDiveMode").value,
-        voiceModel: document.getElementById("cfgVoiceModel").value,
-        chatModel: document.getElementById("cfgChatModel").value,
+        ...modelChoices,
         publicUrl: document.getElementById("cfgPublicUrl").value,
         sttEngine: document.getElementById("cfgStt").value,
         ttsProvider: document.getElementById("cfgTts").value,
@@ -985,6 +1144,7 @@
         uiLanguage: uiLang,
       }),
     });
+    if (!response.ok) return showToast(t("err_prefix") + " " + response.status, "err");
     applyAssistantNameUi(savedName);
     document.getElementById("ttsTestStatus").textContent = t("saved_ok");
     showToast(t("saved_ok"), "ok");
@@ -1381,7 +1541,7 @@
   let _lastModelsData = null;
 
   function _modDisplayName(k) {
-    return ({ agyDive: "AgyDive", agyPhone: "AgyPhone", agyQuickTask: "AgyQuickTask", agyConsole: "AgyConsole" })[k] || k;
+    return ({ agyDive: "AgyDive", agyPhone: "AgyPhone", agyQuickTask: "AgyQuickTask", agyConsole: "AgyConsole", agyScout: "AgyScout" })[k] || k;
   }
 
   function updateVoiceModelWarning() {
@@ -1494,7 +1654,7 @@
 
   // -------- Modules & MCP Toggles --------
   function updateModuleStats() {
-    const keys = ["agyDive", "agyPhone", "agyQuickTask", "agyConsole"];
+    const keys = ["agyDive", "agyPhone", "agyQuickTask", "agyConsole", "agyScout"];
     const modOn = keys.filter((k) => _modState.modules[k] !== false).length;
     const totalTools = (_modState.mcpTools || []).length || 35;
     const disSet = new Set(_modState.disabledMcpTools || []);
@@ -1507,14 +1667,14 @@
       : Math.max(0, totalTools - disSet.size);
 
     const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
-    setTxt("navModBadge", `${modOn}/4`);
-    setTxt("kpiModsVal", `${modOn} / 4`);
-    setTxt("modCountBadge", `${modOn} / 4`);
+    setTxt("navModBadge", `${modOn}/${keys.length}`);
+    setTxt("kpiModsVal", `${modOn} / ${keys.length}`);
+    setTxt("modCountBadge", `${modOn} / ${keys.length}`);
     setTxt("kpiMcpVal", `${toolsOn} / ${totalTools}`);
     setTxt("mcpCountBadge", `${toolsOn} / ${totalTools} MCP`);
     setTxt("mcpSubHint", `${toolsOn} / ${totalTools}`);
     const mb = document.getElementById("kpiModsBar");
-    if (mb) mb.style.width = `${Math.round((modOn / 4) * 100)}%`;
+    if (mb) mb.style.width = `${Math.round((modOn / keys.length) * 100)}%`;
     const tb = document.getElementById("kpiMcpBar");
     if (tb) tb.style.width = `${totalTools ? Math.round((toolsOn / totalTools) * 100) : 0}%`;
   }
@@ -1534,6 +1694,9 @@
   function applyModulesUi(mods) {
     if (!mods) return;
     _modState.modules = { ..._modState.modules, ...mods };
+    const scout = Boolean(_modState.modules.agyScout);
+    document.querySelector('[data-tab="scout"]').style.display = scout ? "" : "none";
+    if (!scout && document.getElementById("tab-scout").classList.contains("active")) window.switchTab("overview");
     const showDive = _modState.modules.agyDive !== false;
     const showQt = _modState.modules.agyQuickTask !== false;
     const showPhone = _modState.modules.agyPhone !== false;
@@ -1568,6 +1731,7 @@
       ["agyPhone", "AgyPhone", t("mod_agyphone_desc")],
       ["agyQuickTask", "AgyQuickTask", t("mod_agyqt_desc")],
       ["agyConsole", "AgyConsole", t("mod_agyconsole_desc")],
+      ["agyScout", "AgyScout", t("scout_desc")],
     ];
     el.innerHTML = defs.map(([k, title, desc]) => {
       const on = _modState.modules[k] !== false;

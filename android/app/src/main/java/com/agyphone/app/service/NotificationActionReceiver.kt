@@ -43,12 +43,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val replyText = remoteInput?.getCharSequence(KEY_TEXT_REPLY)?.toString()?.trim()
                 if (!replyText.isNullOrEmpty()) {
                     val ok = runCatching {
-                        BridgeConnectionService.sendChat(context, replyText, fromVoice = false)
+                        BridgeConnectionService.sendChat(context, replyText, fromVoice = false, target = intent.getStringExtra("reply_target"))
                         true
                     }.getOrDefault(false)
                     if (ok) {
                         val nm = context.getSystemService(NotificationManager::class.java)
-                        nm?.cancel(BridgeConnectionService.NOTIF_ID_MESSAGE)
+                        nm?.cancel(intent.getIntExtra("notification_id", BridgeConnectionService.NOTIF_ID_MESSAGE))
                     }
                 }
             }

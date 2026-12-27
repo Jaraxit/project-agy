@@ -6,11 +6,13 @@ import asyncio
 import base64
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
 import shutil
 import socket
+import subprocess
 import threading
 import time
 from collections import deque
@@ -26,10 +28,11 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from .agy_runner import AgyJob, run_agy_prompt
+from .agy_runner import AgyJob, list_agy_models, run_agy_prompt
 from .call_manager import ActiveCall, CallManager, is_cancel_phrase, is_hangup_phrase
 from .pc_fast import FastPCController
 from .qr import qr_to_data_url
+from .scout import AgyScout, excerpt
 from .storage import BridgeStorage, make_id
 
 PUBLIC_DIR = Path(__file__).resolve().parent / "public"
@@ -314,7 +317,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.3.4"
+    VERSION = "2.4.0beta1"
 
     def __init__(
         self,
@@ -403,7 +406,86 @@ class BridgeServer:
         )
         self.call_manager = self.calls
 
+        self.scout = AgyScout(data_dir, self._scout_config, self._scout_activity,
+                              self._scout_deliver, self._scout_status)
         self.app = self._build_app()
+
+    def _scout_config(self):
+        return {
+            "lang": _cfg_get(self.config, "ui_language", "uiLanguage", "ru"),
+            "repo": _cfg_get(self.config, "update_repo", "updateRepo", "Jaraxit/project-agy"),
+            "token": _cfg_get(self.config, "update_github_token", "updateGithubToken", ""),
+            "exe": _cfg_get(self.config, "agy_path", "agyPath", ""),
+            "enabled": self._module_enabled("agyScout"),
+            "primary": _cfg_get(self.config, "scout_model", "scoutModel", "") or "gemini-helium-low",
+            "deep": _cfg_get(self.config, "scout_deep_model", "scoutDeepModel", "gemini-helium-xhigh"),
+            "high": not _cfg_get(self.config, "disable_xhigh", "disableXhigh", False)
+                    and _cfg_get(self.config, "edition", default="agy") != "agystorm",
+        }
+
+    def _scout_activity(self):
+        commands = [excerpt(m["text"]) for m in self.storage.get_history(limit=40)["messages"]
+                    if m.get("role") == "user" and not m.get("fromVoice") and m.get("text")
+                    and m.get("ts", 0) > _now_ms() - 86400000]
+        topics = [e["topic"] for e in list(self._event_buffer)
+                  if e["ts"] > _now_ms() - 3600000 and e["topic"] in {
+                      "agydive.step", "agydive.ask", "agydive.error", "identity.changed",
+                      "agydive.done", "timer.fired", "nevada.error"}]
+        return commands[-5:] + topics[-8:]
+
+    def _scout_visible(self, client_type):
+        return self._module_enabled("agyScout") and (
+            client_type == "dashboard" or self._module_enabled("agyPhone"))
+
+    async def _scout_status(self, status, *, sync=False):
+        for conn in list(self.clients.values()):
+            if self._scout_visible(conn.client_type):
+                payload = {"type": "scout_status", **status}
+                if sync:
+                    payload["messages"] = [_sanitize_message_for_dashboard(m) if conn.client_type == "dashboard"
+                                           else m for m in self.scout.history]
+                await conn.send_json(payload)
+
+    async def _scout_deliver(self, msg):
+        disabled = self._disabled_mcp_list()
+        agent = msg["role"] == "agent"
+        notify = agent and self._module_enabled("agyPhone") and "phone_message" not in disabled
+        packet = {"type": "chat_message", "message": {**msg, "notify": notify}}
+        phone_sent = False
+        for conn in list(self.clients.values()):
+            if not self._scout_visible(conn.client_type):
+                continue
+            if conn.client_type == "dashboard":
+                await conn.send_json(_sanitize_for_dashboard(packet))
+            elif conn.client_type in ("android", "webphone"):
+                sent = await conn.send_json(packet)
+                phone_sent = phone_sent or sent
+        if notify and not phone_sent:
+            await self._queue_phone_message(msg)
+        if agent and "pc_toast" not in disabled:
+            asyncio.create_task(self._scout_toast(msg["text"]))
+
+    @staticmethod
+    async def _scout_toast(text):
+        from core.power_tools import pc_toast
+        try:
+            result = await asyncio.to_thread(pc_toast, "AgyScout", text[:240])
+            if not result.get("ok"):
+                logging.getLogger(__name__).warning("AgyScout toast unavailable")
+        except Exception:
+            logging.getLogger(__name__).warning("AgyScout toast unavailable")
+
+    async def _queue_phone_message(self, msg):
+        self.storage.enqueue_pending({"id": msg["id"], "type": "message", "message": msg,
+                                      "actor": msg["actor"], "urgent": msg.get("urgent", False)})
+        await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
+
+    async def _clear_history(self):
+        self.storage.clear_history()
+        await self.scout.clear()
+        self.storage.ack_pending([p["id"] for p in self.storage.get_pending(max_age_s=time.time())
+                                  if p.get("actor") == "agyscout"])
+        await self.broadcast_all({"type": "history_cleared"})
 
     def trigger_agent_call(
         self,
@@ -502,6 +584,12 @@ class BridgeServer:
 
     def _config_summary(self) -> Dict[str, Any]:
         return {
+            "fallbackModel": _cfg_get(self.config, "fallback_model", "fallbackModel", "gemini-helium-xhigh"),
+            "diveModel": _cfg_get(self.config, "dive_model", "diveModel", ""),
+            "diveDeepModel": _cfg_get(self.config, "dive_deep_model", "diveDeepModel", ""),
+            "scoutModel": _cfg_get(self.config, "scout_model", "scoutModel", "gemini-helium-low"),
+            "scoutDeepModel": _cfg_get(self.config, "scout_deep_model", "scoutDeepModel", "gemini-helium-xhigh"),
+            "callModel": _cfg_get(self.config, "call_model", "callModel", ""),
             "chatModel": _cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low"),
             "voiceModel": _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low"),
             "voiceName": _cfg_get(self.config, "voice_name", "voiceName", "baya"),
@@ -593,6 +681,7 @@ class BridgeServer:
             "agyPhone": bool(d.get("agyPhone", True)),
             "agyConsole": bool(d.get("agyConsole", True)),
             "agyQuickTask": bool(d.get("agyQuickTask", True)),
+            "agyScout": bool(d.get("agyScout", False)),
         }
 
     def _disabled_mcp_list(self) -> List[str]:
@@ -1052,6 +1141,10 @@ class BridgeServer:
         images: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         clean_text = str(text or "").strip()
+        if target.lower() == "agyscout":
+            if self._module_enabled("agyScout"):
+                await self.scout.submit(clean_text, from_voice)
+            return
         raw_images: List[Tuple[str, str]] = []
         if isinstance(images, list):
             for entry in images[:6]:
@@ -1396,7 +1489,7 @@ class BridgeServer:
                 await self.calls.speak_to_call(call, f"Ошибка в AgyDive: {exc}", expect_reply=True)
             return
 
-        # Default interactive voice call with fast voiceModel (gemini-helium-low!)
+        # AgyPhone calls can use a separate model.
         call.last_status_label = "Думаю..."
         await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": "Думаю...", "actor": "antigravity"})
         self.calls.start_progress_ticker(call, lambda: call.last_status_label or "выполняю задачу на компьютере", interval_s=8.5)
@@ -1404,7 +1497,8 @@ class BridgeServer:
         job = run_agy_prompt(
             prompt=clean_text,
             agy_path=str(_cfg_get(self.config, "agy_path", "agyPath", "")),
-            model=str(_cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low")),
+            model=str(_cfg_get(self.config, "call_model", "callModel", "") or
+                      _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low")),
             agy_mode=str(_cfg_get(self.config, "agy_mode", "agyMode", "accept-edits")),
             allow_pc_commands=bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
             workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
@@ -1542,6 +1636,12 @@ class BridgeServer:
     def _apply_config_patch(self, data: Dict[str, Any]) -> Dict[str, Any]:
         changed_keys: set[str] = set()
         str_map = [
+            ("diveModel", "dive_model"),
+            ("diveDeepModel", "dive_deep_model"),
+            ("scoutModel", "scout_model"),
+            ("scoutDeepModel", "scout_deep_model"),
+            ("callModel", "call_model"),
+            ("fallbackModel", "fallback_model"),
             ("chatModel", "chat_model"),
             ("voiceModel", "voice_model"),
             ("voiceName", "voice_name"),
@@ -1559,6 +1659,8 @@ class BridgeServer:
         for camel, snake in str_map:
             val = data.get(camel) if camel in data else data.get(snake)
             if isinstance(val, str):
+                if snake.endswith("_model") and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", val.strip()):
+                    continue
                 _cfg_set(self.config, snake, val.strip(), camel)
                 changed_keys.add(snake)
 
@@ -1594,6 +1696,16 @@ class BridgeServer:
                 changed_keys.add(snake)
 
         _cfg_save(self.config)
+
+        if any(key.endswith("_model") or key == "disable_xhigh" for key in changed_keys):
+            cfg = self._config_summary()
+            fallback = "" if cfg["disableXhigh"] else cfg["fallbackModel"]
+            if hasattr(self.nevada, "set_models"):
+                self.nevada.set_models(cfg["voiceModel"], fallback, cfg["chatModel"])
+            if hasattr(self.agydive, "set_models"):
+                deep = cfg["diveDeepModel"] or fallback
+                self.agydive.set_models(cfg["diveModel"] or cfg["voiceModel"],
+                                        "" if cfg["disableXhigh"] or deep == "off" else deep)
 
         # Hot-apply ONLY changed fields to sibling modules so active actor is never clobbered!
         if self.voice is not None:
@@ -1685,6 +1797,7 @@ class BridgeServer:
             Route("/api/apk/info", self._route_apk_info, methods=["GET"]),
             Route("/api/history", self._route_history, methods=["GET"]),
             Route("/api/history/clear", self._route_history_clear, methods=["POST"]),
+            Route("/api/agy-models", self._route_agy_models, methods=["GET"]),
             Route("/api/modules", self._route_modules_get, methods=["GET"]),
             Route("/api/modules", self._route_modules_post, methods=["POST"]),
             Route("/api/prompt-config", self._route_prompt_config_get, methods=["GET"]),
@@ -2014,6 +2127,9 @@ class BridgeServer:
         if err:
             return JSONResponse({"error": err}, status_code=400)
         hist = self.storage.get_history(limit=limit or 50)
+        if request.query_params.get("actor") == "agyscout":
+            hist["messages"] = self.scout.history[-(limit or 50):] if self._module_enabled("agyScout") else []
+            hist["calls"] = []
         # Keep dashboard voice privacy masking consistent with WS welcome/broadcasts.
         auth = request.headers.get("authorization", "")
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
@@ -2298,6 +2414,11 @@ class BridgeServer:
     async def _route_panic_stop(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if self._module_enabled("agyScout"):
+            _cfg_set(self.config, "modules", {**self._modules_dict(), "agyScout": False}, "modules")
+            _cfg_save(self.config)
+            await self.scout.close()
+            await self.broadcast_all({"type": "settings_updated", "settings": self._config_summary()})
         if self._active_chat_job is not None:
             self._active_chat_job.abort()
             self._active_chat_job = None
@@ -2596,8 +2717,7 @@ class BridgeServer:
         phones = self.get_connected_phones()
         msg = self.record_message(role="agent", sender=sender, text=text, urgent=urgent, actor=actor)
         if not phones:
-            self.storage.enqueue_pending({"id": msg["id"], "type": "message", "message": msg, "actor": actor, "urgent": urgent})
-            await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
+            await self._queue_phone_message(msg)
         return JSONResponse({"ok": True, "deliveredToPhones": len(phones), "queued": len(phones) == 0, "message": msg})
 
     async def _route_agent_ask(self, request: Request) -> Response:
@@ -2762,6 +2882,8 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         items = self.storage.get_pending(max_age_s=3600.0)
+        if not self._scout_visible("android") or "phone_message" in self._disabled_mcp_list():
+            items = [p for p in items if p.get("actor") != "agyscout"]
         return JSONResponse({"ok": True, "pending": items, "count": len(items), "identity": self._identity_snapshot()})
 
     async def _route_phone_ack(self, request: Request) -> Response:
@@ -3021,10 +3143,13 @@ class BridgeServer:
         self.clients[cid] = conn
 
         hist = self.storage.get_history(limit=60)
+        if self._scout_visible(client_type):
+            hist["messages"].extend(self.scout.history)
         summary = self._config_summary()
         welcome_payload = {
             "type": "welcome",
             "clientId": cid,
+            "scout": self.scout.status() if self._scout_visible(client_type) else None,
             "version": self.VERSION,
             "hosts": [f"http://{ip['address']}:{self.port}" for ip in _get_local_ips()],
             "settings": summary,
@@ -3088,6 +3213,13 @@ class BridgeServer:
 
     async def _handle_ws_message(self, conn: _ClientConn, data: Dict[str, Any]) -> None:
         mtype = data.get("type")
+        if mtype in ("chat_send", "chat_audio_in") and str(data.get("target")).lower() == "agyscout":
+            if not self._scout_visible(conn.client_type):
+                await conn.send_json({"type": "scout_error", "message": "AgyScout disabled"})
+                return
+            if mtype == "chat_send":
+                await self.scout.submit(str(data.get("text") or ""), bool(data.get("fromVoice")))
+                return
         if mtype == "ping":
             await conn.send_json({"type": "pong", "ts": _now_ms()})
         elif mtype == "pong":
@@ -3121,15 +3253,21 @@ class BridgeServer:
             lang = str(data.get("language") or _cfg_get(self.config, "language", default="ru"))
 
             async def _run_chat_stt() -> None:
-                await self.broadcast_all({"type": "chat_status", "status": "Распознаю голос..."})
+                scout = target.lower() == "agyscout"
+                if not scout:
+                    await self.broadcast_all({"type": "chat_status", "status": "Распознаю голос..."})
                 try:
                     stt = await self._transcribe_wav_b64(str(b64), language=lang)
                     txt = str(stt.get("text") or "").strip()
                     if txt:
                         await self._handle_user_chat(txt, from_voice=True, target=target)
-                    else:
+                    elif not scout:
                         await self.broadcast_all({"type": "chat_stream_end"})
                 except Exception as exc:
+                    if scout:
+                        if self._scout_visible(conn.client_type):
+                            await self.scout.message("AgyScout · STT error")
+                        return
                     await self.broadcast_all({"type": "chat_stream_end"})
                     self.record_message(role="agent", sender="Система", text=f"Не удалось распознать голос: {exc}")
 
@@ -3144,8 +3282,7 @@ class BridgeServer:
             _cfg_save(self.config)
             self.record_message(role="agent", sender="Система", text="Начат новый диалог с Antigravity.")
         elif mtype == "clear_history":
-            self.storage.clear_history()
-            await self.broadcast_all({"type": "history_cleared"})
+            await self._clear_history()
         elif mtype == "call_start":
             await self.calls.start_user_call(
                 client_id=conn.id,
@@ -3250,6 +3387,8 @@ class BridgeServer:
         self.calls.restore_persistent_schedules()
         self._restore_timers()
         self._ping_task = asyncio.create_task(self._ping_loop())
+        if self._module_enabled("agyScout"):
+            self.scout.start()
 
         uv_cfg = uvicorn.Config(
             self.app,
@@ -3276,6 +3415,7 @@ class BridgeServer:
         finally:
             if self._ping_task is not None and not self._ping_task.done():
                 self._ping_task.cancel()
+            await self.scout.close()
             await self.calls.stop()
             for t in list(self._timer_tasks.values()):
                 t.cancel()
@@ -3342,9 +3482,19 @@ class BridgeServer:
     async def _route_history_clear(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        self.storage.clear_history()
-        await self.broadcast_all({"type": "history_cleared"})
+        await self._clear_history()
         return JSONResponse({"ok": True})
+
+    async def _route_agy_models(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        try:
+            models = await asyncio.to_thread(list_agy_models, _cfg_get(self.config, "agy_path", "agyPath", ""))
+        except (OSError, subprocess.SubprocessError):
+            models = []
+        if self._config_summary()["disableXhigh"]:
+            models = [m for m in models if m["effort"] != "xhigh"]
+        return JSONResponse({"models": models})
 
     async def _route_modules_get(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -3385,6 +3535,7 @@ class BridgeServer:
                 "models": ["silero_vad", "gigaam", "whisper_large_v3", "silero_v5_ru", "ru_RU-irina-medium"],
             },
             "agyConsole": {"mcpTools": [], "models": []},
+            "agyScout": {"mcpTools": ["phone_message", "pc_toast"], "models": []},
         }
         mcp_items = []
         for g, n in ALL_TOOLS:
@@ -3412,10 +3563,14 @@ class BridgeServer:
         data = await self._json_body(request)
         if isinstance(data.get("modules"), dict):
             cur = self._modules_dict()
-            for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask"):
+            for mk in cur:
                 if mk in data["modules"]:
                     cur[mk] = bool(data["modules"][mk])
             _cfg_set(self.config, "modules", cur, "modules")
+            if cur["agyScout"]:
+                self.scout.start()
+            else:
+                await self.scout.close()
             # Apply immediate runtime effects!
             if not cur["agyDive"] and self.agydive is not None:
                 try:
@@ -3452,6 +3607,8 @@ class BridgeServer:
         except Exception:
             pass
         await self.broadcast_all({"type": "settings_updated", "settings": summary, "modules": summary["modules"]})
+        if "modules" in data and summary["modules"]["agyScout"]:
+            await self._scout_status(self.scout.status(), sync=True)
         return JSONResponse({"ok": True, "modules": summary["modules"], "disabledMcpTools": summary["disabledMcpTools"]})
 
     async def _route_prompt_config_get(self, request: Request) -> Response:
@@ -3512,6 +3669,10 @@ class BridgeServer:
         elif isinstance(data.get("token"), str) and data["token"].strip():
             _cfg_set(self.config, "update_github_token", data["token"].strip(), "updateGithubToken")
         _cfg_save(self.config)
+        if self._module_enabled("agyScout"):
+            self.scout.github = {}
+            self.scout.next_scan = 0
+            self.scout.wake.set()
         tok = str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "")
         return JSONResponse({
             "ok": True,

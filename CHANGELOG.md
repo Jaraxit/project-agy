@@ -4,6 +4,13 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.0beta1] - 2026-12-27
+
+- Added optional AgyScout with a dedicated synchronized AgyHub and AgyPhone chat, GitHub monitoring, proactive suggestions and resumable analysis tasks.
+- Added per-role model and effort selection backed by `agy models`. AgyDive and Scout have independent deep passes. AGYstorm keeps XHigh disabled.
+- AgyPhone 2.4.0beta1 (code 23) routes Scout notifications, taps and direct replies to the Scout conversation. The bridge also uses the existing offline queue and Windows toast.
+- Fixed beta version ordering so a later stable 2.4.0 can replace this build.
+
 ## [2.3.4] - 2026-12-27
 
 ### Changed & Fixed — Wake-Word False-Positive Elimination

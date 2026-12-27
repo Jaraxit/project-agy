@@ -241,11 +241,11 @@ class AgyDiveController:
                 pass
             disable_xhigh = bool(getattr(config, "disableXhigh", getattr(config, "disable_xhigh", False)))
             low_spec = bool(getattr(config, "lowSpec", getattr(config, "low_spec", False)))
-            primary = str(getattr(config, "voiceModel", getattr(config, "voice_model", "gemini-helium-low")) or "gemini-helium-low")
+            primary = str(getattr(config, "diveModel", "") or getattr(config, "voiceModel", getattr(config, "voice_model", "gemini-helium-low")) or "gemini-helium-low")
             if disable_xhigh and "xhigh" in primary.lower():
                 primary = "gemini-helium-low"
-            fb_raw = str(getattr(config, "fallbackModel", getattr(config, "fallback_model", "gemini-helium-xhigh")) or "")
-            if disable_xhigh:
+            fb_raw = str(getattr(config, "diveDeepModel", "") or getattr(config, "fallbackModel", getattr(config, "fallback_model", "gemini-helium-xhigh")) or "")
+            if disable_xhigh or fb_raw == "off":
                 fb_model = ""
             else:
                 fb_model = fb_raw
@@ -1062,6 +1062,16 @@ class AgyDiveController:
                 ov.set_actor(actor, silent=silent, chain_label=str(chain_label) if chain_label else None)
             except Exception:
                 pass
+
+    def set_models(self, primary: str, deep: str) -> None:
+        with self._lock:
+            for cfg in (self.config, self.app.config):
+                cfg.model = primary
+                cfg.fallback_model = cfg.escalation_model = deep
+            backend = self.app.backend
+            if hasattr(backend, "fallback_model"):
+                backend.model = primary
+                backend.fallback_model = deep
 
     def set_silent(self, silent: bool) -> None:
         self._silent = bool(silent)

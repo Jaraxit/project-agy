@@ -26,7 +26,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-APP_VERSION = "2.3.4"
+APP_VERSION = "2.4.0beta1"
 DEFAULT_REPO = "Jaraxit/project-agy"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -39,6 +39,9 @@ PROTECTED_SUFFIXES = (".jks", ".keystore", ".log")
 def parse_semver(version: str) -> tuple[int, ...]:
     """Parse ``v2.2.8.1`` -> ``(2, 2, 8, 1)`` for numeric comparison."""
     raw = str(version or "").strip().lstrip("vV")
+    beta = re.fullmatch(r"(\d+\.\d+\.\d+)-?beta\.?(\d+)", raw, re.I)
+    if beta:
+        return (*map(int, beta[1].split(".")), -1, int(beta[2]))
     nums = [int(p) for p in re.findall(r"\d+", raw)[:5]]
     return tuple(nums) if nums else (0,)
 

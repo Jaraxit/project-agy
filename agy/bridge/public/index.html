@@ -23,7 +23,7 @@
           <div class="brand-row">
             <span class="brand-title">AgyHub</span>
             <span class="badge edition-badge" id="editionBadge">AGY</span>
-            <span class="ver-pill">v2.3.4</span>
+            <span class="ver-pill">v2.4.0beta1</span>
           </div>
           <div class="actor-inline">
             <span class="live-dot" id="actorDot"></span>
@@ -81,7 +81,10 @@
       <button class="tab" data-tab="modules" onclick="switchTab('modules')" type="button">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         <span data-i18n="tab_modules">Модули</span>
-        <span class="tab-badge" id="navModBadge">4/4</span>
+        <span class="tab-badge" id="navModBadge">4/5</span>
+      </button>
+      <button class="tab" data-tab="scout" style="display:none" onclick="switchTab('scout')" type="button">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12L21 3"/></svg> AgyScout <span id="scoutUnread" class="tab-badge" hidden></span>
       </button>
       <button class="tab" data-tab="agydive" onclick="switchTab('agydive')" type="button">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
@@ -113,7 +116,7 @@
         </button>
         <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
           <span class="kpi-label" data-i18n="kpi_modules">Модули</span>
-          <strong class="kpi-value" id="kpiModsVal">4 / 4</strong>
+          <strong class="kpi-value" id="kpiModsVal">4 / 5</strong>
           <div class="kpi-bar"><div class="kpi-bar-fill" id="kpiModsBar" style="width:100%"></div></div>
         </button>
         <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
@@ -193,7 +196,7 @@
             <div class="muted small" data-i18n="mod_sync_hint">Синхронизируется с AgyPhone мгновенно</div>
           </div>
           <div class="mod-summary-pills">
-            <span class="badge" id="modCountBadge">4 / 4</span>
+            <span class="badge" id="modCountBadge">4 / 5</span>
             <span class="badge" id="mcpCountBadge">35 / 35 MCP</span>
           </div>
         </div>
@@ -244,6 +247,30 @@
     </section>
 
     <!-- TAB 3: AgyDive -->
+    <section class="tab-panel" id="tab-scout">
+      <div class="grid-2 scout-layout">
+        <div class="card glass">
+          <div class="card-head"><h2>AgyScout</h2><span class="badge" id="scoutState"></span></div>
+          <div class="chat-box" id="scoutBox" aria-live="polite"></div>
+          <div class="row scout-composer">
+            <select id="scoutMode" class="compact" aria-label="AgyScout">
+              <option value="chat" data-i18n="chat_title">Чат</option>
+              <option value="task" data-i18n="scout_task">Долгая задача</option>
+            </select>
+            <input id="scoutInput" maxlength="3994" data-i18n-placeholder="scout_ph" onkeydown="if(event.key==='Enter' &amp;&amp; !event.isComposing)sendScout()" />
+            <button type="button" class="btn primary" onclick="sendScout()" data-i18n="btn_send">Отправить</button>
+          </div>
+        </div>
+        <div class="card glass">
+          <div class="card-head"><h2>GitHub</h2><span class="badge">5 min</span></div>
+          <div id="scoutRepo" class="small"></div><p id="scoutHint" class="muted small"></p>
+          <h3 data-i18n="scout_tasks">Активные поручения</h3>
+          <div id="scoutTasks" class="small"></div>
+          <p class="small muted" data-i18n="scout_help"></p>
+        </div>
+      </div>
+    </section>
+
     <section class="tab-panel" id="tab-agydive">
       <div class="grid-2">
         <div class="card glass">
@@ -428,16 +455,13 @@
               </select>
             </div>
           </div>
-          <div class="form-grid">
-            <div class="field">
-              <label data-i18n="lbl_voice_model">Модель голоса</label>
-              <input id="cfgVoiceModel" placeholder="gemini-helium-low" />
-            </div>
-            <div class="field">
-              <label data-i18n="lbl_chat_model">Модель чата</label>
-              <input id="cfgChatModel" placeholder="gemini-helium-low" />
-            </div>
+          <div class="card-head">
+            <h3 data-i18n="agy_models">Модели агентов</h3>
+            <button type="button" class="btn ghost small-btn" onclick="window.reloadAgyModels()">↻ agy models</button>
           </div>
+          <div class="muted small" id="agyCatalogHint"></div>
+          <div id="agyModelGrid"></div>
+          <div class="row"><button class="btn primary" type="button" onclick="saveSettings()" data-i18n="btn_save">Сохранить</button></div>
           <div class="field">
             <label data-i18n="lbl_public_url">Внешний URL</label>
             <input id="cfgPublicUrl" placeholder="https://..." />
@@ -566,7 +590,7 @@
             <h2 data-i18n="sec_updates">Обновления (GitHub)</h2>
             <div class="muted small" data-i18n="upd_hint">Публичный репозиторий или приватный доступ Collaborator</div>
           </div>
-          <span class="badge" id="updCurVer">v2.3.4</span>
+          <span class="badge" id="updCurVer">v2.4.0beta1</span>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -600,7 +624,7 @@
     </section>
 
     <footer class="hub-footer muted small">
-      <span><strong>AgyHub</strong> · Project AGY v2.3.4</span>
+      <span><strong>AgyHub</strong> · Project AGY v2.4.0beta1</span>
       <span id="wsStatusFoot">WS: —</span>
     </footer>
   </div>

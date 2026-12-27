@@ -555,7 +555,6 @@ class BridgeConnectionService : Service() {
                 reconnectAttempts = 0
                 PendingPollReceiver.cancel(this@BridgeConnectionService)
                 BridgeRepository.setActiveHost(targetHost)
-                BridgeRepository.setConnection(ConnectionState.CONNECTED)
                 BridgeRepository.setLastPollError("")
                 // Promote working host to primary if different
                 val latest = prefsStore.load()
@@ -717,7 +716,7 @@ class BridgeConnectionService : Service() {
                     if (msg != null) {
                         mainHandler.post {
                             BridgeRepository.addOrUpdateMessage(msg)
-                            if (msg.role == "agent" && !BridgeRepository.isAppInForeground) {
+                            if (msg.role == "agent" && (msg.actor == ActorId.AGYSCOUT || !BridgeRepository.isAppInForeground)) {
                                 showMessageNotification(msg)
                             }
                         }
@@ -897,6 +896,7 @@ class BridgeConnectionService : Service() {
                 agyDiveEnabled = agyDiveEnabled,
                 agyPhoneEnabled = agyPhoneEnabled,
                 agyConsoleEnabled = agyConsoleEnabled,
+                agyScoutEnabled = modsObj?.optBoolean("agyScout", false) ?: cur.agyScoutEnabled,
                 agyQuickTaskEnabled = agyQuickTaskEnabled
             )
         }
@@ -926,6 +926,12 @@ class BridgeConnectionService : Service() {
                     parseMessage(arr.optJSONObject(i))?.let { msgs.add(it) }
                 }
                 BridgeRepository.setHistory(msgs)
+                BridgeRepository.setConnection(ConnectionState.CONNECTED)
+                val scout = json.optJSONObject("scout")
+                BridgeRepository.updateRuntimeSettings {
+                    it.copy(scoutBusy = scout != null && (scout.optString("model").isNotBlank() || scout.optInt("queued") > 0))
+                }
+                if (BridgeRepository.runtimeSettings.value.agyScoutEnabled) pollPendingHttpAsync()
             }
 
             "identity_updated" -> {
@@ -949,6 +955,16 @@ class BridgeConnectionService : Service() {
 
             "settings_updated" -> {
                 parseSettingsUpdate(json)
+            }
+
+            "scout_status" -> {
+                json.optJSONArray("messages")?.let { arr ->
+                    val history = (0 until arr.length()).mapNotNull { parseMessage(arr.optJSONObject(it)) }
+                    BridgeRepository.setScoutHistory(history)
+                }
+                BridgeRepository.updateRuntimeSettings {
+                    it.copy(scoutBusy = json.optString("model").isNotBlank() || json.optInt("queued") > 0)
+                }
             }
 
             "history_cleared" -> {
@@ -994,7 +1010,9 @@ class BridgeConnectionService : Service() {
                 val msgObj = json.optJSONObject("message") ?: return
                 val msg = parseMessage(msgObj, fallback = json) ?: return
                 BridgeRepository.addOrUpdateMessage(msg)
-                if (msg.role == "agent") {
+                if (msg.role == "agent" && msg.actor == ActorId.AGYSCOUT) {
+                    if (msgObj.optBoolean("notify", true)) showMessageNotification(msg)
+                } else if (msg.role == "agent") {
                     BridgeRepository.updateIdentity(
                         BridgeRepository.identity.value.copy(
                             actor = msg.actor,
@@ -1822,10 +1840,13 @@ class BridgeConnectionService : Service() {
     }
 
     private fun showMessageNotification(msg: ChatMessage) {
+        val scout = msg.actor == ActorId.AGYSCOUT
+        val notificationId = if (scout) msg.id.hashCode() or 0x40000000 else NOTIF_ID_MESSAGE
         val openIntent = PendingIntent.getActivity(
             this,
-            300,
+            if (scout) notificationId else 300,
             Intent(this, MainActivity::class.java).apply {
+                putExtra("open_scout", scout)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -1837,9 +1858,11 @@ class BridgeConnectionService : Service() {
 
         val replyPending = PendingIntent.getBroadcast(
             this,
-            301,
+            if (scout) notificationId else 301,
             Intent(this, NotificationActionReceiver::class.java).apply {
                 action = NotificationActionReceiver.ACTION_DIRECT_REPLY
+                putExtra("reply_target", msg.actor.wireId)
+                putExtra("notification_id", notificationId)
             },
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -1866,6 +1889,6 @@ class BridgeConnectionService : Service() {
             .addAction(replyAction)
             .build()
 
-        notificationManager.notify(NOTIF_ID_MESSAGE, notif)
+        notificationManager.notify(notificationId, notif)
     }
 }

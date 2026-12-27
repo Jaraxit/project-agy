@@ -32,6 +32,7 @@ enum class ActorId(
         colorHex = 0xFF64748BL,
         silent = true
     ),
+    AGYSCOUT("agyscout", "AgyScout", "AgyScout", "AgyScout", 0xFF25C5A3L),
     AGYDIVE(
         wireId = "agydive",
         badgeLabel = "AGYDIVE",
@@ -46,6 +47,7 @@ enum class ActorId(
             val v = raw?.trim()?.lowercase().orEmpty()
             return when {
                 v == "nevada_silent" || v == "silent_nevada" || v == "agyquicktask" || v == "nevada" -> NEVADA_SILENT
+                v == "agyscout" -> AGYSCOUT
                 v == "agydive" || v == "dive" || v == "agy_dive" -> AGYDIVE
                 v == "antigravity" || v == "agy" -> ANTIGRAVITY
                 else -> if (silent) NEVADA_SILENT else ANTIGRAVITY
@@ -195,6 +197,8 @@ data class ServerRuntimeSettings(
     val agyDiveEnabled: Boolean = true,
     val agyPhoneEnabled: Boolean = true,
     val agyConsoleEnabled: Boolean = true,
+    val scoutBusy: Boolean = false,
+    val agyScoutEnabled: Boolean = false,
     val agyQuickTaskEnabled: Boolean = true
 )
 

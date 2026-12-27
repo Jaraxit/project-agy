@@ -166,9 +166,11 @@ class MainActivity : ComponentActivity() {
                         AppUpdater.checkOnceForHost(this@MainActivity, activeHost, settings.pairingToken)
                     }
                 }
-                LaunchedEffect(runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled, settings.selectedTarget) {
+                LaunchedEffect(connectionState, runtimeSettings.agyScoutEnabled, runtimeSettings.agyPhoneEnabled, runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled, settings.selectedTarget) {
                     val cur = settings.selectedTarget.lowercase()
-                    val invalid = (cur == "agydive" && !runtimeSettings.agyDiveEnabled) ||
+                    val invalid = (cur == "agyscout" && connectionState == ConnectionState.CONNECTED &&
+                        (!runtimeSettings.agyScoutEnabled || !runtimeSettings.agyPhoneEnabled)) ||
+                        (cur == "agydive" && !runtimeSettings.agyDiveEnabled) ||
                         ((cur == "nevada_silent" || cur == "nevada" || cur == "agyquicktask") && !runtimeSettings.agyQuickTaskEnabled)
                     if (invalid) {
                         val updated = prefsStore.updateTarget(ActorId.ANTIGRAVITY.wireId)
@@ -237,7 +239,7 @@ class MainActivity : ComponentActivity() {
                                 this,
                                 voiceName = if (voiceEdited) updated.voiceName else null,
                                 ttsProvider = voiceOpt?.provider,
-                                target = updated.selectedTarget,
+                                target = updated.selectedTarget.takeUnless { it == "agyscout" },
                                 assistantName = updated.assistantName.takeIf { it.isNotBlank() }
                             )
                             if (!onlyThemeOrLang) {
@@ -262,17 +264,19 @@ class MainActivity : ComponentActivity() {
                         runtimeSettings = runtimeSettings,
                         selectedTarget = settings.selectedTarget,
                         messages = messages,
-                        streamingText = streamingText,
-                        agentStatus = agentStatus,
+                        streamingText = if (settings.selectedTarget == "agyscout") "" else streamingText,
+                        agentStatus = if (settings.selectedTarget == "agyscout") {
+                            if (runtimeSettings.scoutBusy) "AgyScout…" else ""
+                        } else agentStatus,
                         isDictating = isDictating,
-                        pendingImages = pendingImages,
+                        pendingImages = if (settings.selectedTarget == "agyscout") emptyList() else pendingImages,
                         needsCallReadinessFix = needsFix,
                         updateState = updateState,
                         onInstallUpdate = handleInstallUpdate,
                         onSelectTarget = { actor ->
                             val updated = prefsStore.updateTarget(actor.wireId)
                             BridgeRepository.updateSettings(updated)
-                            BridgeConnectionService.updateRemoteSettings(
+                            if (actor != ActorId.AGYSCOUT) BridgeConnectionService.updateRemoteSettings(
                                 this,
                                 target = actor.wireId
                             )
@@ -283,7 +287,7 @@ class MainActivity : ComponentActivity() {
                             BridgeConnectionService.updateRemoteSettings(this, pcSilent = nextSilent)
                         },
                         onSendMessage = { text ->
-                            val imgs = pendingImages
+                            val imgs = if (settings.selectedTarget == "agyscout") emptyList() else pendingImages
                             val s = stringsForLang(settings.appLanguage)
                             val sendText = text.ifBlank {
                                 when (imgs.size) {
@@ -300,7 +304,7 @@ class MainActivity : ComponentActivity() {
                                     target = settings.selectedTarget,
                                     images = imgs.map { it.base64 to it.mime }
                                 )
-                                pendingImages = emptyList()
+                                if (imgs.isNotEmpty()) pendingImages = emptyList()
                             }
                         },
                         onPickImage = {
@@ -369,6 +373,11 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
+        if (intent.getBooleanExtra("open_scout", false)) {
+            showSettings = false
+            BridgeRepository.updateSettings(prefsStore.updateTarget(ActorId.AGYSCOUT.wireId))
+            intent.removeExtra("open_scout")
+        }
         // Handle notification / action tap for active or ringing call
         if (intent.getBooleanExtra("open_call", false)) {
             showSettings = false

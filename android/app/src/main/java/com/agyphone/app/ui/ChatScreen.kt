@@ -156,11 +156,13 @@ fun ChatScreen(
     onScanQr: () -> Unit
 ) {
     val s = LocalStrings.current
-    var inputText by remember { mutableStateOf("") }
+    val scout = selectedTarget == "agyscout"
+    var inputText by remember(scout) { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val visibleMessages = remember(messages, runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled) {
+    val visibleMessages = remember(messages, scout, runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled) {
         messages.filter { msg ->
+            if (scout || msg.actor == ActorId.AGYSCOUT) return@filter scout && msg.actor == ActorId.AGYSCOUT
             val isDive = msg.actor == ActorId.AGYDIVE || msg.diveStep != null || msg.chainLabel.contains("AGYDIVE", ignoreCase = true)
             val isQt = msg.actor == ActorId.NEVADA || msg.actor == ActorId.NEVADA_SILENT || msg.chainLabel.contains("AGYQUICKTASK", ignoreCase = true)
             when {
@@ -177,7 +179,7 @@ fun ChatScreen(
         label = "targetAccent"
     )
 
-    LaunchedEffect(visibleMessages.size, streamingText.length) {
+    LaunchedEffect(scout, visibleMessages.lastOrNull()?.id, streamingText.length, agentStatus) {
         val total = visibleMessages.size + (if (streamingText.isNotEmpty() || agentStatus.isNotEmpty()) 1 else 0)
         if (total > 0) {
             listState.animateScrollToItem(total - 1)
@@ -221,7 +223,7 @@ fun ChatScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                FilledIconButton(
+                if (!scout) FilledIconButton(
                     onClick = onStartCall,
                     enabled = connectionState == ConnectionState.CONNECTED,
                     shape = CircleShape,
@@ -240,7 +242,7 @@ fun ChatScreen(
                     )
                 }
 
-                IconButton(onClick = onNewConversation) {
+                if (!scout) IconButton(onClick = onNewConversation) {
                     Icon(
                         imageVector = Icons.Rounded.AddComment,
                         contentDescription = s.newChatCd,
@@ -272,9 +274,22 @@ fun ChatScreen(
             pcSilent = runtimeSettings.pcSilent,
             agyQuickTaskEnabled = runtimeSettings.agyQuickTaskEnabled,
             agyDiveEnabled = runtimeSettings.agyDiveEnabled,
+            agyScoutEnabled = runtimeSettings.agyScoutEnabled && runtimeSettings.agyPhoneEnabled,
             onSelectTarget = onSelectTarget,
             onTogglePcSilent = onTogglePcSilent
         )
+
+        if (scout) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                val en = s.langCode == "en"
+                Text(if (en) "+ Long task" else "+ Долгая задача", color = targetAccent,
+                    modifier = Modifier.clickable { inputText = "/task " + inputText.removePrefix("/task ") }.padding(vertical = 8.dp))
+                Text(if (en) "Tasks" else "Задачи", color = targetAccent,
+                    modifier = Modifier.clickable { onSendMessage("/tasks") }.padding(vertical = 8.dp))
+                Text(if (en) "Stop by ID" else "Стоп по ID", color = targetAccent,
+                    modifier = Modifier.clickable { inputText = "/stop " }.padding(vertical = 8.dp))
+            }
+        }
 
         if (!runtimeSettings.agyPhoneEnabled) {
             Surface(
@@ -415,7 +430,7 @@ fun ChatScreen(
         }
 
         // Messages list
-        if (messages.isEmpty() && streamingText.isEmpty()) {
+        if (visibleMessages.isEmpty() && streamingText.isEmpty() && agentStatus.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -616,7 +631,7 @@ fun ChatScreen(
 
                     Spacer(Modifier.width(6.dp))
 
-                    Box {
+                    if (!scout) Box {
                         IconButton(
                             onClick = onPickImage,
                             modifier = Modifier
@@ -653,7 +668,7 @@ fun ChatScreen(
 
                     OutlinedTextField(
                         value = inputText,
-                        onValueChange = { inputText = it },
+                        onValueChange = { inputText = if (scout) it.take(4000) else it },
                         placeholder = {
                             Text(
                                 text = if (isDictating) s.listening else s.writeTo(targetActor.shortLabel),

@@ -825,3 +825,22 @@ label { font-size: 12px; color: var(--muted); }
   font-size: 11.5px;
   line-height: 1.45;
 }
+
+/* Scout and agent preferences */
+#scoutUnread[hidden] { display: none; }
+#scoutBox { height: clamp(320px, 51vh, 690px); }
+#scoutBox:empty::before { content: "AgyScout"; color: var(--muted); margin: auto; }
+.scout-composer { margin-top: 12px; }
+.scout-composer input { flex: 1; min-width: 130px; }
+.scout-job { display: grid; gap: 7px; justify-items: start; padding: 12px 0; border-top: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+#agyModelGrid { display: grid; gap: 8px; margin: 12px 0; }
+.model-choice { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 1.3fr) 92px; gap: 7px; align-items: center; }
+.model-choice label { font-size: 12px; }
+.model-choice select, .model-choice input { min-width: 0; width: 100%; padding: 8px; font-size: 12px; }
+.model-choice input { grid-column: span 2; }
+@media (min-width: 941px) { .scout-layout { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); } }
+@media (max-width: 580px) {
+  .model-choice { grid-template-columns: minmax(0, 1fr) 95px; }
+  .model-choice label { grid-column: 1 / -1; }
+  .scout-composer { flex-wrap: wrap; }
+}

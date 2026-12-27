@@ -154,6 +154,16 @@ _ALIAS_MAP: dict[str, str] = {
     "fallbackmodel": "fallbackModel",
     "escalation_model": "fallbackModel",
     "escalationmodel": "fallbackModel",
+    "dive_model": "diveModel",
+    "divemodel": "diveModel",
+    "dive_deep_model": "diveDeepModel",
+    "divedeepmodel": "diveDeepModel",
+    "scout_model": "scoutModel",
+    "scoutmodel": "scoutModel",
+    "scout_deep_model": "scoutDeepModel",
+    "scoutdeepmodel": "scoutDeepModel",
+    "call_model": "callModel",
+    "callmodel": "callModel",
     "chat_model": "chatModel",
     "chatmodel": "chatModel",
     "agy_mode": "agyMode",
@@ -308,6 +318,11 @@ class ProjectAgyConfig:
     agyPath: str = field(default_factory=_default_agy_path)
     voiceModel: str = "gemini-helium-low"
     fallbackModel: str = "gemini-helium-xhigh"
+    diveModel: str = ""
+    diveDeepModel: str = ""
+    scoutModel: str = "gemini-helium-low"
+    scoutDeepModel: str = "gemini-helium-xhigh"
+    callModel: str = ""
     chatModel: str = "gemini-helium-low"
     agyMode: str = "auto"
     agydiveMode: str = "auto"
@@ -353,6 +368,7 @@ class ProjectAgyConfig:
             "agyPhone": True,
             "agyConsole": True,
             "agyQuickTask": True,
+            "agyScout": False,
         }
     )
     disabledMcpTools: list[str] = field(default_factory=list)
@@ -391,6 +407,11 @@ class ProjectAgyConfig:
                 "agyPath": self.agyPath,
                 "voiceModel": self.voiceModel,
                 "fallbackModel": self.fallbackModel,
+                "diveModel": self.diveModel,
+                "diveDeepModel": self.diveDeepModel,
+                "scoutModel": self.scoutModel,
+                "scoutDeepModel": self.scoutDeepModel,
+                "callModel": self.callModel,
                 "chatModel": self.chatModel,
                 "agyMode": self.agyMode,
                 "agydiveMode": self.agydiveMode,
@@ -433,6 +454,7 @@ class ProjectAgyConfig:
                     "agyPhone": bool((self.modules or {}).get("agyPhone", True)),
                     "agyConsole": bool((self.modules or {}).get("agyConsole", True)),
                     "agyQuickTask": bool((self.modules or {}).get("agyQuickTask", True)),
+                    "agyScout": bool((self.modules or {}).get("agyScout", False)),
                 },
                 "disabledMcpTools": sorted({str(x).strip() for x in (self.disabledMcpTools or []) if str(x).strip()}),
                 "promptEnabled": bool(self.promptEnabled),
@@ -508,8 +530,9 @@ class ProjectAgyConfig:
                         "agyPhone": bool((self.modules or {}).get("agyPhone", True)),
                         "agyConsole": bool((self.modules or {}).get("agyConsole", True)),
                         "agyQuickTask": bool((self.modules or {}).get("agyQuickTask", True)),
+                        "agyScout": bool((self.modules or {}).get("agyScout", False)),
                     }
-                    for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask"):
+                    for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask", "agyScout"):
                         if mk in value:
                             merged[mk] = _parse_bool(value[mk], merged[mk])
                     coerced = merged
@@ -567,6 +590,10 @@ class ProjectAgyConfig:
                     setattr(self, key, coerced)
                     changed.append(key)
             if self.disableXhigh:
+                for attr in ("diveModel", "scoutModel", "callModel", "diveDeepModel", "scoutDeepModel"):
+                    if "xhigh" in getattr(self, attr).lower():
+                        setattr(self, attr, "" if "Deep" in attr else "gemini-helium-low")
+                        changed.append(attr)
                 if "xhigh" in str(self.voiceModel or "").lower():
                     self.voiceModel = "gemini-helium-low"
                     changed.append("voiceModel")
@@ -638,9 +665,7 @@ class ProjectAgyConfig:
                 self.wakeEngine = "gigaam"
                 self.ttsProvider = "local_piper"
                 self.voiceName = "ru_RU-irina-medium"
-                self.voiceModel = "gemini-helium-low"
-                self.chatModel = "gemini-helium-low"
-                self.fallbackModel = ""
+                self.apply_dict({"disableXhigh": True})
             else:
                 self.theme = "agy" if self.theme == "agystorm" else self.theme
                 self.disableXhigh = False

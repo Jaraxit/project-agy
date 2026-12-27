@@ -230,6 +230,15 @@ class NevadaController:
 
     # ── Mode & state ──────────────────────────────────────────────────────────
 
+    def set_models(self, primary: str, fallback: str, chat: str) -> None:
+        # ACP selects the requested model on its next turn.
+        if self.acp_client is not None:
+            self.acp_client.model = primary
+            self.acp_client.fallback_model = fallback
+        if self.delegator is not None:
+            self.delegator.model = chat
+            self.delegator.fallback_model = fallback
+
     def set_silent(self, enabled: bool) -> None:
         val = bool(enabled)
         with self._lock:

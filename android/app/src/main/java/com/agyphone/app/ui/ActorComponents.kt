@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NearMe
+import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,6 +81,7 @@ fun actorIcon(actor: ActorId): ImageVector = when (actor) {
     ActorId.ANTIGRAVITY -> Icons.Rounded.Bolt
     ActorId.NEVADA -> Icons.Rounded.Mic
     ActorId.NEVADA_SILENT -> Icons.Rounded.MicOff
+    ActorId.AGYSCOUT -> Icons.Rounded.Radar
     ActorId.AGYDIVE -> Icons.Rounded.NearMe
 }
 
@@ -208,6 +210,7 @@ fun QuickModeSwitcherBar(
     pcSilent: Boolean,
     agyQuickTaskEnabled: Boolean = true,
     agyDiveEnabled: Boolean = true,
+    agyScoutEnabled: Boolean = false,
     onSelectTarget: (ActorId) -> Unit,
     onTogglePcSilent: () -> Unit,
     modifier: Modifier = Modifier
@@ -215,6 +218,7 @@ fun QuickModeSwitcherBar(
     val haptic = LocalHapticFeedback.current
     val items = buildList {
         add(ActorId.ANTIGRAVITY)
+        if (agyScoutEnabled) add(ActorId.AGYSCOUT)
         if (agyQuickTaskEnabled) add(ActorId.NEVADA_SILENT)
         if (agyDiveEnabled) add(ActorId.AGYDIVE)
     }

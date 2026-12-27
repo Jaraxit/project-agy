@@ -37,6 +37,7 @@ fun ActorId.accentColor(): Color = when (this) {
     ActorId.ANTIGRAVITY -> AntigravityColor
     ActorId.NEVADA -> NevadaColor
     ActorId.NEVADA_SILENT -> NevadaSilentColor
+    ActorId.AGYSCOUT -> Color(0xFF25C5A3)
     ActorId.AGYDIVE -> AgyDiveColor
 }
 
