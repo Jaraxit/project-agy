@@ -48,6 +48,12 @@ object BridgeRepository {
     private val _scoutDelegations = MutableStateFlow<List<ScoutDelegation>>(emptyList())
     val scoutDelegations: StateFlow<List<ScoutDelegation>> = _scoutDelegations.asStateFlow()
 
+    private val _scoutTopics = MutableStateFlow<List<ScoutTopic>>(emptyList())
+    val scoutTopics: StateFlow<List<ScoutTopic>> = _scoutTopics.asStateFlow()
+
+    private val _scoutPcSummary = MutableStateFlow(ScoutPcSummary())
+    val scoutPcSummary: StateFlow<ScoutPcSummary> = _scoutPcSummary.asStateFlow()
+
     @Volatile
     var isAppInForeground: Boolean = false
 
@@ -103,10 +109,20 @@ object BridgeRepository {
         _scoutDelegations.value = list
     }
 
+    fun setScoutTopics(list: List<ScoutTopic>) {
+        _scoutTopics.value = list
+    }
+
+    fun setScoutPcSummary(summary: ScoutPcSummary) {
+        _scoutPcSummary.value = summary
+    }
+
     fun clearHistory() {
         _messages.value = emptyList()
         _scoutLogs.value = emptyList()
         _scoutDelegations.value = emptyList()
+        _scoutTopics.value = emptyList()
+        _scoutPcSummary.value = ScoutPcSummary()
         _streamingText.value = ""
         _agentStatus.value = ""
     }

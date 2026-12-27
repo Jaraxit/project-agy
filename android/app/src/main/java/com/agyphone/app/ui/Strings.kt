@@ -106,7 +106,15 @@ data class UiStrings(
     val scoutRequestsEmpty: String,
     val scoutApproveBtn: String,
     val scoutRejectBtn: String,
-    val scoutDelegateChip: String
+    val scoutDelegateChip: String,
+    val scoutScanBtn: String,
+    val scoutTopicsBtn: (Int) -> String,
+    val scoutTopicsTitle: String,
+    val scoutTopicsHint: String,
+    val scoutTopicsEmpty: String,
+    val scoutTopicTrackBtn: String,
+    val scoutTopicMuteBtn: String,
+    val scoutTopicDelBtn: String
 )
 
 private val RU_STRINGS = UiStrings(
@@ -219,7 +227,15 @@ private val RU_STRINGS = UiStrings(
     scoutRequestsEmpty = "Нет запросов на делегирование",
     scoutApproveBtn = "Разрешить",
     scoutRejectBtn = "Отклонить",
-    scoutDelegateChip = "→ Antigravity"
+    scoutDelegateChip = "→ Antigravity",
+    scoutScanBtn = "Скан ПК",
+    scoutTopicsBtn = { n -> if (n > 0) "Темы ($n?)" else "Темы" },
+    scoutTopicsTitle = "Радар ПК и темы",
+    scoutTopicsHint = "Scout сначала спрашивает согласие и читает новости только по одобренным темам.",
+    scoutTopicsEmpty = "Тем пока нет",
+    scoutTopicTrackBtn = "Отслеживать",
+    scoutTopicMuteBtn = "Пауза",
+    scoutTopicDelBtn = "Удалить"
 )
 
 private val EN_STRINGS = UiStrings(
@@ -332,7 +348,15 @@ private val EN_STRINGS = UiStrings(
     scoutRequestsEmpty = "No delegation requests",
     scoutApproveBtn = "Approve",
     scoutRejectBtn = "Decline",
-    scoutDelegateChip = "→ Antigravity"
+    scoutDelegateChip = "→ Antigravity",
+    scoutScanBtn = "Scan PC",
+    scoutTopicsBtn = { n -> if (n > 0) "Topics ($n?)" else "Topics" },
+    scoutTopicsTitle = "PC Radar & Topics",
+    scoutTopicsHint = "Scout asks consent first and fetches news only for approved topics.",
+    scoutTopicsEmpty = "No topics yet",
+    scoutTopicTrackBtn = "Track",
+    scoutTopicMuteBtn = "Mute",
+    scoutTopicDelBtn = "Remove"
 )
 
 fun stringsForLang(lang: String?): UiStrings =

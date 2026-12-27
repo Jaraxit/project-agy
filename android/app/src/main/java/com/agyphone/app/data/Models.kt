@@ -227,6 +227,22 @@ data class ScoutDelegation(
     val result: String = ""
 )
 
+data class ScoutTopic(
+    val id: String,
+    val name: String,
+    val query: String = "",
+    val reason: String = "",
+    val source: String = "scout",
+    val status: String = "proposed"
+)
+
+data class ScoutPcSummary(
+    val diskText: String = "",
+    val ramCpuText: String = "",
+    val storageText: String = "",
+    val registryText: String = ""
+)
+
 data class VoiceOption(
     val id: String,
     val label: String,

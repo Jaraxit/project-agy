@@ -161,6 +161,8 @@ class MainActivity : ComponentActivity() {
                 val ttsReady by BridgeRepository.ttsReady.collectAsStateWithLifecycle()
                 val scoutLogs by BridgeRepository.scoutLogs.collectAsStateWithLifecycle()
                 val scoutDelegations by BridgeRepository.scoutDelegations.collectAsStateWithLifecycle()
+                val scoutTopics by BridgeRepository.scoutTopics.collectAsStateWithLifecycle()
+                val scoutPcSummary by BridgeRepository.scoutPcSummary.collectAsStateWithLifecycle()
                 val updateState by AppUpdater.state.collectAsStateWithLifecycle()
 
                 LaunchedEffect(connectionState, activeHost, settings.pairingToken) {
@@ -279,6 +281,14 @@ class MainActivity : ComponentActivity() {
                         },
                         onRefreshScoutLog = {
                             BridgeConnectionService.refreshScoutLog(this)
+                        },
+                        scoutTopics = scoutTopics,
+                        scoutPcSummary = scoutPcSummary,
+                        onScanScoutNow = {
+                            BridgeConnectionService.scanScoutNow(this)
+                        },
+                        onScoutTopicAction = { action, id, name ->
+                            BridgeConnectionService.scoutTopicAction(this, action, id, name)
                         },
                         needsCallReadinessFix = needsFix,
                         updateState = updateState,

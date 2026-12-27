@@ -430,6 +430,8 @@ class BridgeServer:
                     and _cfg_get(self.config, "edition", default="agy") != "agystorm",
             "activityLevel": _cfg_get(self.config, "scout_activity_level", "scoutActivityLevel", "medium") or "medium",
             "monitoringPower": _cfg_get(self.config, "scout_monitoring_power", "scoutMonitoringPower", "medium") or "medium",
+            "pcScanEnabled": bool(_cfg_get(self.config, "scout_pc_scan_enabled", "scoutPcScanEnabled", True)),
+            "newsEnabled": bool(_cfg_get(self.config, "scout_news_enabled", "scoutNewsEnabled", True)),
         }
 
     def _scout_activity(self):
@@ -650,6 +652,8 @@ class BridgeServer:
             "scoutDeepModel": _cfg_get(self.config, "scout_deep_model", "scoutDeepModel", "gemini-helium-xhigh"),
             "scoutActivityLevel": _cfg_get(self.config, "scout_activity_level", "scoutActivityLevel", "medium") or "medium",
             "scoutMonitoringPower": _cfg_get(self.config, "scout_monitoring_power", "scoutMonitoringPower", "medium") or "medium",
+            "scoutPcScanEnabled": bool(_cfg_get(self.config, "scout_pc_scan_enabled", "scoutPcScanEnabled", True)),
+            "scoutNewsEnabled": bool(_cfg_get(self.config, "scout_news_enabled", "scoutNewsEnabled", True)),
             "callModel": _cfg_get(self.config, "call_model", "callModel", ""),
             "chatModel": _cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low"),
             "voiceModel": _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low"),
@@ -1746,6 +1750,8 @@ class BridgeServer:
             ("disableXhigh", "disable_xhigh"),
             ("cpuOnly", "cpu_only"),
             ("enableSileroGate", "enable_silero_gate"),
+            ("scoutPcScanEnabled", "scout_pc_scan_enabled"),
+            ("scoutNewsEnabled", "scout_news_enabled"),
         ]
         for camel, snake in bool_map:
             val = data.get(camel) if camel in data else data.get(snake)
@@ -1850,10 +1856,13 @@ class BridgeServer:
             except Exception:
                 pass
 
-        if "scout_activity_level" in changed_keys or "scout_monitoring_power" in changed_keys:
+        if any(k in changed_keys for k in ("scout_activity_level", "scout_monitoring_power", "scout_pc_scan_enabled", "scout_news_enabled")):
             try:
-                scan_s = self.scout._monitoring_profile()["scanSeconds"]
-                self.scout.next_scan = min(self.scout.next_scan, time.time() + scan_s) if self.scout.next_scan else 0
+                mp = self.scout._monitoring_profile()
+                now_t = time.time()
+                self.scout.next_scan = min(self.scout.next_scan, now_t + mp["scanSeconds"]) if self.scout.next_scan else 0
+                self.scout.next_pc_scan = min(self.scout.next_pc_scan, now_t + mp["pcScanSeconds"]) if self.scout.next_pc_scan else 0
+                self.scout.next_news_scan = min(self.scout.next_news_scan, now_t + mp["newsScanSeconds"]) if self.scout.next_news_scan else 0
                 self.scout.wake.set()
                 act_lvl = self.scout._activity_level()
                 mon_lvl = self.scout._monitoring_power()
@@ -1862,7 +1871,7 @@ class BridgeServer:
                     loop.create_task(
                         self.scout.record_log(
                             "lifecycle",
-                            f"Levels updated: activity={act_lvl}, monitoring={mon_lvl}",
+                            f"Scout settings updated: activity={act_lvl}, monitoring={mon_lvl}",
                             status="info",
                         )
                     )
@@ -1886,6 +1895,9 @@ class BridgeServer:
             Route("/api/history", self._route_history, methods=["GET"]),
             Route("/api/history/clear", self._route_history_clear, methods=["POST"]),
             Route("/api/scout/log", self._route_scout_log, methods=["GET"]),
+            Route("/api/scout/scan", self._route_scout_scan, methods=["POST"]),
+            Route("/api/scout/topics", self._route_scout_topics, methods=["GET", "POST"]),
+            Route("/api/scout/topics/{topic_id}", self._route_scout_topic_action, methods=["POST"]),
             Route("/api/scout/delegations/{delegation_id}/approve", self._route_scout_delegation_approve, methods=["POST"]),
             Route("/api/scout/delegations/{delegation_id}/reject", self._route_scout_delegation_reject, methods=["POST"]),
             Route("/api/agy-models", self._route_agy_models, methods=["GET"]),
@@ -2025,6 +2037,43 @@ class BridgeServer:
         body = await self._json_body(request)
         by = str(body.get("by") or "api")[:40]
         res = await self.scout.reject_delegation(did, rejected_by=by)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+    async def _route_scout_scan(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not self._module_enabled("agyScout"):
+            return JSONResponse({"ok": False, "error": "AgyScout disabled"}, status_code=403)
+        self.scout.request_full_scan()
+        await self.scout.record_log("pc", "Manual full scan requested via API", status="info")
+        return JSONResponse({"ok": True, "status": self.scout.status()})
+
+    async def _route_scout_topics(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if request.method == "POST":
+            body = await self._json_body(request)
+            name = str(body.get("name") or "").strip()
+            query = str(body.get("query") or name).strip()
+            rec = await self.scout.add_user_topic(name, query=query)
+            if not rec:
+                return JSONResponse({"ok": False, "error": "Invalid topic or limit reached"}, status_code=400)
+            return JSONResponse({"ok": True, "topic": rec, "topics": self.scout.get_topics()})
+        return JSONResponse({
+            "ok": True,
+            "topics": self.scout.get_topics(),
+            "pendingTopics": self.scout.pending_topic_count(),
+            "newsDigest": self.scout.news_digest[:8],
+        })
+
+    async def _route_scout_topic_action(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        tid = str(request.path_params.get("topic_id") or "").strip()
+        body = await self._json_body(request)
+        action = str(body.get("action") or "").strip()
+        by = str(body.get("by") or "api")[:40]
+        res = await self.scout.set_topic_status(tid, action, by=by)
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
     async def _route_test_chain(self, request: Request) -> Response:
@@ -3363,6 +3412,27 @@ class BridgeServer:
                 res = {"ok": False, "error": "Invalid decision"}
             if not res.get("ok"):
                 await conn.send_json({"type": "scout_error", "message": str(res.get("error") or "Error")})
+            return
+        if mtype == "scout_scan_now":
+            if not self._scout_visible(conn.client_type):
+                await conn.send_json({"type": "scout_error", "message": "AgyScout disabled"})
+                return
+            self.scout.request_full_scan()
+            await self.scout.record_log("pc", f"Manual full scan requested by {conn.client_type}", status="info")
+            return
+        if mtype == "scout_topic_action":
+            if not self._scout_visible(conn.client_type):
+                await conn.send_json({"type": "scout_error", "message": "AgyScout disabled"})
+                return
+            act = str(data.get("action") or "").strip().lower()
+            if act == "add":
+                rec = await self.scout.add_user_topic(str(data.get("name") or ""), query=str(data.get("query") or ""))
+                if not rec:
+                    await conn.send_json({"type": "scout_error", "message": "Invalid topic"})
+            else:
+                res = await self.scout.set_topic_status(str(data.get("id") or ""), act, by=conn.client_type)
+                if not res.get("ok"):
+                    await conn.send_json({"type": "scout_error", "message": str(res.get("error") or "Error")})
             return
         if mtype == "ping":
             await conn.send_json({"type": "pong", "ts": _now_ms()})

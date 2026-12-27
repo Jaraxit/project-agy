@@ -6,7 +6,16 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ## [2.4.0beta2] - 2026-12-27
 
-### Added — AgyScout Action Log & Explicit-Approval Delegation to Antigravity
+### Added — AgyScout Whole-PC Radar, Opt-In Topic Subscriptions & Audit Log
+- **Modular Read-Only Whole-PC Scanners (`bridge/scout_scanners.py`, `bridge/scout.py`):**
+  - `scan_system_health`: CPU, RAM, fixed-disk free space, top RAM consumers (name + MB only), and alerts.
+  - `scan_storage_hotspots`: bounded read-only measurement of temp/cache directories and large files (> 250 MB) — **never deletes anything**.
+  - `scan_registry_and_startup`: strictly `KEY_READ` Windows Registry audit for orphaned `Uninstall` entries (already-removed apps), broken `Run` startup targets, and installed app names — **never writes to the Registry**.
+  - `scan_environment_signals`: top-level folder and recent download filenames (redacted, zero file contents read).
+- **Consent-Gated Topic & News Subscriptions (`topics` + Google News RSS):**
+  - `AgyScout` infers broad relevant topics from general PC/project/activity signals and **always asks consent first** (`proposed` → `Track` / `No` buttons or `/topic allow <id>` / `/topic mute <id>`).
+  - External HTTPS RSS feeds are fetched **only** for `approved` topics with headline deduplication and per-source toggles (`scoutPcScanEnabled`, `scoutNewsEnabled`) + manual **Scan PC now** (`/scan`, `POST /api/scout/scan`, WS `scout_scan_now`).
+  - Added PC Radar summary strip, Topic Subscriptions card, and extended log filter chips (`PC`, `Disk`, `Registry`, `News`, `GitHub`, `Model`, `Tasks`, `Delegate`, `Error`) in both **AgyHub** and **AgyPhone**.
 - **Persistent, Live-Streaming AgyScout Audit Log (`bridge/scout.py`, `bridge/server.py`, `AgyHub`, `AgyPhone`):**
   - Records every `lifecycle`, `scan` (repo, commit SHAs/titles, issue/PR refs, latency, or HTTP error), `context`, `model` (pass, escalation, elapsed ms, failures), `reply`, `skip`, `task`, `chat`, `error`, and `delegate` event in `data/scout.json` (`auditLog`, capped at 300 entries, every text field redacted through `excerpt()`).
   - Streams live entries over WebSocket (`scout_log`) and exposes authenticated `GET /api/scout/log?limit=200`.

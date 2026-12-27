@@ -41,6 +41,8 @@ import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.PrefsStore
 import com.agyphone.app.data.ScoutDelegation
 import com.agyphone.app.data.ScoutLogEntry
+import com.agyphone.app.data.ScoutPcSummary
+import com.agyphone.app.data.ScoutTopic
 import com.agyphone.app.data.TranscriptLine
 import com.agyphone.app.data.VoiceOption
 import com.agyphone.app.ui.IncomingCallActivity
@@ -85,6 +87,8 @@ class BridgeConnectionService : Service() {
         private const val CMD_TEST_CALL = "cmd_test_call"
         private const val CMD_SCOUT_DECISION = "cmd_scout_decision"
         private const val CMD_SCOUT_REFRESH_LOG = "cmd_scout_refresh_log"
+        private const val CMD_SCOUT_SCAN_NOW = "cmd_scout_scan_now"
+        private const val CMD_SCOUT_TOPIC_ACTION = "cmd_scout_topic_action"
 
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -182,6 +186,15 @@ class BridgeConnectionService : Service() {
             }
 
         fun refreshScoutLog(context: Context) = sendCommand(context, CMD_SCOUT_REFRESH_LOG)
+
+        fun scanScoutNow(context: Context) = sendCommand(context, CMD_SCOUT_SCAN_NOW)
+
+        fun scoutTopicAction(context: Context, action: String, topicId: String = "", name: String = "") =
+            sendCommand(context, CMD_SCOUT_TOPIC_ACTION) {
+                putExtra("topicAction", action)
+                putExtra("topicId", topicId)
+                putExtra("topicName", name)
+            }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -394,6 +407,37 @@ class BridgeConnectionService : Service() {
             }
             CMD_SCOUT_REFRESH_LOG -> {
                 httpExecutor.execute { refreshScoutLogHttp() }
+            }
+            CMD_SCOUT_SCAN_NOW -> {
+                val sent = sendWsJson(JSONObject().put("type", "scout_scan_now"))
+                if (!sent) {
+                    val host = BridgeRepository.activeHost.value.ifBlank { prefsStore.load().serverUrl }
+                    val tok = prefsStore.load().pairingToken
+                    if (host.isNotBlank() && tok.isNotBlank()) {
+                        httpExecutor.execute {
+                            runCatching {
+                                val base = if (host.startsWith("http", true)) host.trimEnd('/') else "http://${host.trimEnd('/')}"
+                                val req = Request.Builder()
+                                    .url("$base/api/scout/scan")
+                                    .addHeader("Authorization", "Bearer $tok")
+                                    .post(ByteArray(0).toRequestBody(null))
+                                    .build()
+                                pollHttpClient.newCall(req).execute().close()
+                            }
+                        }
+                    }
+                }
+            }
+            CMD_SCOUT_TOPIC_ACTION -> {
+                val act = intent.getStringExtra("topicAction").orEmpty().trim()
+                val tid = intent.getStringExtra("topicId").orEmpty().trim()
+                val nm = intent.getStringExtra("topicName").orEmpty().trim()
+                if (act.isNotEmpty()) {
+                    val payload = JSONObject().put("type", "scout_topic_action").put("action", act)
+                    if (tid.isNotEmpty()) payload.put("id", tid)
+                    if (nm.isNotEmpty()) payload.put("name", nm)
+                    sendWsJson(payload)
+                }
             }
             CMD_CALL_START -> {
                 val target = intent.getStringExtra("target")?.takeIf { it.isNotBlank() }
@@ -1982,6 +2026,39 @@ class BridgeConnectionService : Service() {
                 val rows = (0 until arr.length()).mapNotNull { parseScoutDelegation(arr.optJSONObject(it)) }
                 BridgeRepository.setScoutDelegations(rows)
             }
+            scout.optJSONArray("topics")?.let { arr ->
+                val rows = (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val id = o.optString("id").ifBlank { return@mapNotNull null }
+                    ScoutTopic(
+                        id = id,
+                        name = o.optString("name", id),
+                        query = o.optString("query", ""),
+                        reason = o.optString("reason", ""),
+                        source = o.optString("source", "scout"),
+                        status = o.optString("status", "proposed")
+                    )
+                }
+                BridgeRepository.setScoutTopics(rows)
+            }
+            scout.optJSONObject("pcSummary")?.let { pc ->
+                val disks = pc.optJSONArray("disks")
+                val diskTxt = if (disks != null && disks.length() > 0) {
+                    val d0 = disks.optJSONObject(0)
+                    "${d0?.optString("drive")} ${d0?.optDouble("freeGb", 0.0)} GB"
+                } else "—"
+                val ram = if (pc.has("ramPercent") && !pc.isNull("ramPercent")) "${pc.optDouble("ramPercent")}%" else "?"
+                val cpu = if (pc.has("cpuPercent") && !pc.isNull("cpuPercent")) "${pc.optDouble("cpuPercent")}%" else "?"
+                val mb = pc.optDouble("reclaimableCandidateMb", 0.0)
+                val storTxt = if (pc.optLong("lastPcScan", 0L) > 0L) {
+                    val sz = if (mb >= 1024) String.format("%.1f GB", mb / 1024.0) else String.format("%.0f MB", mb)
+                    "$sz · ${pc.optInt("largeFileCount", 0)} big"
+                } else "—"
+                val regTxt = if (pc.optLong("lastPcScan", 0L) > 0L) {
+                    "${pc.optInt("orphanedRegistryCount", 0)} / ${pc.optInt("brokenStartupCount", 0)}"
+                } else "—"
+                BridgeRepository.setScoutPcSummary(ScoutPcSummary(diskTxt, "$ram / $cpu", storTxt, regTxt))
+            }
         }
         val pendingCount = scout?.optInt("pendingDelegations", 0)
             ?: BridgeRepository.scoutDelegations.value.count { it.status == "pending" }
@@ -2009,7 +2086,10 @@ class BridgeConnectionService : Service() {
                 val body = res.body?.string().orEmpty()
                 if (body.isBlank()) return
                 val json = JSONObject(body)
-                applyScoutSnapshot(json)
+                applyScoutSnapshot(json.optJSONObject("status") ?: json)
+                json.optJSONArray("logs")?.let { arr ->
+                    BridgeRepository.setScoutLogs((0 until arr.length()).mapNotNull { parseScoutLogEntry(arr.optJSONObject(it)) })
+                }
             }
         }
     }

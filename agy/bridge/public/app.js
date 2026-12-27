@@ -31,11 +31,27 @@
       scout_del_hint: "Запускается только после явного нажатия «Разрешить».",
       scout_log_title: "Лог действий AgyScout",
       scout_f_all: "Все",
-      scout_f_scan: "Сканы",
+      scout_f_pc: "ПК",
+      scout_f_storage: "Диск",
+      scout_f_reg: "Реестр",
+      scout_f_news: "Новости",
+      scout_f_scan: "GitHub",
       scout_f_model: "Модель",
       scout_f_task: "Задачи",
       scout_f_delegate: "Делегирование",
       scout_f_error: "Ошибки",
+      sr_disk: "Диск",
+      sr_ram: "RAM / CPU",
+      sr_cache: "Кэш / мусор",
+      sr_reg: "Реестр / автозапуск",
+      sr_topics: "Темы",
+      sr_tgl_pc: "Анализ ПК",
+      sr_tgl_news: "Новости по темам",
+      sr_scan_now: "Сканировать ПК",
+      scout_topics_title: "Подписки на темы",
+      scout_topics_hint: "Scout сначала спрашивает разрешение и читает новости только по одобренным темам.",
+      scout_topic_ph: "Добавить тему...",
+      btn_add_short: "+",
       scout_act_lbl: "Активность сообщений",
       scout_act_low: "Тихий",
       scout_act_med: "Обычный",
@@ -237,11 +253,27 @@
       scout_del_hint: "Runs only after you explicitly click Approve.",
       scout_log_title: "AgyScout Activity Log",
       scout_f_all: "All",
-      scout_f_scan: "Scans",
+      scout_f_pc: "PC",
+      scout_f_storage: "Storage",
+      scout_f_reg: "Registry",
+      scout_f_news: "News",
+      scout_f_scan: "GitHub",
       scout_f_model: "Model",
       scout_f_task: "Tasks",
       scout_f_delegate: "Delegation",
       scout_f_error: "Errors",
+      sr_disk: "Disk",
+      sr_ram: "RAM / CPU",
+      sr_cache: "Cache / temp",
+      sr_reg: "Registry / startup",
+      sr_topics: "Topics",
+      sr_tgl_pc: "PC audit",
+      sr_tgl_news: "Topic news",
+      sr_scan_now: "Scan PC now",
+      scout_topics_title: "Topic subscriptions",
+      scout_topics_hint: "Scout asks permission first and only fetches news for approved topics.",
+      scout_topic_ph: "Add topic...",
+      btn_add_short: "+",
       scout_act_lbl: "Message activity",
       scout_act_low: "Quiet",
       scout_act_med: "Balanced",
@@ -683,6 +715,157 @@
     if (sb) sb.textContent = scanBadgeMap[mon];
   }
 
+  window.triggerScoutScan = async function () {
+    const en = uiLang === "en";
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "scout_scan_now" }));
+      showToast(en ? "Full PC + GitHub + topics scan started" : "Запущено полное сканирование ПК, GitHub и тем");
+      return;
+    }
+    try {
+      const headers = {};
+      const tok = urlToken || statusData?.pairingToken || "";
+      if (tok) headers.Authorization = "Bearer " + tok;
+      await fetch("/api/scout/scan", { method: "POST", headers });
+      showToast(en ? "Scan started" : "Сканирование запущено");
+    } catch {}
+  };
+
+  window.toggleScoutSource = function (field, enabled) {
+    if (!["scoutPcScanEnabled", "scoutNewsEnabled"].includes(field)) return;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "update_settings", [field]: Boolean(enabled) }));
+    }
+  };
+
+  window.addScoutTopic = async function () {
+    const inp = document.getElementById("scoutTopicInput");
+    const name = String(inp?.value || "").trim();
+    if (!name) return;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "scout_topic_action", action: "add", name }));
+      inp.value = "";
+      return;
+    }
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const tok = urlToken || statusData?.pairingToken || "";
+      if (tok) headers.Authorization = "Bearer " + tok;
+      await fetch("/api/scout/topics", { method: "POST", headers, body: JSON.stringify({ name }) });
+      inp.value = "";
+      window.refreshScoutLog();
+    } catch {}
+  };
+
+  window.scoutTopicAction = async function (id, action) {
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "scout_topic_action", id, action }));
+      return;
+    }
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const tok = urlToken || statusData?.pairingToken || "";
+      if (tok) headers.Authorization = "Bearer " + tok;
+      await fetch(`/api/scout/topics/${encodeURIComponent(id)}`, { method: "POST", headers, body: JSON.stringify({ action }) });
+      window.refreshScoutLog();
+    } catch {}
+  };
+
+  function renderScoutPcAndTopics(info) {
+    const en = uiLang === "en";
+    const pc = info?.pcSummary || {};
+    const disks = Array.isArray(pc.disks) ? pc.disks : [];
+    const srDisk = document.getElementById("srDisk");
+    const srRam = document.getElementById("srRam");
+    const srCache = document.getElementById("srCache");
+    const srReg = document.getElementById("srReg");
+    const srTopics = document.getElementById("srTopics");
+    const pcTgl = document.getElementById("scoutPcToggle");
+    const newsTgl = document.getElementById("scoutNewsToggle");
+    if (pcTgl && typeof info?.pcScanEnabled === "boolean") pcTgl.checked = info.pcScanEnabled;
+    if (newsTgl && typeof info?.newsEnabled === "boolean") newsTgl.checked = info.newsEnabled;
+    if (srDisk) srDisk.textContent = disks.length ? `${disks[0].drive} ${disks[0].freeGb} GB free` : "—";
+    if (srRam) srRam.textContent = (pc.ramPercent != null || pc.cpuPercent != null) ? `${pc.ramPercent ?? "?"}% / ${pc.cpuPercent ?? "?"}%` : "—";
+    if (srCache) {
+      const mb = Number(pc.reclaimableCandidateMb || 0);
+      const sz = mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(0)} MB`;
+      srCache.textContent = pc.lastPcScan ? `${sz} · ${pc.largeFileCount || 0} big` : "—";
+    }
+    if (srReg) srReg.textContent = pc.lastPcScan ? `${pc.orphanedRegistryCount || 0} / ${pc.brokenStartupCount || 0}` : "—";
+    const topics = Array.isArray(info?.topics) ? info.topics : [];
+    const pendingT = topics.filter((t) => t.status === "proposed").length;
+    const approvedT = topics.filter((t) => t.status === "approved").length;
+    if (srTopics) srTopics.textContent = pendingT ? `${approvedT} (+${pendingT}?)` : String(approvedT);
+
+    const badge = document.getElementById("scoutTopicsBadge");
+    if (badge) badge.textContent = pendingT ? `${pendingT}?` : String(approvedT);
+    const tabBadge = document.getElementById("scoutPendingBadge");
+    const pendingD = Array.isArray(info?.delegations) ? info.delegations.filter((d) => d.status === "pending").length : 0;
+    const totalPending = pendingD + pendingT;
+    if (tabBadge) {
+      tabBadge.hidden = totalPending === 0;
+      tabBadge.textContent = totalPending ? `!${totalPending}` : "";
+    }
+
+    const list = document.getElementById("scoutTopics");
+    if (!list) return;
+    list.replaceChildren();
+    const stLbl = en
+      ? { proposed: "Ask permission", approved: "Tracking", muted: "Muted" }
+      : { proposed: "Ждёт согласия", approved: "Отслеживаю", muted: "На паузе" };
+    for (const tp of topics.slice().sort((a, b) => (a.status === "proposed" ? -1 : b.status === "proposed" ? 1 : 0))) {
+      const card = document.createElement("div");
+      card.className = `scout-topic-item ${tp.status || "proposed"}`;
+      const head = document.createElement("div");
+      head.className = "scout-del-head";
+      const nm = document.createElement("strong");
+      nm.className = "small";
+      nm.textContent = tp.name || tp.query;
+      const st = document.createElement("span");
+      st.className = "badge";
+      st.textContent = stLbl[tp.status] || tp.status;
+      head.append(nm, st);
+      card.append(head);
+      if (tp.reason && tp.source !== "user") {
+        const rs = document.createElement("div");
+        rs.className = "muted small";
+        rs.textContent = tp.reason;
+        card.append(rs);
+      }
+      const actions = document.createElement("div");
+      actions.className = "row";
+      if (tp.status === "proposed") {
+        const okBtn = document.createElement("button");
+        okBtn.type = "button"; okBtn.className = "btn success small-btn";
+        okBtn.textContent = en ? "Track" : "Отслеживать";
+        okBtn.onclick = () => window.scoutTopicAction(tp.id, "approve");
+        const noBtn = document.createElement("button");
+        noBtn.type = "button"; noBtn.className = "btn ghost small-btn";
+        noBtn.textContent = en ? "No" : "Не надо";
+        noBtn.onclick = () => window.scoutTopicAction(tp.id, "mute");
+        actions.append(okBtn, noBtn);
+      } else {
+        const tglBtn = document.createElement("button");
+        tglBtn.type = "button"; tglBtn.className = "btn ghost small-btn";
+        tglBtn.textContent = tp.status === "approved" ? (en ? "Mute" : "Пауза") : (en ? "Resume" : "Включить");
+        tglBtn.onclick = () => window.scoutTopicAction(tp.id, tp.status === "approved" ? "mute" : "approve");
+        const delBtn = document.createElement("button");
+        delBtn.type = "button"; delBtn.className = "btn danger small-btn";
+        delBtn.textContent = en ? "Remove" : "Удалить";
+        delBtn.onclick = () => window.scoutTopicAction(tp.id, "delete");
+        actions.append(tglBtn, delBtn);
+      }
+      card.append(actions);
+      list.append(card);
+    }
+    if (!list.childElementCount) {
+      const empty = document.createElement("div");
+      empty.className = "muted small";
+      empty.textContent = en ? "No topics yet — Scout will ask before tracking any." : "Тем пока нет — Scout сначала спросит разрешение.";
+      list.append(empty);
+    }
+  }
+
   function renderScout(info) {
     scoutInfo = info || {};
     const el = (id) => document.getElementById(id);
@@ -698,6 +881,7 @@
     }
     renderScoutLog();
     renderScoutDelegations(info.delegations || []);
+    renderScoutPcAndTopics(scoutInfo);
     const list = el("scoutTasks");
     list.replaceChildren();
     for (const job of info.tasks || []) {

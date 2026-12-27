@@ -278,6 +278,8 @@ class BridgeRoundTrip(unittest.TestCase):
                 await receive(hub, "pending_queue_updated")
 
         with patch("bridge.scout.github_snapshot", return_value={}), \
+                patch("bridge.scout.AgyScout.scan_pc", new_callable=AsyncMock), \
+                patch("bridge.scout.AgyScout.scan_news", new_callable=AsyncMock), \
                 patch("bridge.scout.run_agy_prompt", side_effect=lambda **kw: answer(message="ok")), \
                 patch("core.power_tools.pc_toast", return_value={"ok": True}) as toast, \
                 patch("core.prompt_builder.default_gemini_md_path", return_value=Path(self.tmp.name)/"no.md"):
@@ -386,3 +388,86 @@ class BridgeRoundTrip(unittest.TestCase):
             await s.step("scan", "scan", "check")
             self.assertEqual(s.history[-1]["text"], "new note")
         asyncio.run(check_suppress())
+
+    def test_pc_scanners_and_opt_in_topics(self):
+        from io import BytesIO
+        from bridge import scout_scanners as scanners
+        async def _run():
+            # Storage scanner measures temp/downloads read-only without touching files
+            fake_home = Path(self.tmp.name) / "home"
+            dl = fake_home / "Downloads"
+            dl.mkdir(parents=True)
+            big = dl / "installer.bin"
+            big.write_bytes(b"x" * (12 * 1024 * 1024))
+            stor = scanners.scan_storage_hotspots(home=fake_home, budget_seconds=2.0)
+            self.assertTrue(any(h["kind"] == "downloads" for h in stor["hotspots"]))
+            self.assertTrue(big.exists())
+            env = scanners.scan_environment_signals(home=fake_home)
+            self.assertIn("installer.bin", env["recentDownloads"])
+
+            # RSS fetcher strictly ignores proposed and muted topics
+            rss = b"""<rss><channel><item><title>Sample update</title><link>https://example.com/1</link><pubDate>Sun, 27 Dec 2026 10:00:00 GMT</pubDate><source>Example</source></item></channel></rss>"""
+            called_urls = []
+            def fake_open(req, timeout=10, context=None):
+                called_urls.append(req.full_url)
+                return BytesIO(rss)
+            topics = [
+                {"id": "1", "name": "Pending Topic", "query": "pending", "status": "proposed"},
+                {"id": "2", "name": "Muted Topic", "query": "muted", "status": "muted"},
+                {"id": "3", "name": "Approved Topic", "query": "python release", "status": "approved"},
+            ]
+            res = scanners.fetch_topic_updates(topics, lang="en", urlopen_fn=fake_open)
+            self.assertEqual(len(res), 1)
+            self.assertEqual(len(called_urls), 1)
+            self.assertIn("python+release", called_urls[0])
+            self.assertEqual(res[0]["items"][0]["title"], "Sample update")
+
+            # Scout proposes topic -> waits for consent -> approves -> fetches & deduplicates
+            s = AgyScout(
+                Path(self.tmp.name) / "sc_topics",
+                lambda: {
+                    "repo": "", "lang": "en", "token": "", "exe": "",
+                    "primary": "m1", "deep": "m2", "high": False,
+                    "pcScanEnabled": True, "newsEnabled": True,
+                },
+                lambda: [],
+                AsyncMock(),
+                AsyncMock(),
+            )
+            s.think = AsyncMock(return_value={
+                "message": "Found storage note",
+                "done": False,
+                "topicProposals": [{"name": "Test Topic", "query": "test topic", "reason": "Seen in workspace"}],
+            })
+            await s.step("scan", "scan", "check")
+            self.assertEqual(s.pending_topic_count(), 1)
+            tid = s.get_topics()[0]["id"]
+            with patch("bridge.scout_scanners.fetch_topic_updates") as fetch_mock:
+                await s.scan_news()
+                fetch_mock.assert_not_called()
+            await s.set_topic_status(tid, "approve", by="dashboard")
+            self.assertEqual(s.pending_topic_count(), 0)
+            with patch("bridge.scout_scanners.fetch_topic_updates", return_value=[{
+                "topicId": tid, "topicName": "Test Topic", "status": "ok",
+                "items": [{"id": "abc1", "title": "Headline 1", "publisher": "Pub", "publishedAt": "", "url": "https://example.com"}],
+            }]):
+                await s.scan_news()
+                self.assertEqual(s.news_digest[0]["newCount"], 1)
+                await s.scan_news()
+                self.assertEqual(s.news_digest[0]["newCount"], 0)
+        asyncio.run(_run())
+        # REST topics + scan endpoints
+        code, tlist = self._req("/api/scout/topics")
+        self.assertEqual(code, 200)
+        self.assertTrue(tlist["ok"])
+        code2, added = self._req("/api/scout/topics", "POST", {"name": "Custom Topic"})
+        self.assertEqual(code2, 200)
+        ctid = added["topic"]["id"]
+        code3, muted = self._req(f"/api/scout/topics/{ctid}", "POST", {"action": "mute"})
+        self.assertEqual(code3, 200)
+        self.assertEqual(muted["status"], "muted")
+        self._req("/api/modules", "POST", {"modules": {"agyScout": True}})
+        code4, sc_res = self._req("/api/scout/scan", "POST", {})
+        self.assertEqual(code4, 200)
+        self.assertTrue(sc_res["ok"])
+        self._req("/api/modules", "POST", {"modules": {"agyScout": False}})

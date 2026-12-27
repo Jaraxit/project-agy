@@ -112,6 +112,8 @@ import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.PendingImage
 import com.agyphone.app.data.ScoutDelegation
 import com.agyphone.app.data.ScoutLogEntry
+import com.agyphone.app.data.ScoutPcSummary
+import com.agyphone.app.data.ScoutTopic
 import com.agyphone.app.data.ServerRuntimeSettings
 import com.agyphone.app.data.UpdateState
 import com.agyphone.app.data.UpdateStatus
@@ -149,6 +151,10 @@ fun ChatScreen(
     scoutDelegations: List<ScoutDelegation> = emptyList(),
     onDecideScoutDelegation: (String, Boolean) -> Unit = { _, _ -> },
     onRefreshScoutLog: () -> Unit = {},
+    scoutTopics: List<ScoutTopic> = emptyList(),
+    scoutPcSummary: ScoutPcSummary = ScoutPcSummary(),
+    onScanScoutNow: () -> Unit = {},
+    onScoutTopicAction: (String, String, String) -> Unit = { _, _, _ -> },
     needsCallReadinessFix: Boolean,
     updateState: UpdateState,
     onInstallUpdate: () -> Unit,
@@ -170,9 +176,14 @@ fun ChatScreen(
     var showClearDialog by remember { mutableStateOf(false) }
     var showScoutLogDialog by remember { mutableStateOf(false) }
     var showScoutRequestsDialog by remember { mutableStateOf(false) }
+    var showScoutTopicsDialog by remember { mutableStateOf(false) }
+    var newTopicText by remember { mutableStateOf("") }
     var scoutLogFilter by remember { mutableStateOf("all") }
     val pendingDelegations = remember(scoutDelegations) {
         scoutDelegations.filter { it.status == "pending" }
+    }
+    val proposedTopics = remember(scoutTopics) {
+        scoutTopics.filter { it.status == "proposed" }
     }
     val listState = rememberLazyListState()
     val visibleMessages = remember(messages, scout, runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled) {
@@ -304,6 +315,18 @@ fun ChatScreen(
                     modifier = Modifier.clickable { inputText = "/task " + inputText.removePrefix("/task ") }.padding(vertical = 8.dp))
                 Text(s.scoutDelegateChip, color = WarnAmber, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.clickable { inputText = "/delegate " + inputText.removePrefix("/delegate ") }.padding(vertical = 8.dp))
+                Text(s.scoutScanBtn, color = CallGreen, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { onScanScoutNow() }.padding(vertical = 8.dp))
+                Text(
+                    s.scoutTopicsBtn(proposedTopics.size),
+                    color = if (proposedTopics.isNotEmpty()) WarnAmber else targetAccent,
+                    fontSize = 13.sp,
+                    fontWeight = if (proposedTopics.isNotEmpty()) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.clickable {
+                        onRefreshScoutLog()
+                        showScoutTopicsDialog = true
+                    }.padding(vertical = 8.dp)
+                )
                 Text(s.scoutLogBtn, color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable {
                         onRefreshScoutLog()
@@ -850,7 +873,11 @@ fun ChatScreen(
                     ) {
                         val chips = listOf(
                             "all" to (if (en) "All" else "Все"),
-                            "scan" to (if (en) "Scan" else "Сканы"),
+                            "pc" to (if (en) "PC" else "ПК"),
+                            "storage" to (if (en) "Disk" else "Диск"),
+                            "registry" to (if (en) "Registry" else "Реестр"),
+                            "news" to (if (en) "News" else "Новости"),
+                            "scan" to "GitHub",
                             "model" to (if (en) "Model" else "Модель"),
                             "task" to (if (en) "Task" else "Задачи"),
                             "delegate" to (if (en) "Delegate" else "Делег."),
@@ -1002,6 +1029,111 @@ fun ChatScreen(
             confirmButton = {
                 TextButton(onClick = { showScoutRequestsDialog = false }) {
                     Text(s.closeBtn, color = targetAccent)
+                }
+            }
+        )
+    }
+
+    if (showScoutTopicsDialog) {
+        val en = s.langCode == "en"
+        val ordered = remember(scoutTopics) {
+            scoutTopics.sortedWith(compareBy<ScoutTopic> { if (it.status == "proposed") 0 else if (it.status == "approved") 1 else 2 })
+        }
+        AlertDialog(
+            onDismissRequest = { showScoutTopicsDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text(s.scoutTopicsTitle, color = TextPrimary, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        color = SurfaceDark,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${if (en) "Disk" else "Диск"}: ${scoutPcSummary.diskText.ifBlank { "—" }} · RAM/CPU: ${scoutPcSummary.ramCpuText.ifBlank { "—" }}", color = TextPrimary, fontSize = 11.sp)
+                            Text("${if (en) "Cache" else "Кэш"}: ${scoutPcSummary.storageText.ifBlank { "—" }} · ${if (en) "Reg/Startup" else "Реестр/авто"}: ${scoutPcSummary.registryText.ifBlank { "—" }}", color = TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+                    Text(s.scoutTopicsHint, color = TextSecondary, fontSize = 11.5.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = newTopicText,
+                            onValueChange = { newTopicText = it },
+                            singleLine = true,
+                            placeholder = { Text(if (en) "Add topic..." else "Добавить тему...", fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = targetAccent,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            )
+                        )
+                        Button(
+                            onClick = {
+                                val nm = newTopicText.trim()
+                                if (nm.isNotEmpty()) {
+                                    onScoutTopicAction("add", "", nm)
+                                    newTopicText = ""
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = targetAccent, contentColor = Color(0xFF041B0B))
+                        ) { Text("+") }
+                    }
+                    if (ordered.isEmpty()) {
+                        Text(s.scoutTopicsEmpty, color = TextSecondary, fontSize = 12.sp)
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().height(230.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ordered.forEach { tp ->
+                                val tint = when (tp.status) {
+                                    "proposed" -> WarnAmber
+                                    "approved" -> CallGreen
+                                    else -> BorderSubtle
+                                }
+                                Surface(
+                                    color = SurfaceDark,
+                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, tint.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("${tp.name} · ${tp.status}", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        if (tp.reason.isNotBlank() && tp.source != "user") {
+                                            Text(tp.reason, color = TextSecondary, fontSize = 11.sp)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (tp.status != "approved") {
+                                                TextButton(onClick = { onScoutTopicAction("approve", tp.id, "") }) {
+                                                    Text(s.scoutTopicTrackBtn, color = CallGreen, fontSize = 11.5.sp)
+                                                }
+                                            } else {
+                                                TextButton(onClick = { onScoutTopicAction("mute", tp.id, "") }) {
+                                                    Text(s.scoutTopicMuteBtn, color = WarnAmber, fontSize = 11.5.sp)
+                                                }
+                                            }
+                                            TextButton(onClick = { onScoutTopicAction("delete", tp.id, "") }) {
+                                                Text(s.scoutTopicDelBtn, color = HangupRed, fontSize = 11.5.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onScanScoutNow() }) {
+                    Text(s.scoutScanBtn, color = CallGreen)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScoutTopicsDialog = false }) {
+                    Text(s.closeBtn, color = TextSecondary)
                 }
             }
         )
