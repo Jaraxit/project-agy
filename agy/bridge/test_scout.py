@@ -182,6 +182,20 @@ class ScoutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.pending_delegation_count(), 1)
         await s.close()
 
+    def test_resolve_github_token_git_credential_fallback(self):
+        from core import updater
+        fake_val = "gh" + "o_" + "x" * 24
+        with patch.dict("os.environ", {"PROJECT_AGY_GITHUB_TOKEN": "", "GITHUB_TOKEN": "", "GH_TOKEN": ""}, clear=False), \
+                patch("shutil.which", side_effect=lambda name: r"C:\Program Files\Git\cmd\git.exe" if name == "git" else None), \
+                patch("core.updater.subprocess.run", return_value=SimpleNamespace(
+                    returncode=0, stdout=f"protocol=https\nhost=github.com\nusername=u\npassword={fake_val}\n"
+                )) as run_mock:
+            tok, src = updater.resolve_github_token("")
+            self.assertEqual(tok, fake_val)
+            self.assertEqual(src, "git_credential")
+            self.assertIn("credential", run_mock.call_args.args[0])
+            self.assertEqual(run_mock.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+
     def test_older_watched_issue_in_context(self):
         from io import BytesIO
         older = dict(number=123, state="closed", updated_at="today", title="finished")

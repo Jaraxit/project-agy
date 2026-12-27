@@ -27,6 +27,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 - Persisted `data/scout.json` immediately on `scan()` (`self.save()`).
 - Stopped `AgyScout.close()` from writing spurious `"AgyScout stopped"` logs when Scout was never started.
 - Added an actionable HTTP `401`/`404` hint in the Activity Log when a private repo lacks GitHub access.
+- Added non-interactive `git credential fill` (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`) fallback to `core.updater.resolve_github_token()` so detached background `AgyScout` and the updater can read private GitHub repos using an existing Git Credential Manager sign-in even when `gh` is not on system `PATH`.
 - Updated **AgyPhone** to **`2.4.0beta2` (`versionCode = 24`)** and fixed stale `2.2.8` settings footer string.
 
 ## [2.4.0beta1] - 2026-12-27

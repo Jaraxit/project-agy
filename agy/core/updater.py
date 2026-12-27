@@ -74,7 +74,7 @@ def mask_token(token: str) -> str:
 
 
 def resolve_github_token(explicit_token: str = "") -> tuple[str, str]:
-    """Return ``(token, source)`` where source is config|env|gh_cli|none."""
+    """Return ``(token, source)`` where source is config|env|gh_cli|git_credential|none."""
     tok = str(explicit_token or "").strip()
     if tok:
         return tok, "config"
@@ -82,6 +82,7 @@ def resolve_github_token(explicit_token: str = "") -> tuple[str, str]:
         ev = os.environ.get(env_key, "").strip()
         if ev:
             return ev, "env"
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     gh_exe = shutil.which("gh")
     if gh_exe:
         try:
@@ -91,13 +92,35 @@ def resolve_github_token(explicit_token: str = "") -> tuple[str, str]:
                 text=True,
                 timeout=3.5,
                 check=False,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=no_window,
             )
             if proc.returncode == 0:
                 lines = (proc.stdout or "").strip().splitlines()
                 gh_tok = lines[0].strip() if lines else ""
                 if gh_tok:
                     return gh_tok, "gh_cli"
+        except Exception:
+            pass
+    git_exe = shutil.which("git")
+    if git_exe:
+        try:
+            git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+            proc = subprocess.run(
+                [git_exe, "-c", "credential.interactive=never", "credential", "fill"],
+                input="protocol=https\nhost=github.com\n\n",
+                capture_output=True,
+                text=True,
+                timeout=3.5,
+                check=False,
+                env=git_env,
+                creationflags=no_window,
+            )
+            if proc.returncode == 0:
+                for line in (proc.stdout or "").splitlines():
+                    if line.startswith("password="):
+                        git_tok = line.split("=", 1)[1].strip()
+                        if git_tok:
+                            return git_tok, "git_credential"
         except Exception:
             pass
     return "", "none"
