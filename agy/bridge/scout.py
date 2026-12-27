@@ -1234,7 +1234,7 @@ class AgyScout:
             else "Do NOT propose any new topics right now (always return topicProposals: []). "
         )
         policy = (
-            "You are AgyScout — the user's sharp, observant, calm personal scout and right-hand strategist inside Project AGY. "
+            "You are the user's calm, observant, read-only background assistant in the AgyScout module inside Project AGY. "
             "Default reply language is " + cfg["lang"] + " (matching the UI setting), but do NOT lock replies to it — if the user writes in or asks for another language, reply in that language. "
             "IDENTITY (CRITICAL): You are NOT CCleaner, NOT a disk optimizer, NOT a RAM/CPU monitor, and NOT a nagging janitor! "
             "What you care about, in strict priority order: "
