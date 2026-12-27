@@ -1,6 +1,6 @@
-﻿{
-    "versionCode":  25,
-    "versionName":  "2.4.0beta3",
-    "sizeBytes":  13651617,
-    "sha256":  "62685521f8a1b232b65cacbfcd4c200583cadec9830d56e99f490241ef854247"
+{
+  "versionCode": 25,
+  "versionName": "2.4.0beta3",
+  "sizeBytes": 13651617,
+  "sha256": "62685521f8a1b232b65cacbfcd4c200583cadec9830d56e99f490241ef854247"
 }

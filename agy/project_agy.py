@@ -225,7 +225,7 @@ def _try_build_agydive(
             overlay_enabled=overlay_enabled,
         )
         if hasattr(ctrl, "set_language"):
-            ctrl.set_language(cfg.ui_language)
+            ctrl.set_language(str(getattr(cfg, "uiLanguage", None) or getattr(cfg, "ui_language", "ru") or "ru"))
         return ctrl
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"
@@ -1146,7 +1146,7 @@ class ProjectAgyApp:
                         pass
                 if "uiLanguage" in changed and hasattr(self.nevada, "set_language"):
                     try:
-                        self.nevada.set_language(cfg.ui_language)
+                        self.nevada.set_language(str(getattr(cfg, "uiLanguage", None) or getattr(cfg, "ui_language", "ru") or "ru"))
                     except Exception:
                         pass
             finally:
@@ -1154,7 +1154,7 @@ class ProjectAgyApp:
         if self.agydive is not None:
             if "uiLanguage" in changed and hasattr(self.agydive, "set_language"):
                 try:
-                    self.agydive.set_language(cfg.ui_language)
+                    self.agydive.set_language(str(getattr(cfg, "uiLanguage", None) or getattr(cfg, "ui_language", "ru") or "ru"))
                 except Exception:
                     pass
             if "nevadaSilent" in changed and hasattr(self.agydive, "set_silent"):

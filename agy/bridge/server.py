@@ -2403,7 +2403,7 @@ class BridgeServer:
         meta_file = self.apk_path.parent / "apk_meta.json"
         if meta_file.exists():
             try:
-                m = json.loads(meta_file.read_text(encoding="utf-8"))
+                m = json.loads(meta_file.read_text(encoding="utf-8-sig"))
                 if not m.get("sha256") or str(m.get("sha256")).lower() == sha256:
                     version_code = int(m.get("versionCode") or 0)
                     version_name = str(m.get("versionName") or "")
