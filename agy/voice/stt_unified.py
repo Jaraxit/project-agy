@@ -867,23 +867,34 @@ class WhisperTurboStt:
         beam_size: int,
         is_final: bool,
         duration_s: float,
+        unbiased: bool = False,
     ) -> tuple[str, str, float, float, float]:
         lang_arg = None if (not language or language == "auto") else language
         use_beam = max(1, int(beam_size))
-        eff_hotwords = self.hotwords or ""
-        if self.personal_vocab is not None:
-            try:
-                eff_hotwords = self.personal_vocab.merged_hotwords(eff_hotwords)  # type: ignore[attr-defined]
-            except Exception:
-                pass
+        if unbiased:
+            # Wake-word gate MUST be completely unbiased: zero hotwords / initial_prompt
+            # so Whisper cannot hallucinate wake names ("Невада.") out of casual speech/noise.
+            eff_prompt = None
+            eff_hotwords = None
+            eff_no_speech_thr = max(0.55, float(self.no_speech_threshold))
+        else:
+            eff_hotwords = self.hotwords or ""
+            if self.personal_vocab is not None:
+                try:
+                    eff_hotwords = self.personal_vocab.merged_hotwords(eff_hotwords)  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+            eff_prompt = self.initial_prompt or None
+            eff_hotwords = eff_hotwords or None
+            eff_no_speech_thr = self.no_speech_threshold
         kwargs: dict[str, Any] = {
             "language": lang_arg,
             "beam_size": use_beam,
             "vad_filter": False,
             "condition_on_previous_text": False,
-            "no_speech_threshold": self.no_speech_threshold,
-            "initial_prompt": self.initial_prompt or None,
-            "hotwords": eff_hotwords or None,
+            "no_speech_threshold": eff_no_speech_thr,
+            "initial_prompt": eff_prompt,
+            "hotwords": eff_hotwords,
         }
         if is_final:
             kwargs.update({
@@ -913,10 +924,14 @@ class WhisperTurboStt:
         for seg in segs:
             nsp = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
             alp = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
-            if nsp > 0.78:
-                continue
-            if alp < -1.35 and nsp > 0.45:
-                continue
+            if unbiased:
+                if nsp > 0.55 or alp < -1.15:
+                    continue
+            else:
+                if nsp > 0.78:
+                    continue
+                if alp < -1.35 and nsp > 0.45:
+                    continue
             txt = seg.text.strip()
             if txt:
                 parts.append(txt)
@@ -937,6 +952,7 @@ class WhisperTurboStt:
         beam_size: int | None = None,
         is_final: bool = True,
         lang_hint: str | None = None,
+        unbiased: bool = False,
     ) -> TranscriptionResult:
         if self._model is None and not self.load(warmup=True):
             raise RuntimeError(self._last_error or "Whisper STT unavailable")
@@ -984,6 +1000,7 @@ class WhisperTurboStt:
                 beam_size=use_beam,
                 is_final=is_final,
                 duration_s=duration_s,
+                unbiased=unbiased,
             )
             # AgyPhone {ru, uk, en} auto-detect confidence fallback
             if req_lang == "auto" and effective_lang == "auto":
@@ -995,6 +1012,7 @@ class WhisperTurboStt:
                         beam_size=use_beam,
                         is_final=is_final,
                         duration_s=duration_s,
+                        unbiased=unbiased,
                     )
                     detected = fallback
                     prob = max(prob, 0.5)

@@ -177,6 +177,8 @@ def _try_build_voice(cfg: config.ProjectAgyConfig, bus: events.EventBus, logger:
             "voice": cfg.voice_name,
             "rate": cfg.voice_rate,
             "wake_enabled": cfg.wake_enabled,
+            "wake_engine": getattr(cfg, "wake_engine", "gigaam" if low_spec else "whisper"),
+            "wake_actors": tuple(getattr(cfg, "wake_actors", ("nevada",))),
             "silent": cfg.nevada_silent,
             "gaming_mode": cfg.gaming_mode,
             "whisper_device": "cpu" if cpu_only else "auto",

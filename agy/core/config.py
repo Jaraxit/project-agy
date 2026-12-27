@@ -180,6 +180,10 @@ _ALIAS_MAP: dict[str, str] = {
     "autogamingthreshold": "autoGamingThreshold",
     "wake_enabled": "wakeEnabled",
     "wakeenabled": "wakeEnabled",
+    "wake_engine": "wakeEngine",
+    "wakeengine": "wakeEngine",
+    "wake_actors": "wakeActors",
+    "wakeactors": "wakeActors",
     "wake_words": "wakeWords",
     "wakewords": "wakeWords",
     "overlay_enabled": "overlayEnabled",
@@ -263,6 +267,7 @@ _ENV_MAP: dict[str, tuple[str, str]] = {
     "PROJECT_AGY_NEVADA_SILENT": ("nevadaSilent", "bool"),
     "PROJECT_AGY_GAMING_MODE": ("gamingMode", "bool"),
     "PROJECT_AGY_WAKE_ENABLED": ("wakeEnabled", "bool"),
+    "PROJECT_AGY_WAKE_ENGINE": ("wakeEngine", "str"),
     "PROJECT_AGY_WAKE_WORDS": ("wakeWords", "list"),
     "PROJECT_AGY_OVERLAY_ENABLED": ("overlayEnabled", "bool"),
     "PROJECT_AGY_TRAY_ENABLED": ("trayEnabled", "bool"),
@@ -316,6 +321,8 @@ class ProjectAgyConfig:
     autoGamingMode: bool = True
     autoGamingThreshold: int = 60
     wakeEnabled: bool = True
+    wakeEngine: str = "whisper"  # "whisper" (default, unbiased + GigaAM verify) | "gigaam" (CPU-only / AGYstorm)
+    wakeActors: list[str] = field(default_factory=lambda: ["nevada"])
     wakeWords: list[str] = field(default_factory=lambda: list(DEFAULT_WAKE_WORDS))
     overlayEnabled: bool = True
     trayEnabled: bool = True
@@ -397,6 +404,8 @@ class ProjectAgyConfig:
                 "autoGamingMode": bool(self.autoGamingMode),
                 "autoGamingThreshold": int(self.autoGamingThreshold),
                 "wakeEnabled": bool(self.wakeEnabled),
+            "wakeEngine": str(self.wakeEngine or "whisper"),
+            "wakeActors": list(self.wakeActors or ["nevada"]),
                 "wakeWords": list(self.wakeWords),
                 "overlayEnabled": bool(self.overlayEnabled),
                 "trayEnabled": bool(self.trayEnabled),
@@ -526,6 +535,16 @@ class ProjectAgyConfig:
                     coerced = rep or "Jaraxit/project-agy"
                 elif key == "updateGithubToken":
                     coerced = "" if value is None else str(value).strip()
+                elif key == "wakeEngine":
+                    we = str(value or "whisper").strip().lower()
+                    coerced = "gigaam" if we in ("gigaam", "cpu") else "whisper"
+                elif key == "wakeActors":
+                    if isinstance(value, (list, tuple, set)):
+                        cleaned_a = [str(x).strip().lower() for x in value if str(x).strip()]
+                        coerced = cleaned_a or ["nevada"]
+                    else:
+                        raw_a = _parse_list(value, ["nevada"])
+                        coerced = [str(x).strip().lower() for x in raw_a if str(x).strip()] or ["nevada"]
                 elif key == "wakeWords":
                     raw_list = _parse_list(value, DEFAULT_WAKE_WORDS)
                     seen_w: set[str] = set()
@@ -616,6 +635,7 @@ class ProjectAgyConfig:
                 self.enableSileroGate = True
                 self.whisperBeamSize = 1
                 self.sttEngine = "gigaam"
+                self.wakeEngine = "gigaam"
                 self.ttsProvider = "local_piper"
                 self.voiceName = "ru_RU-irina-medium"
                 self.voiceModel = "gemini-helium-low"
@@ -872,6 +892,28 @@ class ProjectAgyConfig:
     @wake_enabled.setter
     def wake_enabled(self, value: Any) -> None:
         self.wakeEnabled = _parse_bool(value, self.wakeEnabled)
+
+    @property
+    def wake_engine(self) -> str:
+        val = str(self.wakeEngine or "whisper").strip().lower()
+        return "gigaam" if val in ("gigaam", "cpu") else "whisper"
+
+    @wake_engine.setter
+    def wake_engine(self, value: Any) -> None:
+        val = str(value or "whisper").strip().lower()
+        self.wakeEngine = "gigaam" if val in ("gigaam", "cpu") else "whisper"
+
+    @property
+    def wake_actors(self) -> list[str]:
+        raw = self.wakeActors if isinstance(self.wakeActors, list) else ["nevada"]
+        cleaned = [str(x).strip().lower() for x in raw if str(x).strip()]
+        return cleaned or ["nevada"]
+
+    @wake_actors.setter
+    def wake_actors(self, value: Any) -> None:
+        if isinstance(value, (list, tuple, set)):
+            cleaned = [str(x).strip().lower() for x in value if str(x).strip()]
+            self.wakeActors = cleaned or ["nevada"]
 
     @property
     def wake_words(self) -> list[str]:

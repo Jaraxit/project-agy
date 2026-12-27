@@ -4,6 +4,24 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.3.4] - 2026-12-27
+
+### Changed & Fixed — Wake-Word False-Positive Elimination
+- **Root Cause Found in Live Logs:** Every false trigger originated from Whisper's biased hotword/prompt rescue echoing bare `"Невада."` on casual background speech (`hotwords="..., Невада, ..."` with no confidence filter), plus `Antigravity` / `AgyDive` being enabled as standalone wake words by default.
+- **Default Wake Actors Restricted to Assistant Name (`voice/engine.py`, `core/config.py`, `project_agy.py`):**
+  - Changed default `wakeActors` / `VoiceConfig.wake_actors` from `("nevada", "antigravity", "agydive")` to **`("nevada",)`** so mentioning **`Antigravity`** or **`AgyDive`** in conversation no longer wakes the microphone (delegation still works via `"Невада, попроси Antigravity ..."` / `"Невада, открой AgyDive"`, and opt-in remains available via `wakeActors` in `data/config.json`).
+  - Synced `core/__init__.py` `__version__` to **`2.3.4`** so startup logs match the release version.
+- **Default Wake-Word Engine Switched to Unbiased `Whisper` (`voice/engine.py`, `voice/stt_unified.py`, `core/config.py`, `project_agy.py`):**
+  - Added `wakeEngine: "whisper"` default for `AGY` (`"gigaam"` for CPU-only `AGYstorm` and Gaming Mode / unloaded Whisper fallback).
+  - Added `unbiased=True` mode to `WhisperTurboStt` stripping `hotwords` and `initial_prompt` completely during wake checks and rejecting segments with `no_speech_prob > 0.55` or `avg_logprob < -1.15`.
+- **Multi-Layer Anti-False-Positive Defense (`voice/engine.py`, `voice/wake.py`):**
+  - **Acoustic confidence guard:** Rejects Whisper wake hits when `no_speech_prob > 0.45` or `avg_logprob < -1.05`.
+  - **Dual-engine cross-check on bare standalone wakes:** When Whisper hears a standalone wake word (`cmd == ""`) and `GigaAM` is ready, rejects if `GigaAM` heard unrelated speech with zero phonetic overlap (or requires strict exact high-confidence Whisper when `GigaAM` heard `<3` chars).
+  - **Duration & cooldown guards:** Ignores clips shorter than `0.38 s` (`wake_min_duration_s`) and adds a `2.0 s` wake cooldown (`wake_cooldown_s`).
+  - **Tightened `WakeWordDetector`:** Removed noisy single-word variants (`невага`, `невана`, `невара`, `неваро`, `невата`, `невад`, `евада`, `нивадо`, `неведо`) and blocked fuzzy/phonetic matches on standalone/trailing wake hits.
+
+---
+
 ## [2.3.3] - 2026-12-26
 
 ### Fixed — Out-of-the-Box Voice & UI Polish Report

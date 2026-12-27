@@ -28,9 +28,8 @@ _SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
 # Default actor -> canonical trigger variants (normalized lowercase, ё -> е)
 DEFAULT_ACTOR_TRIGGERS: dict[str, tuple[str, ...]] = {
     "nevada": (
-        "невада", "невад", "невадо", "неваду", "неваде", "невады",
-        "нивада", "нивадо", "неведа", "неведо", "невара", "неваро",
-        "невата", "невана", "небада", "невага", "невадa", "евада",
+        "невада", "невадо", "неваду", "неваде", "невады",
+        "нивада", "неведа", "небада",
         "nevada",
     ),
     "antigravity": (
@@ -515,11 +514,14 @@ class WakeWordDetector:
                 last_reject = "mid_sentence_mention"
                 continue
 
-            # Also if non-start trailing wake word is fuzzy (e.g. typo at end of random chatter), require exact match
-            if is_short_trailing and not (is_clause_start or is_explicit_prefix or is_short_standalone):
+            # Reject fuzzy/phonetic slips for standalone & trailing wake triggers (prevents casual chatter false wakes!)
+            if (is_short_standalone or is_short_trailing) and not (is_clause_start or is_explicit_prefix):
                 if score < 1.0:
-                    last_reject = "fuzzy_trailing_rejected"
+                    last_reject = "fuzzy_standalone_or_trailing_rejected"
                     continue
+            if is_clause_start and c_end == c_start + 1 and score < 1.0:
+                last_reject = "fuzzy_standalone_rejected"
+                continue
 
             # Determine where prefix-to-strip starts
             prefix_start = c_start if is_explicit_prefix else s_idx

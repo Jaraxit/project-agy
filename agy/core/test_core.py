@@ -419,7 +419,8 @@ class TestProjectAgyApp(unittest.TestCase):
                 finally:
                     app.voice = v
                 h = app.health()
-                self.assertEqual(h["version"], "2.3.0")
+                import core as _core
+                self.assertEqual(h["version"], _core.__version__)
                 # Config validation: invalid port ignored, wakeWords deduped, agydiveMode normalized
                 changed = cfg.apply_dict({"port": 99999, "agydiveMode": "AUTO", "wakeWords": ["Невада", "невада", "AgyDive"]})
                 self.assertEqual(cfg.port, 18999)
@@ -1312,6 +1313,148 @@ class V233OutOfTheBoxTests(unittest.TestCase):
             type(eng.gigaam), "is_ready", new=property(lambda _: True)
         ):
             self.assertEqual(eng._effective_command_engine(), "whisper_turbo")
+
+
+class V234WakeAntiFalsePositiveTests(unittest.TestCase):
+    """Headless tests for v2.3.4: Whisper-default unbiased wake gate, GigaAM cross-check & anti-hallucination guards."""
+
+    def test_wake_detector_tightened_standalone_and_variants(self) -> None:
+        from voice.wake import WakeWordDetector
+
+        det = WakeWordDetector()
+        # Noisy legacy ASR variants removed
+        for bad in ("невана", "невага", "невара", "евада", "не вода", "не надо", "неважно", "ливана"):
+            self.assertFalse(det.detect(bad).matched, bad)
+        # Exact triggers still work cleanly
+        self.assertTrue(det.detect("Невада").matched)
+        self.assertTrue(det.detect("Невада, открой YouTube").matched)
+        self.assertEqual(det.detect("Невада, открой YouTube").command, "открой YouTube")
+        self.assertTrue(det.detect("Эй, Невада, который час?").matched)
+        # Fuzzy slip must NOT trigger standalone wake on random chatter
+        self.assertEqual(det.detect("невадо").score, 1.0)
+        self.assertFalse(det.detect("неваса").matched)
+
+    def test_whisper_unbiased_strips_hotwords_and_prompt(self) -> None:
+        from unittest.mock import MagicMock
+        import numpy as np
+        from voice.stt_unified import WhisperTurboStt
+
+        w = WhisperTurboStt(hotwords="Невада, Antigravity", initial_prompt="Невада команды")
+        seen_kwargs: dict = {}
+
+        class _FakeSeg:
+            def __init__(self, text: str, nsp: float, alp: float) -> None:
+                self.text = text
+                self.no_speech_prob = nsp
+                self.avg_logprob = alp
+
+        class _FakeInfo:
+            language = "ru"
+            language_probability = 0.95
+
+        fake_model = MagicMock()
+
+        def _fake_transcribe(audio, **kw):
+            seen_kwargs.update(kw)
+            return [_FakeSeg("Невада.", 0.65, -0.5), _FakeSeg("Привет", 0.05, -0.2)], _FakeInfo()
+
+        fake_model.transcribe.side_effect = _fake_transcribe
+        w._model = fake_model
+        txt, lang, prob, alp, nsp = w._run_transcribe(
+            np.zeros(16000, dtype=np.float32),
+            language="ru",
+            beam_size=1,
+            is_final=False,
+            duration_s=1.0,
+            unbiased=True,
+        )
+        self.assertIsNone(seen_kwargs["hotwords"])
+        self.assertIsNone(seen_kwargs["initial_prompt"])
+        # Segment with no_speech_prob=0.65 (>0.55) MUST be dropped in unbiased wake mode!
+        self.assertEqual(txt, "Привет")
+        self.assertEqual(lang, "ru")
+
+    def test_engine_whisper_default_gigaam_crosscheck_and_guards(self) -> None:
+        from unittest.mock import patch
+        import numpy as np
+        from core.config import ProjectAgyConfig
+        from voice.engine import UnifiedVoiceEngine, VoiceConfig
+        from voice.stt_unified import TranscriptionResult
+
+        # Default wakeEngine is whisper for AGY and gigaam for AGYstorm
+        cfg_agy = ProjectAgyConfig()
+        self.assertEqual(cfg_agy.wake_engine, "whisper")
+        cfg_storm = ProjectAgyConfig()
+        cfg_storm.apply_edition_profile("agystorm")
+        self.assertEqual(cfg_storm.wake_engine, "gigaam")
+
+        wakes: list = []
+        eng = UnifiedVoiceEngine(
+            VoiceConfig(wake_engine="whisper", use_silero_gate=False, wake_cooldown_s=2.0),
+            on_wake=lambda wr: wakes.append(wr),
+        )
+        short_clip = np.zeros(int(16000 * 0.25), dtype=np.float32)  # < 0.38s
+        ok_clip = np.zeros(int(16000 * 0.8), dtype=np.float32)
+
+        def _mk(text: str, *, nsp: float = 0.05, alp: float = -0.25, eng_name: str = "whisper_large_v3"):
+            return TranscriptionResult(
+                text=text, language="ru", language_probability=0.95, duration_s=0.8,
+                elapsed_ms=200.0, device="cuda/float16", model="large-v3",
+                engine=eng_name, is_final=False, avg_logprob=alp, no_speech_prob=nsp,
+            )
+
+        with patch.object(type(eng.whisper), "is_ready", new=property(lambda _: True)), patch.object(
+            type(eng.gigaam), "is_ready", new=property(lambda _: True)
+        ):
+            # 1) Too short clip (<0.38s) rejected before calling Whisper
+            with patch.object(eng.whisper, "transcribe_array") as wm:
+                eng._process_final_utterance(short_clip, None, False)
+                wm.assert_not_called()
+            self.assertEqual(len(wakes), 0)
+
+            # 2) Low-confidence Whisper hallucination rejected
+            with patch.object(eng.whisper, "transcribe_array", return_value=_mk("Невада.", nsp=0.60, alp=-1.2)):
+                eng._process_final_utterance(ok_clip, None, False)
+            self.assertEqual(len(wakes), 0)
+
+            # 3) Bare Whisper "Невада." contradicted by GigaAM casual speech -> REJECTED!
+            with patch.object(eng.whisper, "transcribe_array", return_value=_mk("Невада.")), patch.object(
+                eng.gigaam, "transcribe_array", return_value=_mk("Сейчас надо тикток", eng_name="gigaam")
+            ):
+                eng._process_final_utterance(ok_clip, None, False)
+            self.assertEqual(len(wakes), 0)
+
+            # 4) Bare Whisper "Невада." corroborated by GigaAM -> ACCEPTED!
+            with patch.object(eng.whisper, "transcribe_array", return_value=_mk("Невада.")), patch.object(
+                eng.gigaam, "transcribe_array", return_value=_mk("Невада", eng_name="gigaam")
+            ):
+                eng._process_final_utterance(ok_clip, None, False)
+            self.assertEqual(len(wakes), 1)
+            self.assertEqual(wakes[0].actor, "nevada")
+
+            # 5) Back-to-back call inside 2.0s cooldown -> IGNORED!
+            with patch.object(eng.whisper, "transcribe_array", return_value=_mk("Невада.")), patch.object(
+                eng.gigaam, "transcribe_array", return_value=_mk("Невада", eng_name="gigaam")
+            ):
+                eng._process_final_utterance(ok_clip, None, False)
+            self.assertEqual(len(wakes), 1)
+
+    def test_default_wake_actors_ignore_antigravity_and_agydive(self) -> None:
+        from core.config import ProjectAgyConfig
+        from voice.engine import UnifiedVoiceEngine, VoiceConfig
+
+        cfg = ProjectAgyConfig()
+        self.assertEqual(cfg.wake_actors, ["nevada"])
+        eng = UnifiedVoiceEngine(VoiceConfig())
+        self.assertEqual(eng.wake.enabled_actors, {"nevada"})
+        self.assertFalse(eng.wake.detect("Antigravity").matched)
+        self.assertFalse(eng.wake.detect("Антигравити, сделай это").matched)
+        self.assertFalse(eng.wake.detect("AgyDive").matched)
+        self.assertTrue(eng.wake.detect("Невада, открой Antigravity").matched)
+        # Opt-in config still works if a user explicitly wants direct actor wake words.
+        cfg.apply_dict({"wakeActors": ["nevada", "antigravity"], "wakeEngine": "gigaam"})
+        self.assertEqual(cfg.wake_actors, ["nevada", "antigravity"])
+        self.assertEqual(cfg.wake_engine, "gigaam")
 
 
 if __name__ == "__main__":

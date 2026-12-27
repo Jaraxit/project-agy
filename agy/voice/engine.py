@@ -90,7 +90,12 @@ class VoiceConfig:
     post_tts_echo_guard_s: float = 1.1
     # Wake word & personal vocab
     wake_enabled: bool = True
-    wake_actors: tuple[str, ...] = ("nevada", "antigravity", "agydive")
+    wake_engine: str = "whisper"  # "whisper" (default, unbiased + GigaAM verify) | "gigaam" (CPU-only / AGYstorm)
+    wake_cooldown_s: float = 2.0
+    wake_min_duration_s: float = 0.38
+    wake_max_no_speech_prob: float = 0.45
+    wake_min_avg_logprob: float = -1.05
+    wake_actors: tuple[str, ...] = ("nevada",)
     extra_wake_words: dict[str, list[str]] | None = None
     assistant_name: str = "Nevada"
     personal_vocab_path: str | None = None
@@ -234,6 +239,7 @@ class UnifiedVoiceEngine:
         self._last_error: str = ""
         self._last_mic_status: dict[str, Any] = {}
         self._last_wake_reject_log: float = 0.0
+        self._last_wake_ts: float = 0.0
 
     # ------------------------------------------------------------------
     # Callback setters
@@ -507,6 +513,7 @@ class UnifiedVoiceEngine:
         language: str | None = None,
         is_final: bool = True,
         lang_hint: str | None = None,
+        unbiased: bool = False,
     ) -> TranscriptionResult:
         target = self._effective_command_engine(engine)
         req_lang = self.config.language if language is None else language
@@ -527,6 +534,7 @@ class UnifiedVoiceEngine:
                 language=req_lang,
                 is_final=is_final,
                 lang_hint=lang_hint,
+                unbiased=unbiased,
             )
             # Dual-pass Russian safety net: if Whisper returned empty or ultra-low-confidence
             # pure-Cyrillic text, consult GigaAM v3 CTC (0 MB VRAM, ~140 ms CPU).
@@ -924,14 +932,112 @@ class UnifiedVoiceEngine:
         if use_wake_gate:
             if self._wake_paused:
                 return
-            # Fast path: zero-VRAM GigaAM CPU runs first.
-            # Accuracy rescue: in smart mode (non-gaming), if Silero verified real speech and
-            # GigaAM missed/misheard it (e.g. "Невада" -> "Нда" / "Не надо" / ""), also check
-            # hot Whisper large-v3 on CUDA (~250 ms greedy) so wake catches soft/fast calls!
+            audio_dur_s = audio.size / float(self.config.sample_rate)
+            min_wake_s = max(0.2, float(getattr(self.config, "wake_min_duration_s", 0.38)))
+            if audio_dur_s < min_wake_s or audio_dur_s > 12.0:
+                return
+            now_wake = time.monotonic()
+            cooldown_s = max(0.0, float(getattr(self.config, "wake_cooldown_s", 2.0)))
+            if cooldown_s > 0.0 and (now_wake - self._last_wake_ts) < cooldown_s:
+                return
+
+            pref_wake = str(getattr(self.config, "wake_engine", "whisper") or "whisper").strip().lower()
+            use_whisper_primary = (
+                pref_wake != "gigaam"
+                and not self._gaming_mode
+                and self.whisper.is_ready
+            )
+
             res = None
             w = None
             rescued_by_whisper = False
-            if self.gigaam.has_assets():
+            gigaam_text_cache: str | None = None
+
+            def _log_reject(reason: str, txt: str) -> None:
+                now_r = time.monotonic()
+                if (now_r - self._last_wake_reject_log) >= 3.0:
+                    self._last_wake_reject_log = now_r
+                    log.info("Wake rejected (%s): %r", reason, (txt or "")[:80])
+
+            def _gigaam_corroborates(g_text: str, hit: WakeResult) -> bool:
+                gw = self.wake.detect(g_text)
+                if gw.matched and gw.actor == hit.actor:
+                    return True
+                norm_g = g_text.lower().replace("ё", "е")
+                stems: list[str] = []
+                if hit.actor == "nevada":
+                    base = str(hit.wake_word or "невада").lower().replace("ё", "е").strip()
+                    stems.extend([base[:3], "нев", "нива", "nev"])
+                elif hit.actor == "agydive":
+                    stems.extend(["аги", "дайв", "dive", "agy"])
+                elif hit.actor == "antigravity":
+                    stems.extend(["анти", "грав", "anti", "grav"])
+                else:
+                    base = str(hit.wake_word or "").lower().strip()
+                    if len(base) >= 3:
+                        stems.append(base[:3])
+                return any(s and len(s) >= 3 and s in norm_g for s in stems)
+
+            if use_whisper_primary:
+                # Primary wake engine: UNBIASED Whisper (hotwords=None, initial_prompt=None)
+                # eliminates phantom "Невада." hallucinations from prompt/hotword echoing.
+                try:
+                    wres = self.whisper.transcribe_array(
+                        audio,
+                        language=self.config.language,
+                        beam_size=1,
+                        is_final=False,
+                        unbiased=True,
+                    )
+                except Exception:
+                    wres = None
+                if wres is not None and wres.text:
+                    if self._is_tts_echo(wres.text):
+                        log.info("Ignored TTS self-echo on wake gate: %r", wres.text)
+                        return
+                    max_nsp = float(getattr(self.config, "wake_max_no_speech_prob", 0.45))
+                    min_alp = float(getattr(self.config, "wake_min_avg_logprob", -1.05))
+                    w_cand = self.wake.detect(wres.text)
+                    if w_cand.matched:
+                        if wres.no_speech_prob > max_nsp or wres.avg_logprob < min_alp:
+                            _log_reject(
+                                f"low_confidence:nsp={wres.no_speech_prob:.2f},alp={wres.avg_logprob:.2f}",
+                                wres.text,
+                            )
+                            return
+                        # Bare standalone wake words are the #1 source of false triggers:
+                        # cross-check against zero-VRAM GigaAM CPU when available.
+                        if len(w_cand.command) < 2 and self.gigaam.is_ready:
+                            try:
+                                g_res = self.gigaam.transcribe_array(audio, is_final=True)
+                                gigaam_text_cache = (g_res.text or "").strip()
+                            except Exception:
+                                gigaam_text_cache = None
+                            if gigaam_text_cache is not None:
+                                g_alnum = "".join(ch for ch in gigaam_text_cache if ch.isalnum())
+                                if len(g_alnum) >= 3:
+                                    if not _gigaam_corroborates(gigaam_text_cache, w_cand):
+                                        _log_reject(
+                                            f"whisper_unconfirmed_by_gigaam:{gigaam_text_cache[:30]}",
+                                            wres.text,
+                                        )
+                                        return
+                                else:
+                                    # GigaAM heard silence/mumble (<3 chars): accept ONLY very confident exact Whisper hit.
+                                    if (
+                                        w_cand.score < 1.0
+                                        or wres.no_speech_prob > 0.25
+                                        or wres.avg_logprob < -0.70
+                                        or audio_dur_s < 0.42
+                                    ):
+                                        _log_reject("whisper_soft_unconfirmed", wres.text)
+                                        return
+                        res = wres
+                        w = w_cand
+                    elif w_cand.reason != "no_match":
+                        _log_reject(w_cand.reason, wres.text)
+            elif self.gigaam.has_assets():
+                # CPU fallback (AGYstorm, Gaming Mode, or Whisper not loaded yet).
                 res = self.gigaam.transcribe_array(audio, is_final=True)
                 if res.text:
                     if self._is_tts_echo(res.text):
@@ -939,53 +1045,27 @@ class UnifiedVoiceEngine:
                         return
                     w = self.wake.detect(res.text)
                     if not w.matched and w.reason != "no_match":
-                        now = time.monotonic()
-                        if (now - self._last_wake_reject_log) >= 3.0:
-                            self._last_wake_reject_log = now
-                            log.info("Wake rejected (%s): %r", w.reason, res.text[:80])
+                        _log_reject(w.reason, res.text)
             else:
-                res = self._transcribe_with_routing(audio, language=self.config.language, is_final=True)
+                res = self._transcribe_with_routing(
+                    audio,
+                    language=self.config.language,
+                    is_final=False,
+                    unbiased=True,
+                )
                 if res.text:
                     if self._is_tts_echo(res.text):
                         log.info("Ignored TTS self-echo on wake gate: %r", res.text)
                         return
                     w = self.wake.detect(res.text)
 
-            audio_dur_s = audio.size / float(self.config.sample_rate)
-            if (
-                (w is None or not w.matched)
-                and self.gigaam.has_assets()
-                and self._stt_engine == "smart"
-                and not self._gaming_mode
-                and self.whisper.is_ready
-                and 0.18 <= audio_dur_s <= 12.0
-            ):
-                try:
-                    wres = self.whisper.transcribe_array(audio, language=self.config.language, is_final=False)
-                    if wres.text and not self._is_tts_echo(wres.text):
-                        w2 = self.wake.detect(wres.text)
-                        if w2.matched:
-                            res = wres
-                            w = w2
-                            rescued_by_whisper = True
-                            log.info(
-                                "Wake rescued by Whisper (%s, %.0f ms): %r -> actor=%s cmd=%r",
-                                wres.device,
-                                wres.elapsed_ms,
-                                wres.text[:80],
-                                w2.actor,
-                                w2.command[:60],
-                            )
-                except Exception:
-                    pass
-
             if w is None or not w.matched:
                 return
 
-            # In smart mode, refine trailing command with Whisper large-v3 beam=5 for crisp EN/RU accuracy
+            # In smart mode, refine trailing command with Whisper beam=5 for crisp EN/RU accuracy
             if (
                 self.config.refine_wake_with_whisper
-                and self._stt_engine == "smart"
+                and self._stt_engine in ("smart", "whisper_large_v3", "whisper_turbo")
                 and not self._gaming_mode
                 and self.whisper.is_ready
                 and len(w.command) >= 3
@@ -998,6 +1078,8 @@ class UnifiedVoiceEngine:
                             w = w2
                 except Exception:
                     pass
+
+            self._last_wake_ts = time.monotonic()
 
             self._emit_bus(
                 "wake",
