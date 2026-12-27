@@ -187,7 +187,7 @@ fun ChatScreen(
     }
     val listState = rememberLazyListState()
     val visibleMessages = remember(messages, scout, runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled) {
-        messages.filter { msg ->
+        val filtered = messages.filter { msg ->
             if (scout || msg.actor == ActorId.AGYSCOUT) return@filter scout && msg.actor == ActorId.AGYSCOUT
             val isDive = msg.actor == ActorId.AGYDIVE || msg.diveStep != null || msg.chainLabel.contains("AGYDIVE", ignoreCase = true)
             val isQt = msg.actor == ActorId.NEVADA || msg.actor == ActorId.NEVADA_SILENT || msg.chainLabel.contains("AGYQUICKTASK", ignoreCase = true)
@@ -197,6 +197,7 @@ fun ChatScreen(
                 else -> true
             }
         }
+        if (scout) filtered.sortedBy { it.timestamp } else filtered
     }
     val targetActor = ActorId.fromWire(selectedTarget, selectedTarget == "nevada_silent")
     val targetAccent by animateColorAsState(
@@ -205,10 +206,18 @@ fun ChatScreen(
         label = "targetAccent"
     )
 
+    LaunchedEffect(scout) {
+        val total = visibleMessages.size + (if (streamingText.isNotEmpty() || agentStatus.isNotEmpty()) 1 else 0)
+        if (total > 0) {
+            listState.scrollToItem(total - 1)
+        }
+    }
     LaunchedEffect(scout, visibleMessages.lastOrNull()?.id, streamingText.length, agentStatus) {
         val total = visibleMessages.size + (if (streamingText.isNotEmpty() || agentStatus.isNotEmpty()) 1 else 0)
         if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+            if (!scout || visibleMessages.lastOrNull()?.role == "user") {
+                listState.animateScrollToItem(total - 1)
+            }
         }
     }
 
@@ -313,78 +322,17 @@ fun ChatScreen(
                 val en = s.langCode == "en"
                 Text(if (en) "+ Task" else "+ Задача", color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable { inputText = "/task " + inputText.removePrefix("/task ") }.padding(vertical = 8.dp))
-                Text(s.scoutDelegateChip, color = WarnAmber, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable { inputText = "/delegate " + inputText.removePrefix("/delegate ") }.padding(vertical = 8.dp))
                 Text(s.scoutScanBtn, color = CallGreen, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.clickable { onScanScoutNow() }.padding(vertical = 8.dp))
-                Text(
-                    s.scoutTopicsBtn(proposedTopics.size),
-                    color = if (proposedTopics.isNotEmpty()) WarnAmber else targetAccent,
-                    fontSize = 13.sp,
-                    fontWeight = if (proposedTopics.isNotEmpty()) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.clickable {
-                        onRefreshScoutLog()
-                        showScoutTopicsDialog = true
-                    }.padding(vertical = 8.dp)
-                )
                 Text(s.scoutLogBtn, color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable {
                         onRefreshScoutLog()
                         showScoutLogDialog = true
                     }.padding(vertical = 8.dp))
-                Text(
-                    s.scoutRequestsBtn(pendingDelegations.size),
-                    color = if (pendingDelegations.isNotEmpty()) WarnAmber else targetAccent,
-                    fontSize = 13.sp,
-                    fontWeight = if (pendingDelegations.isNotEmpty()) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.clickable {
-                        onRefreshScoutLog()
-                        showScoutRequestsDialog = true
-                    }.padding(vertical = 8.dp)
-                )
                 Text(if (en) "Tasks" else "Задачи", color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable { onSendMessage("/tasks") }.padding(vertical = 8.dp))
                 Text(if (en) "Stop ID" else "Стоп ID", color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable { inputText = "/stop " }.padding(vertical = 8.dp))
-            }
-            val topPending = pendingDelegations.firstOrNull()
-            if (topPending != null) {
-                Surface(
-                    color = WarnAmber.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .border(1.dp, WarnAmber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "${topPending.title} [${topPending.id}]",
-                            color = WarnAmber,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = topPending.prompt.take(180),
-                            color = TextPrimary,
-                            fontSize = 11.5.sp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onDecideScoutDelegation(topPending.id, true) },
-                                colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color(0xFF041B0B)),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                Text(s.scoutApproveBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            TextButton(
-                                onClick = { onDecideScoutDelegation(topPending.id, false) }
-                            ) {
-                                Text(s.scoutRejectBtn, color = HangupRed, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -582,7 +530,13 @@ fun ChatScreen(
                     if (step != null) {
                         AgyDiveStepCardView(step = step)
                     } else {
-                        ChatBubble(msg = msg, activeHost = activeHost, pairingToken = pairingToken)
+                        ChatBubble(
+                            msg = msg,
+                            activeHost = activeHost,
+                            pairingToken = pairingToken,
+                            onDecideScoutDelegation = onDecideScoutDelegation,
+                            onScoutTopicAction = onScoutTopicAction
+                        )
                     }
                 }
 
@@ -1433,7 +1387,13 @@ private fun TimelapsePlayerDialog(
 }
 
 @Composable
-private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: String) {
+private fun ChatBubble(
+    msg: ChatMessage,
+    activeHost: String,
+    pairingToken: String,
+    onDecideScoutDelegation: (String, Boolean) -> Unit = { _, _ -> },
+    onScoutTopicAction: (String, String, String) -> Unit = { _, _, _ -> }
+) {
     val s = LocalStrings.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1649,6 +1609,71 @@ private fun ChatBubble(msg: ChatMessage, activeHost: String, pairingToken: Strin
                                 tint = TextSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
+                        }
+                    }
+                }
+                val inlineAct = msg.action
+                if (inlineAct != null && msg.actor == ActorId.AGYSCOUT) {
+                    val en = s.langCode == "en"
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        when (inlineAct.type) {
+                            "delegation" -> if (inlineAct.status == "pending") {
+                                Button(
+                                    onClick = { onDecideScoutDelegation(inlineAct.id, true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color(0xFF041B0B)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) { Text(s.scoutApproveBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = { onDecideScoutDelegation(inlineAct.id, false) }) {
+                                    Text(s.scoutRejectBtn, color = HangupRed, fontSize = 12.sp)
+                                }
+                            } else {
+                                val stText = if (en) when (inlineAct.status) {
+                                    "running" -> "Running…"
+                                    "done" -> "Done"
+                                    "rejected" -> "Declined"
+                                    "error" -> "Error"
+                                    "cancelled" -> "Cancelled"
+                                    else -> inlineAct.status
+                                } else when (inlineAct.status) {
+                                    "running" -> "Выполняется…"
+                                    "done" -> "Готово"
+                                    "rejected" -> "Отклонено"
+                                    "error" -> "Ошибка"
+                                    "cancelled" -> "Отменено"
+                                    else -> inlineAct.status
+                                }
+                                Text(stText, color = TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            }
+                            "topic" -> if (inlineAct.status == "proposed") {
+                                Button(
+                                    onClick = { onScoutTopicAction("approve", inlineAct.id, "") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color(0xFF041B0B)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) { Text(s.scoutTopicTrackBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = { onScoutTopicAction("mute", inlineAct.id, "") }) {
+                                    Text(if (en) "No" else "Не надо", color = TextSecondary, fontSize = 12.sp)
+                                }
+                            } else {
+                                Text(
+                                    when (inlineAct.status) {
+                                        "approved" -> if (en) "Tracking" else "Отслеживаю"
+                                        "muted" -> if (en) "Muted" else "Отключено"
+                                        else -> inlineAct.status
+                                    },
+                                    color = if (inlineAct.status == "approved") CallGreen else TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (inlineAct.status == "approved") {
+                                    TextButton(onClick = { onScoutTopicAction("mute", inlineAct.id, "") }) {
+                                        Text(s.scoutTopicMuteBtn, color = WarnAmber, fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

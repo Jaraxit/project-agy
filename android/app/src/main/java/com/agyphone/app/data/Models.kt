@@ -107,6 +107,13 @@ data class PendingImage(
     val mime: String = "image/jpeg"
 )
 
+data class ChatMessageAction(
+    val type: String, // "delegation" or "topic"
+    val id: String,
+    val label: String = "",
+    val status: String = ""
+)
+
 data class ChatMessage(
     val id: String,
     val role: String, // "user" or "agent" or "dive_step"
@@ -126,7 +133,8 @@ data class ChatMessage(
     val mediaType: String? = null,
     val durationS: Float = 0f,
     val attachmentSteps: Int = 0,
-    val attachments: List<ChatAttachment> = emptyList()
+    val attachments: List<ChatAttachment> = emptyList(),
+    val action: ChatMessageAction? = null
 )
 
 data class TranscriptLine(

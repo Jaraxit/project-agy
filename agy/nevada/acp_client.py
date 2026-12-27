@@ -897,9 +897,11 @@ class AntigravityDelegator:
 
         self._lock = threading.Lock()
         self._active_proc: Any = None
+        self._cancelled = False
 
     def cancel(self) -> None:
         with self._lock:
+            self._cancelled = True
             proc = self._active_proc
         if proc is not None and proc.poll() is None:
             kill_process_tree(getattr(proc, "pid", 0))
@@ -918,6 +920,8 @@ class AntigravityDelegator:
         timeout = self.timeout_s if timeout_s is None else float(timeout_s)
         cid = conversation_id or self.conversation_id
         use_model = model or self.model
+        with self._lock:
+            self._cancelled = False
 
         res = self._run_once(
             task_text,
@@ -928,14 +932,20 @@ class AntigravityDelegator:
             on_progress=on_progress,
             abort_event=abort_event,
         )
-        # Escalate once to fallback_model (gemini-helium-xhigh) only if primary failed/empty and not cancelled.
+        with self._lock:
+            was_cancelled = self._cancelled
+        if was_cancelled and res.error != "cancelled":
+            res.ok = False
+            res.error = "cancelled"
+        # Escalate once to fallback_model only on genuine failure (never after cancel or exit 0 empty).
         if (
             model is None
             and self.fallback_model
             and self.fallback_model != use_model
+            and not was_cancelled
             and not (abort_event is not None and abort_event.is_set())
             and (res.error != "cancelled")
-            and (not res.ok or not res.response.strip())
+            and (not res.ok)
         ):
             log.info(
                 "AntigravityDelegator %s failed/empty (%s); escalating once to %s",

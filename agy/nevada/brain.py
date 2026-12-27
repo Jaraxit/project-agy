@@ -52,8 +52,14 @@ def _cfg_get(config: Any, key: str, default: Any) -> Any:
     if config is None:
         return default
     if isinstance(config, dict):
-        return config.get(key, default)
-    return getattr(config, key, default)
+        if key in config:
+            return config[key]
+        snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()
+        return config.get(snake, default)
+    if hasattr(config, key):
+        return getattr(config, key)
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()
+    return getattr(config, snake, default)
 
 
 class NevadaController:
@@ -91,7 +97,22 @@ class NevadaController:
         self._silent: bool = bool(_cfg_get(config, "nevadaSilent", False))
         self._gaming_mode: bool = bool(_cfg_get(config, "gamingMode", False))
         self._jarvis_mode: bool = bool(_cfg_get(config, "jarvisMode", False))
-        self._assistant_name: str = " ".join(str(_cfg_get(config, "assistantName", "Nevada") or "Nevada").strip().split())[:32] or "Nevada"
+        self._lang: str = (
+            "en"
+            if str(_cfg_get(config, "ui_language", None) or _cfg_get(config, "uiLanguage", "ru") or "ru")
+            .strip()
+            .lower()
+            .startswith("en")
+            else "ru"
+        )
+        self._assistant_name: str = (
+            " ".join(
+                str(_cfg_get(config, "assistant_name", None) or _cfg_get(config, "assistantName", "Nevada") or "Nevada")
+                .strip()
+                .split()
+            )[:32]
+            or "Nevada"
+        )
         self._started = False
         self._abort_event = threading.Event()
 
@@ -176,6 +197,8 @@ class NevadaController:
                 is_agydive_busy_fn=self._is_agydive_busy,
                 event_bus=self.event_bus,
                 extra_env=extra_env,
+                lang=self._lang,
+                assistant_name=self._assistant_name,
             )
         if hasattr(self.commentator, "start"):
             self.commentator.start()
@@ -238,6 +261,9 @@ class NevadaController:
         if self.delegator is not None:
             self.delegator.model = chat
             self.delegator.fallback_model = fallback
+        if getattr(self, "commentator", None) is not None:
+            self.commentator.model = primary
+            self.commentator.fallback_model = fallback
 
     def set_silent(self, enabled: bool) -> None:
         val = bool(enabled)
@@ -267,6 +293,8 @@ class NevadaController:
         cleaned = " ".join(str(name or "").strip().split())[:32] or "Nevada"
         changed = cleaned != self._assistant_name
         self._assistant_name = cleaned
+        if getattr(self, "commentator", None) is not None:
+            setattr(self.commentator, "assistant_name", cleaned)
         if self.acp_client is not None:
             if changed and hasattr(self.acp_client, "request_session_reset"):
                 self.acp_client.request_session_reset()
@@ -274,6 +302,20 @@ class NevadaController:
                 self.acp_client.needs_system_prompt = True
         self._emit("nevada.assistant_name", {"assistant_name": cleaned})
         return cleaned
+
+    def set_language(self, lang: str | None) -> str:
+        norm = "en" if str(lang or "ru").strip().lower().startswith("en") else "ru"
+        changed = norm != self._lang
+        self._lang = norm
+        if getattr(self, "commentator", None) is not None:
+            setattr(self.commentator, "lang", norm)
+        if self.acp_client is not None and changed:
+            if hasattr(self.acp_client, "request_session_reset"):
+                self.acp_client.request_session_reset()
+            elif hasattr(self.acp_client, "needs_system_prompt"):
+                self.acp_client.needs_system_prompt = True
+        self._emit("nevada.language", {"lang": norm})
+        return norm
 
     def set_jarvis_mode(self, enabled: bool) -> None:
         with self._lock:
@@ -306,6 +348,8 @@ class NevadaController:
                 is_agydive_busy_fn=self._is_agydive_busy,
                 event_bus=self.event_bus,
                 extra_env=self.bridge.env_for_subprocess() if self.bridge is not None else None,
+                lang=self._lang,
+                assistant_name=self._assistant_name,
             )
         st = self.commentator.set_enabled(bool(enabled), interval_s=interval_s)
         return st
@@ -833,7 +877,7 @@ class NevadaController:
             result["reply"] = f"Модель {self._assistant_name} не инициализирована."
             return result
 
-        sys_prompt = build_system_prompt(jarvis=self._jarvis_mode, assistant_name=self._assistant_name)
+        sys_prompt = build_system_prompt(jarvis=self._jarvis_mode, assistant_name=self._assistant_name, lang=self._lang)
         cur_prompt = f"Запрос пользователя: {prompt_text}"
         escalated_ps = False
         primary_model = getattr(self.acp_client, "model", None)

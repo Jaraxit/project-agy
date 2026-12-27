@@ -299,6 +299,7 @@ class _ClientConn:
         self.id = client_id
         self.client_type = client_type
         self.device_name = device_name
+        self.device_id: str = ""
         self.battery: Optional[int] = None
         self.connected_at = _now_ms()
         self.last_seen = _now_ms()
@@ -317,7 +318,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.0beta2"
+    VERSION = "2.4.0beta3"
 
     def __init__(
         self,
@@ -377,6 +378,7 @@ class BridgeServer:
         self.tunnel = CloudflareTunnelManager(local_port=self.port, on_url=self._on_tunnel_url)
         from core.power_tools import CheckpointManager, SharedMemoryStore
         self.shared_memory = SharedMemoryStore(data_dir / "shared_memory.json")
+        self._data_dir = data_dir
         self.checkpoints = CheckpointManager(data_dir / "checkpoints")
 
         self.clients: Dict[str, _ClientConn] = {}
@@ -406,6 +408,9 @@ class BridgeServer:
         )
         self.call_manager = self.calls
 
+        from core.power_tools import ClipboardHistoryStore
+        if not hasattr(self, "_clip_history"):
+            self._clip_history = ClipboardHistoryStore(data_dir / "clipboard_history.json")
         self.scout = AgyScout(
             data_dir,
             self._scout_config,
@@ -414,8 +419,57 @@ class BridgeServer:
             self._scout_status,
             on_log=self._scout_log,
             delegate_fn=self._scout_delegate_to_antigravity,
+            on_message_update=self._scout_message_update,
+            agy_state_fn=self._scout_agy_state,
+            clipboard_get_fn=self._scout_clipboard_get,
+            clipboard_history_store=self._clip_history,
         )
         self.app = self._build_app()
+
+    def _scout_clipboard_get(self) -> str:
+        try:
+            r = self.pc.clipboard_control("get", "")
+            return str(r.get("text") or "") if isinstance(r, dict) else ""
+        except Exception:
+            return ""
+
+    def _scout_agy_state(self) -> Dict[str, Any]:
+        """Strictly read-only, non-secret snapshot of live Project AGY internals for AgyScout."""
+        cfg_sum = dict(self._config_summary() or {})
+        for secret_k in ("pairingToken", "updateGithubToken", "token", "secret", "apiKey"):
+            cfg_sum.pop(secret_k, None)
+        data_files: List[Dict[str, Any]] = []
+        try:
+            for p in sorted(Path(self._data_dir).iterdir()):
+                if p.is_file():
+                    st = p.stat()
+                    data_files.append({"name": p.name, "sizeKb": round(st.st_size / 1024, 1), "mtime": int(st.st_mtime)})
+        except Exception:
+            pass
+        recent_events = [
+            {"ts": e.get("ts"), "topic": e.get("topic"), "summary": excerpt(e.get("summary") or e.get("data") or "", 140)}
+            for e in list(self._event_buffer)[-25:]
+        ]
+        recent_msgs = [
+            {"ts": m.get("ts"), "actor": m.get("actor"), "role": m.get("role"), "text": excerpt(m.get("text") or "", 140)}
+            for m in (self.storage.get_history(limit=15).get("messages") or [])
+        ]
+        return {
+            "identity": self._identity_snapshot(),
+            "phonesOnline": len(self.get_connected_phones()),
+            "enabledModules": {
+                k: self._module_enabled(k)
+                for k in ("agyDive", "agyPhone", "agyQuickTask", "agyConsole", "agyScout")
+            },
+            "disabledMcpCount": len(self._disabled_mcp_list()),
+            "configSummary": cfg_sum,
+            "subsystemErrors": dict(getattr(self, "subsystem_errors", {}) or {}),
+            "activeTimers": len(self._list_timers()),
+            "pendingQueueCount": len(self.storage.get_pending()),
+            "dataFiles": data_files[:40],
+            "recentEvents": recent_events,
+            "recentMessages": recent_msgs,
+        }
 
     def _scout_config(self):
         return {
@@ -432,6 +486,8 @@ class BridgeServer:
             "monitoringPower": _cfg_get(self.config, "scout_monitoring_power", "scoutMonitoringPower", "medium") or "medium",
             "pcScanEnabled": bool(_cfg_get(self.config, "scout_pc_scan_enabled", "scoutPcScanEnabled", True)),
             "newsEnabled": bool(_cfg_get(self.config, "scout_news_enabled", "scoutNewsEnabled", True)),
+            "pushEnabled": bool(_cfg_get(self.config, "scout_push_enabled", "scoutPushEnabled", True)),
+            "screenshotsEnabled": bool(_cfg_get(self.config, "scout_screenshots_enabled", "scoutScreenshotsEnabled", False)),
         }
 
     def _scout_activity(self):
@@ -453,6 +509,12 @@ class BridgeServer:
         for conn in list(self.clients.values()):
             if self._scout_visible(conn.client_type):
                 await conn.send_json(packet)
+
+    async def _scout_message_update(self, msg):
+        for conn in list(self.clients.values()):
+            if self._scout_visible(conn.client_type):
+                out = _sanitize_message_for_dashboard(msg) if conn.client_type == "dashboard" else msg
+                await conn.send_json({"type": "scout_message_updated", "message": out})
 
     async def _scout_delegate_to_antigravity(self, prompt: str, delegation_id: str, title: str) -> str:
         """Execute an explicitly user-approved AgyScout proposal through Antigravity CLI."""
@@ -510,8 +572,10 @@ class BridgeServer:
     async def _scout_deliver(self, msg):
         disabled = self._disabled_mcp_list()
         agent = msg["role"] == "agent"
-        notify = agent and self._module_enabled("agyPhone") and "phone_message" not in disabled
-        packet = {"type": "chat_message", "message": {**msg, "notify": notify}}
+        push_enabled = bool(_cfg_get(self.config, "scout_push_enabled", "scoutPushEnabled", True))
+        want_notify = agent and push_enabled and bool(msg.get("notify", True))
+        notify_phone = want_notify and self._module_enabled("agyPhone") and "phone_message" not in disabled
+        packet = {"type": "chat_message", "message": {**msg, "notify": notify_phone, "push": want_notify}}
         phone_sent = False
         for conn in list(self.clients.values()):
             if not self._scout_visible(conn.client_type):
@@ -521,9 +585,9 @@ class BridgeServer:
             elif conn.client_type in ("android", "webphone"):
                 sent = await conn.send_json(packet)
                 phone_sent = phone_sent or sent
-        if notify and not phone_sent:
+        if notify_phone and not phone_sent:
             await self._queue_phone_message(msg)
-        if agent and "pc_toast" not in disabled:
+        if want_notify and "pc_toast" not in disabled:
             asyncio.create_task(self._scout_toast(msg["text"]))
 
     @staticmethod
@@ -654,6 +718,8 @@ class BridgeServer:
             "scoutMonitoringPower": _cfg_get(self.config, "scout_monitoring_power", "scoutMonitoringPower", "medium") or "medium",
             "scoutPcScanEnabled": bool(_cfg_get(self.config, "scout_pc_scan_enabled", "scoutPcScanEnabled", True)),
             "scoutNewsEnabled": bool(_cfg_get(self.config, "scout_news_enabled", "scoutNewsEnabled", True)),
+            "scoutPushEnabled": bool(_cfg_get(self.config, "scout_push_enabled", "scoutPushEnabled", True)),
+            "scoutScreenshotsEnabled": bool(_cfg_get(self.config, "scout_screenshots_enabled", "scoutScreenshotsEnabled", False)),
             "callModel": _cfg_get(self.config, "call_model", "callModel", ""),
             "chatModel": _cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low"),
             "voiceModel": _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low"),
@@ -699,6 +765,7 @@ class BridgeServer:
             enabled_modules=self._modules_dict(),
             disabled_mcp_tools=self._disabled_mcp_list(),
             is_voice_call=is_voice_call,
+            lang=str(_cfg_get(self.config, "ui_language", "uiLanguage", "ru")),
         )
 
     def _prompt_config_payload(self) -> Dict[str, Any]:
@@ -1618,12 +1685,16 @@ class BridgeServer:
 
     def _restore_timers(self) -> None:
         now = time.time()
+        pruned = False
         for raw in self.storage.load_timers():
             norm = _normalize_timer(raw)
             remaining = norm["dueAt"] - now
             if remaining <= 1.0:
+                pruned = True
                 continue
             self._add_timer(remaining, norm["label"], call_on_done=norm["callOnDone"])
+        if pruned:
+            self._persist_timers()
 
     def _add_timer(self, seconds: float, label: str, call_on_done: bool = False) -> Dict[str, Any]:
         sec = max(1.0, min(float(seconds or 60.0), 86400.0))
@@ -1752,6 +1823,8 @@ class BridgeServer:
             ("enableSileroGate", "enable_silero_gate"),
             ("scoutPcScanEnabled", "scout_pc_scan_enabled"),
             ("scoutNewsEnabled", "scout_news_enabled"),
+            ("scoutPushEnabled", "scout_push_enabled"),
+            ("scoutScreenshotsEnabled", "scout_screenshots_enabled"),
         ]
         for camel, snake in bool_map:
             val = data.get(camel) if camel in data else data.get(snake)
@@ -1777,9 +1850,11 @@ class BridgeServer:
             if hasattr(self.nevada, "set_models"):
                 self.nevada.set_models(cfg["voiceModel"], fallback, cfg["chatModel"])
             if hasattr(self.agydive, "set_models"):
-                deep = cfg["diveDeepModel"] or fallback
-                self.agydive.set_models(cfg["diveModel"] or cfg["voiceModel"],
-                                        "" if cfg["disableXhigh"] or deep == "off" else deep)
+                deep = str(cfg["diveDeepModel"] or fallback or "").strip()
+                self.agydive.set_models(
+                    cfg["diveModel"] or cfg["voiceModel"],
+                    "" if cfg["disableXhigh"] or deep.lower() in ("", "off", "none") else deep,
+                )
 
         # Hot-apply ONLY changed fields to sibling modules so active actor is never clobbered!
         if self.voice is not None:
@@ -1856,13 +1931,27 @@ class BridgeServer:
             except Exception:
                 pass
 
-        if any(k in changed_keys for k in ("scout_activity_level", "scout_monitoring_power", "scout_pc_scan_enabled", "scout_news_enabled")):
+        if "ui_language" in changed_keys:
+            lang_val = str(_cfg_get(self.config, "ui_language", "uiLanguage", "ru"))
+            for mod_obj in (self.nevada, self.agydive):
+                if mod_obj is not None and hasattr(mod_obj, "set_language"):
+                    try:
+                        mod_obj.set_language(lang_val)
+                    except Exception:
+                        pass
+
+        if any(k in changed_keys for k in ("scout_activity_level", "scout_monitoring_power", "scout_pc_scan_enabled", "scout_news_enabled", "scout_push_enabled", "scout_screenshots_enabled")):
             try:
                 mp = self.scout._monitoring_profile()
                 now_t = time.time()
                 self.scout.next_scan = min(self.scout.next_scan, now_t + mp["scanSeconds"]) if self.scout.next_scan else 0
                 self.scout.next_pc_scan = min(self.scout.next_pc_scan, now_t + mp["pcScanSeconds"]) if self.scout.next_pc_scan else 0
                 self.scout.next_news_scan = min(self.scout.next_news_scan, now_t + mp["newsScanSeconds"]) if self.scout.next_news_scan else 0
+                if "scout_screenshots_enabled" in changed_keys:
+                    if bool(_cfg_get(self.config, "scout_screenshots_enabled", "scoutScreenshotsEnabled", False)):
+                        self.scout.next_screen_scan = 0
+                    else:
+                        self.scout.next_screen_scan = now_t + mp["screenScanSeconds"]
                 self.scout.wake.set()
                 act_lvl = self.scout._activity_level()
                 mon_lvl = self.scout._monitoring_power()
@@ -1898,6 +1987,11 @@ class BridgeServer:
             Route("/api/scout/scan", self._route_scout_scan, methods=["POST"]),
             Route("/api/scout/topics", self._route_scout_topics, methods=["GET", "POST"]),
             Route("/api/scout/topics/{topic_id}", self._route_scout_topic_action, methods=["POST"]),
+            Route("/api/scout/connectors", self._route_scout_connectors, methods=["GET", "POST"]),
+            Route("/api/scout/connectors/poll", self._route_scout_connectors_poll, methods=["POST"]),
+            Route("/api/scout/connectors/test-push", self._route_scout_connectors_test_push, methods=["POST"]),
+            Route("/api/scout/connectors/{cid}/toggle", self._route_scout_connector_toggle, methods=["POST"]),
+            Route("/api/scout/connectors/{cid}", self._route_scout_connector_delete, methods=["DELETE"]),
             Route("/api/scout/delegations/{delegation_id}/approve", self._route_scout_delegation_approve, methods=["POST"]),
             Route("/api/scout/delegations/{delegation_id}/reject", self._route_scout_delegation_reject, methods=["POST"]),
             Route("/api/agy-models", self._route_agy_models, methods=["GET"]),
@@ -2075,6 +2169,55 @@ class BridgeServer:
         by = str(body.get("by") or "api")[:40]
         res = await self.scout.set_topic_status(tid, action, by=by)
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+    async def _route_scout_connectors(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if request.method == "POST":
+            body = await self._json_body(request)
+            try:
+                rec = self.scout.connectors.add(
+                    str(body.get("type") or ""),
+                    str(body.get("name") or ""),
+                    body.get("config") if isinstance(body.get("config"), dict) else {},
+                    enabled=bool(body.get("enabled", True)),
+                )
+                await self.scout.record_log("connector", f"Added {rec['type']} connector: {rec['name']}", target=rec["id"], status="ok")
+                return JSONResponse({"ok": True, "connector": rec, "connectors": self.scout.connectors.list_public()})
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return JSONResponse({"ok": True, "connectors": self.scout.connectors.list_public()})
+
+    async def _route_scout_connector_toggle(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        cid = str(request.path_params.get("cid") or "").strip()
+        body = await self._json_body(request)
+        rec = self.scout.connectors.toggle(cid, bool(body.get("enabled", True)))
+        if not rec:
+            return JSONResponse({"ok": False, "error": "Connector not found"}, status_code=404)
+        return JSONResponse({"ok": True, "connector": rec, "connectors": self.scout.connectors.list_public()})
+
+    async def _route_scout_connector_delete(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        cid = str(request.path_params.get("cid") or "").strip()
+        ok = self.scout.connectors.delete(cid)
+        if ok:
+            await self.scout.record_log("connector", f"Removed connector {cid}", target=cid, status="info")
+        return JSONResponse({"ok": ok, "connectors": self.scout.connectors.list_public()}, status_code=200 if ok else 404)
+
+    async def _route_scout_connectors_poll(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        await self.scout.scan_connectors()
+        return JSONResponse({"ok": True, "connectors": self.scout.connectors.list_public(), "digest": self.scout.connector_digest})
+
+    async def _route_scout_connectors_test_push(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        res = await asyncio.to_thread(self.scout.connectors.broadcast_push, "Test notification from AgyScout")
+        return JSONResponse({"ok": True, "results": res, "connectors": self.scout.connectors.list_public()})
 
     async def _route_test_chain(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -3109,12 +3252,28 @@ class BridgeServer:
             "screenshot": "pc_screenshot", "mouse": "pc_mouse", "keyboard": "pc_keyboard",
             "clipboard": "pc_clipboard", "app": "pc_app", "shell": "pc_shell",
             "ocr": "pc_ocr", "toast": "pc_toast", "checkpoint": "pc_checkpoint",
+            "push_notify": "push_notify", "check_processes": "check-processes",
+            "win_events": "win_events", "net_diag": "net_diag",
+            "log_watch": "log_watch", "clipboard_history": "clipboard_history",
+            "power_ctl": "power_ctl",
+            "audio_device_ctl": "audio_device_ctl", "startup_audit": "startup_audit",
+            "winget_check": "winget_check", "gpu_sensors": "gpu_sensors",
+            "window_snap": "window_snap", "archive_helper": "archive_helper",
+            "qr_tool": "qr_tool", "diff_preview": "diff_preview",
+            "usb_devices": "usb_devices", "adb_quick": "adb_quick",
         }
         _tn = _act_to_tool.get(act, act)
         if _tn in set(self._disabled_mcp_list()):
             return JSONResponse({"ok": False, "disabled": True, "error": f"MCP tool '{_tn}' выключен в настройках localhost."}, status_code=403)
-        if act in ("shell", "app", "mouse", "keyboard", "clipboard") and not bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)):
-            return JSONResponse({"ok": False, "error": "PC commands disabled (allowPcCommands=false)."}, status_code=403)
+        if not bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)):
+            _ro_acts = {
+                "screenshot", "ocr", "ui_tree", "system_diag", "active_context",
+                "check_processes", "win_events", "net_diag", "log_watch",
+                "gpu_sensors", "usb_devices", "winget_check", "diff_preview",
+                "screen_wait_change", "push_notify", "toast", "shared_memory",
+            }
+            if act not in _ro_acts:
+                return JSONResponse({"ok": False, "error": "PC commands disabled (allowPcCommands=false)."}, status_code=403)
         data = await self._json_body(request)
         try:
             if act == "play_youtube":
@@ -3243,7 +3402,165 @@ class BridgeServer:
                     str(data.get("title") or "Project AGY"),
                     str(data.get("message") or ""),
                 )
+            elif act == "check_processes":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.check_processes,
+                    str(data.get("query") or ""),
+                    int(data.get("pid") or 0),
+                    int(data.get("port") or 0),
+                    str(data.get("sort_by") or "ram"),
+                    int(data.get("limit") or 25),
+                    bool(data.get("include_cmdline", False)),
+                    bool(data.get("detect_duplicates", True)),
+                )
+            elif act == "win_events":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.win_events,
+                    str(data.get("log_name") or "Application"),
+                    int(data.get("minutes") or 60),
+                    str(data.get("level") or "error"),
+                    str(data.get("source") or ""),
+                    int(data.get("limit") or 20),
+                )
+            elif act == "net_diag":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.net_diag,
+                    str(data.get("host") or ""),
+                    int(data.get("port") or 0),
+                    bool(data.get("include_ports", True)),
+                )
+            elif act == "log_watch":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.log_watch,
+                    str(data.get("path") or ""),
+                    str(data.get("pattern") or ""),
+                    int(data.get("tail_lines") or 40),
+                    float(data.get("timeout_seconds") or 0.0),
+                    bool(data.get("regex", False)),
+                )
+            elif act == "clipboard_history":
+                from core import power_tools
+                if not hasattr(self, "_clip_history"):
+                    self._clip_history = power_tools.ClipboardHistoryStore(Path(self._data_dir) / "clipboard_history.json")
+                def _ch_get() -> str:
+                    r = self.pc.clipboard_control("get", "")
+                    return str(r.get("text") or "") if isinstance(r, dict) else ""
+                def _ch_set(v: str) -> Any:
+                    return self.pc.clipboard_control("set", v)
+                res = await asyncio.to_thread(
+                    self._clip_history.handle,
+                    str(data.get("action") or "list"),
+                    int(data.get("index") or 0),
+                    str(data.get("query") or ""),
+                    _ch_get,
+                    _ch_set,
+                )
+            elif act == "power_ctl":
+                from core import power_tools
+                res = await asyncio.to_thread(
+                    power_tools.power_ctl,
+                    str(data.get("action") or "status"),
+                    str(data.get("plan") or ""),
+                    int(data["brightness"]) if data.get("brightness") is not None else -1,
+                    int(data.get("minutes") or 0),
+                    bool(data.get("keep_display", False)),
+                )
+            elif act == "audio_device_ctl":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.audio_device_ctl, str(data.get("action") or "list"), str(data.get("device_name") or ""), str(data.get("role") or "output"))
+            elif act == "startup_audit":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.startup_audit, str(data.get("action") or "list"), str(data.get("name") or ""), str(data.get("scope") or "HKCU"))
+            elif act == "winget_check":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.winget_check, int(data.get("limit") or 25))
+            elif act == "gpu_sensors":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.gpu_sensors)
+            elif act == "window_snap":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.window_snap, str(data.get("layout") or "left"), str(data.get("title") or ""), int(data.get("monitor") or 0))
+            elif act == "archive_helper":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.archive_helper, str(data.get("action") or "list"), str(data.get("archive_path") or ""), str(data.get("target_path") or ""))
+            elif act == "qr_tool":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.qr_tool, str(data.get("action") or "generate"), str(data.get("data") or ""), str(data.get("image_path") or ""), str(data.get("output_path") or ""))
+            elif act == "diff_preview":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.diff_preview, str(data.get("path_a") or ""), str(data.get("path_b") or ""), int(data.get("max_lines") or 120))
+            elif act == "usb_devices":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.usb_devices, str(data.get("filter_class") or ""))
+            elif act == "adb_quick":
+                from core import extra_tools
+                res = await asyncio.to_thread(extra_tools.adb_quick, str(data.get("action") or "devices"), str(data.get("apk_path") or ""), str(data.get("output_path") or ""), str(data.get("log_filter") or ""), str(data.get("serial") or ""))
+            elif act == "push_notify":
+                from core import power_tools
+                title = str(data.get("title") or "Project AGY").strip()[:80]
+                text = str(data.get("message") or "").strip()[:3000]
+                urgent = bool(data.get("urgent", False))
+                actor = str(data.get("actor") or "antigravity").strip().lower()
+                raw_ch = data.get("channels")
+                if isinstance(raw_ch, str):
+                    req_ch = {x.strip().lower() for x in raw_ch.split(",") if x.strip()}
+                elif isinstance(raw_ch, list):
+                    req_ch = {str(x).strip().lower() for x in raw_ch if str(x).strip()}
+                else:
+                    req_ch = {"all"}
+                if not text:
+                    res = {"ok": False, "error": "message is required"}
+                else:
+                    want_all = "all" in req_ch or not req_ch
+                    disabled_set = set(self._disabled_mcp_list())
+                    delivered: Dict[str, Any] = {}
+                    # 1. Windows Toast
+                    if (want_all or "pc" in req_ch) and "pc_toast" not in disabled_set:
+                        try:
+                            tr = await asyncio.to_thread(power_tools.pc_toast, title, text[:240])
+                            delivered["pc"] = bool(tr.get("ok"))
+                        except Exception as exc:
+                            delivered["pc"] = f"error:{type(exc).__name__}"
+                    # 2. AgyHub Web Push Notification
+                    if want_all or "hub" in req_ch:
+                        await self.broadcast_all({
+                            "type": "push_notification",
+                            "title": title,
+                            "message": text[:280],
+                            "urgent": urgent,
+                            "actor": actor,
+                            "ts": _now_ms(),
+                        })
+                        delivered["hub"] = True
+                    # 3. AgyPhone Android Push (+ offline queue)
+                    if (want_all or "phone" in req_ch) and self._module_enabled("agyPhone") and "phone_message" not in disabled_set:
+                        entry = self.record_message(role="agent", sender=title, text=text, urgent=urgent, actor=actor)
+                        delivered["phone"] = True if self.get_connected_phones() else "queued_offline"
+                        if not self.get_connected_phones():
+                            await self._queue_phone_message(entry)
+                    # 4. External Telegram / Discord connectors (when configured & enabled)
+                    want_tg = want_all or "telegram" in req_ch
+                    want_dc = want_all or "discord" in req_ch
+                    if want_tg or want_dc:
+                        push_txt = f"{title}\n{text}" if title else text
+                        allowed_types = ({t for t, flag in (("telegram", want_tg), ("discord", want_dc)) if flag})
+                        ext_res = await asyncio.to_thread(
+                            self.scout.connectors.broadcast_push,
+                            push_txt,
+                            types=allowed_types,
+                        )
+                        for item in ext_res:
+                            ct = item.get("type")
+                            if ct in allowed_types:
+                                delivered[f"{ct}:{item.get('id')}"] = item.get("status")
+                    res = {"ok": True, "title": title, "urgent": urgent, "delivered": delivered}
             elif act == "voice_speak":
+                if not self._module_enabled("agyQuickTask"):
+                    return JSONResponse({"ok": False, "disabled": True, "error": "Module 'agyQuickTask' is disabled."}, status_code=403)
                 txt = str(data.get("text") or "").strip()
                 if not txt:
                     res = {"ok": False, "error": "text is required"}
@@ -3293,6 +3610,7 @@ class BridgeServer:
         token = (qs.get("token") or [""])[0]
         client_type = (qs.get("client") or ["android"])[0]
         device_name = (qs.get("device") or ["Android Phone" if client_type == "android" else "Web Browser"])[0]
+        device_id = (qs.get("device_id") or qs.get("deviceId") or [""])[0].strip()
         remote = ws.client.host if ws.client else ""
 
         await ws.accept()
@@ -3306,10 +3624,12 @@ class BridgeServer:
             await ws.close(code=4001, reason="Unauthorized")
             return
 
-        # Deduplicate previous connection from the same Android device
+        # Deduplicate previous connection from the same Android device (prefer unique device_id).
         if client_type == "android":
             for old_id, old in list(self.clients.items()):
-                if old.client_type == "android" and old.device_name == device_name:
+                old_dev_id = getattr(old, "device_id", "")
+                same_dev = bool(device_id and old_dev_id == device_id) or (not device_id and not old_dev_id and old.device_name == device_name)
+                if old.client_type == "android" and same_dev:
                     try:
                         await old.ws.close(code=1000, reason="Replaced")
                     except Exception:
@@ -3318,6 +3638,7 @@ class BridgeServer:
 
         cid = make_id(client_type)
         conn = _ClientConn(ws=ws, client_id=cid, client_type=client_type, device_name=device_name)
+        conn.device_id = device_id
         self.clients[cid] = conn
 
         hist = self.storage.get_history(limit=60)
@@ -3725,6 +4046,12 @@ class BridgeServer:
             ("power", "pc_ocr"), ("power", "service_ctl"), ("power", "system_diag"),
             ("power", "active_context"), ("power", "pc_toast"), ("power", "voice_speak"),
             ("power", "shared_memory"), ("power", "pc_checkpoint"),
+            ("power", "push_notify"), ("power", "check-processes"),
+            ("power", "win_events"), ("power", "net_diag"), ("power", "log_watch"),
+            ("power", "clipboard_history"), ("power", "power_ctl"),
+            ("power", "audio_device_ctl"), ("power", "startup_audit"), ("power", "winget_check"),
+            ("power", "gpu_sensors"), ("power", "window_snap"), ("power", "archive_helper"),
+            ("power", "qr_tool"), ("power", "diff_preview"), ("power", "usb_devices"), ("power", "adb_quick"),
         ]
         disabled = set(self._disabled_mcp_list())
         mods = self._modules_dict()
@@ -3749,7 +4076,7 @@ class BridgeServer:
                 "models": ["silero_vad", "gigaam", "whisper_large_v3", "silero_v5_ru", "ru_RU-irina-medium"],
             },
             "agyConsole": {"mcpTools": [], "models": []},
-            "agyScout": {"mcpTools": ["phone_message", "pc_toast"], "models": []},
+            "agyScout": {"mcpTools": ["phone_message", "pc_toast", "push_notify", "check-processes"], "models": []},
         }
         mcp_items = []
         for g, n in ALL_TOOLS:

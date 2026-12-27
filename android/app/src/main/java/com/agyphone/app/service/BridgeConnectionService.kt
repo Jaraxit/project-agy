@@ -37,6 +37,7 @@ import com.agyphone.app.data.BridgeRepository
 import com.agyphone.app.data.CallPhase
 import com.agyphone.app.data.ChatAttachment
 import com.agyphone.app.data.ChatMessage
+import com.agyphone.app.data.ChatMessageAction
 import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.PrefsStore
 import com.agyphone.app.data.ScoutDelegation
@@ -436,7 +437,31 @@ class BridgeConnectionService : Service() {
                     val payload = JSONObject().put("type", "scout_topic_action").put("action", act)
                     if (tid.isNotEmpty()) payload.put("id", tid)
                     if (nm.isNotEmpty()) payload.put("name", nm)
-                    sendWsJson(payload)
+                    val sent = sendWsJson(payload)
+                    if (!sent) {
+                        val host = BridgeRepository.activeHost.value.ifBlank { prefsStore.load().serverUrl }
+                        val tok = prefsStore.load().pairingToken
+                        if (host.isNotBlank() && tok.isNotBlank()) {
+                            httpExecutor.execute {
+                                runCatching {
+                                    val base = if (host.startsWith("http", true)) host.trimEnd('/') else "http://${host.trimEnd('/')}"
+                                    val url = if (act == "add") "$base/api/scout/topics" else "$base/api/scout/topics/$tid"
+                                    val bodyJson = if (act == "add") {
+                                        JSONObject().put("name", nm)
+                                    } else {
+                                        JSONObject().put("action", act).put("by", "android")
+                                    }
+                                    val req = Request.Builder()
+                                        .url(url)
+                                        .addHeader("Authorization", "Bearer $tok")
+                                        .post(bodyJson.toString().toRequestBody(JSON_MEDIA))
+                                        .build()
+                                    pollHttpClient.newCall(req).execute().close()
+                                }
+                                refreshScoutLogHttp()
+                            }
+                        }
+                    }
                 }
             }
             CMD_CALL_START -> {
@@ -804,9 +829,10 @@ class BridgeConnectionService : Service() {
                     val msgObj = item.optJSONObject("message") ?: item
                     val msg = parseMessage(msgObj)
                     if (msg != null) {
+                        val allowNotify = msgObj.optBoolean("notify", true)
                         mainHandler.post {
                             BridgeRepository.addOrUpdateMessage(msg)
-                            if (msg.role == "agent" && (msg.actor == ActorId.AGYSCOUT || !BridgeRepository.isAppInForeground)) {
+                            if (msg.role == "agent" && !BridgeRepository.isAppInForeground && (msg.actor != ActorId.AGYSCOUT || allowNotify)) {
                                 showMessageNotification(msg)
                             }
                         }
@@ -868,7 +894,7 @@ class BridgeConnectionService : Service() {
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         val appVer = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.2.8"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.4.0beta3"
         val payload = JSONObject()
             .put("type", "device_info")
             .put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
@@ -1059,6 +1085,12 @@ class BridgeConnectionService : Service() {
                 }
             }
 
+            "scout_message_updated" -> {
+                parseMessage(json.optJSONObject("message"))?.let {
+                    BridgeRepository.addOrUpdateMessage(it)
+                }
+            }
+
             "history_cleared" -> {
                 BridgeRepository.clearHistory()
             }
@@ -1103,7 +1135,9 @@ class BridgeConnectionService : Service() {
                 val msg = parseMessage(msgObj, fallback = json) ?: return
                 BridgeRepository.addOrUpdateMessage(msg)
                 if (msg.role == "agent" && msg.actor == ActorId.AGYSCOUT) {
-                    if (msgObj.optBoolean("notify", true)) showMessageNotification(msg)
+                    if (!BridgeRepository.isAppInForeground && msgObj.optBoolean("notify", true)) {
+                        showMessageNotification(msg)
+                    }
                 } else if (msg.role == "agent") {
                     BridgeRepository.updateIdentity(
                         BridgeRepository.identity.value.copy(
@@ -1313,6 +1347,16 @@ class BridgeConnectionService : Service() {
             )
         }
 
+        val actionObj = obj.optJSONObject("action")
+        val parsedAction = if (actionObj != null && actionObj.optString("id").isNotBlank()) {
+            ChatMessageAction(
+                type = actionObj.optString("type", ""),
+                id = actionObj.optString("id", ""),
+                label = actionObj.optString("title", actionObj.optString("name", "")),
+                status = actionObj.optString("status", "")
+            )
+        } else null
+
         return ChatMessage(
             id = obj.optString("id", UUID.randomUUID().toString()),
             role = obj.optString("role", "agent"),
@@ -1331,7 +1375,8 @@ class BridgeConnectionService : Service() {
             mediaType = mediaType,
             durationS = durationS,
             attachmentSteps = attachmentSteps,
-            attachments = parsedAttachments
+            attachments = parsedAttachments,
+            action = parsedAction
         )
     }
 

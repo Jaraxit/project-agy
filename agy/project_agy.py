@@ -217,13 +217,16 @@ def _try_build_agydive(
             errors["agydive"] = msg
         return None
     try:
-        return AgyDiveController(
+        ctrl = AgyDiveController(
             config=cfg,
             event_bus=bus,
             identity=tracker,
             voice=voice,
             overlay_enabled=overlay_enabled,
         )
+        if hasattr(ctrl, "set_language"):
+            ctrl.set_language(cfg.ui_language)
+        return ctrl
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"
         logger.exception("Failed to initialize AgyDiveController (%s)", msg)
@@ -606,7 +609,12 @@ class ProjectAgyApp:
 
             def _on_interrupt(abort_ms: float = 0.0) -> None:
                 self.bus.emit("voice.interrupt", {"abort_ms": float(abort_ms)})
-                self.panic_stop(reason="voice_interrupt")
+                # Stop speaking locally without killing active AgyDive/background tasks on a 60ms noise burst!
+                if self.voice is not None and hasattr(self.voice, "stop_speaking"):
+                    try:
+                        self.voice.stop_speaking()
+                    except Exception:
+                        pass
 
             for setter_name, handler in (
                 ("on_wake", _on_wake),
@@ -647,7 +655,9 @@ class ProjectAgyApp:
                     on_submit=lambda text: self._handle_hud_submit(text),
                     on_toggle_silent=lambda s: self.set_silent(bool(s)),
                     on_stop=lambda: self.panic_stop(reason="hud_stop"),
-                    on_mode_switch=lambda mode: self.switch_mode(mode),
+                    on_mode_switch=lambda mode: self.switch_mode(
+                        f"agydive_{mode}" if str(mode).lower() in ("auto", "guide", "action", "pause") else str(mode)
+                    ),
                 )
             except Exception:
                 self.logger.debug("Could not wire AgyDive HUD callbacks", exc_info=True)
@@ -1100,14 +1110,30 @@ class ProjectAgyApp:
                         getattr(self.voice, method)(getattr(cfg, field_name))
                     except Exception:
                         self.logger.debug("Voice config sync failed for %s", field_name, exc_info=True)
-            if "wakeEnabled" in changed and hasattr(self.voice, "pause_wake"):
+            if "wakeEnabled" in changed:
+                if hasattr(self.voice, "set_wake_enabled"):
+                    try:
+                        self.voice.set_wake_enabled(bool(cfg.wake_enabled))
+                    except Exception:
+                        pass
+                if hasattr(self.voice, "pause_wake"):
+                    try:
+                        self.voice.pause_wake(not cfg.wake_enabled)
+                    except Exception:
+                        pass
+            if "assistantName" in changed and hasattr(self.voice, "set_assistant_name"):
                 try:
-                    self.voice.pause_wake(not cfg.wake_enabled)
+                    self.voice.set_assistant_name(cfg.assistant_name)
                 except Exception:
                     pass
         if self.nevada is not None:
             self._syncing_mode = True
             try:
+                if "assistantName" in changed and hasattr(self.nevada, "set_assistant_name"):
+                    try:
+                        self.nevada.set_assistant_name(cfg.assistant_name)
+                    except Exception:
+                        pass
                 if "nevadaSilent" in changed and hasattr(self.nevada, "set_silent"):
                     try:
                         self.nevada.set_silent(cfg.nevada_silent)
@@ -1118,13 +1144,32 @@ class ProjectAgyApp:
                         self.nevada.set_gaming_mode(cfg.gaming_mode)
                     except Exception:
                         pass
+                if "uiLanguage" in changed and hasattr(self.nevada, "set_language"):
+                    try:
+                        self.nevada.set_language(cfg.ui_language)
+                    except Exception:
+                        pass
             finally:
                 self._syncing_mode = False
-        if self.agydive is not None and "nevadaSilent" in changed and hasattr(self.agydive, "set_silent"):
-            try:
-                self.agydive.set_silent(cfg.nevada_silent)
-            except Exception:
-                self.logger.debug("AgyDive config sync failed for nevadaSilent", exc_info=True)
+        if self.agydive is not None:
+            if "uiLanguage" in changed and hasattr(self.agydive, "set_language"):
+                try:
+                    self.agydive.set_language(cfg.ui_language)
+                except Exception:
+                    pass
+            if "nevadaSilent" in changed and hasattr(self.agydive, "set_silent"):
+                try:
+                    self.agydive.set_silent(cfg.nevada_silent)
+                except Exception:
+                    self.logger.debug("AgyDive config sync failed for nevadaSilent", exc_info=True)
+            if any(k in changed for k in ("diveModel", "diveDeepModel", "disableXhigh")) and hasattr(self.agydive, "set_models"):
+                try:
+                    d_primary = str(getattr(cfg, "dive_model", "") or "gemini-helium-low")
+                    d_raw_deep = str(getattr(cfg, "dive_deep_model", "") or "").strip()
+                    d_deep = "" if (d_raw_deep.lower() in ("", "off", "none") or getattr(cfg, "disable_xhigh", False)) else d_raw_deep
+                    self.agydive.set_models(d_primary, d_deep)
+                except Exception:
+                    self.logger.debug("AgyDive config sync failed for models", exc_info=True)
         if self.tray is not None:
             self.tray.update_state(
                 silent=cfg.nevada_silent,
@@ -1275,11 +1320,17 @@ class ProjectAgyApp:
         elif action == "toggle_wake":
             new_val = not self.cfg.wake_enabled
             self.cfg.update({"wakeEnabled": new_val}, persist=True)
-            if self.voice is not None and hasattr(self.voice, "pause_wake"):
-                try:
-                    self.voice.pause_wake(not new_val)
-                except Exception:
-                    pass
+            if self.voice is not None:
+                if hasattr(self.voice, "set_wake_enabled"):
+                    try:
+                        self.voice.set_wake_enabled(bool(new_val))
+                    except Exception:
+                        pass
+                if hasattr(self.voice, "pause_wake"):
+                    try:
+                        self.voice.pause_wake(not new_val)
+                    except Exception:
+                        pass
             if self.tray is not None:
                 self.tray.update_state(wake_enabled=new_val)
         elif action == "toggle_gaming":

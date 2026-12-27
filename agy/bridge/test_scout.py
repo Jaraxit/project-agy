@@ -165,17 +165,23 @@ class ScoutTest(unittest.IsolatedAsyncioTestCase):
         rej = await s.reject_delegation(prop2["id"], rejected_by="phone")
         self.assertTrue(rej["ok"])
         self.assertEqual(ran, [])
-        # Approving executes exactly once; double-approve is blocked
+        # Approving executes exactly once; double-approve is blocked; Antigravity replies to AgyScout (NOT raw to user!)
+        s.think = AsyncMock(return_value={"message": "Scout summary after Antigravity fixed it.", "done": True})
         ok1 = await s.approve_delegation(did, approved_by="dashboard")
         self.assertTrue(ok1["ok"])
         ok2 = await s.approve_delegation(did, approved_by="dashboard")
         self.assertFalse(ok2["ok"])
-        for _ in range(50):
-            if s.get_delegations()[0]["status"] == "done":
+        for _ in range(60):
+            if s.get_delegations()[0]["status"] == "done" and any(c.args[0] == "delegation_result" for c in s.think.call_args_list):
                 break
             await asyncio.sleep(0.01)
         self.assertEqual(len(ran), 1)
         self.assertEqual(ran[0][0], did)
+        handoff_calls = [c for c in s.think.call_args_list if c.args[0] == "delegation_result"]
+        self.assertEqual(len(handoff_calls), 1)
+        self.assertEqual(handoff_calls[0].args[1]["antigravityResponse"], "patched successfully")
+        self.assertFalse(any("Antigravity (done):" in m["text"] for m in s.history))
+        self.assertTrue(any("Scout summary after Antigravity fixed it." in m["text"] for m in s.history))
         # /log and /delegate chat commands work cleanly
         await s.submit("/delegate Run full audit")
         await s.submit("/log")
@@ -330,6 +336,7 @@ class BridgeRoundTrip(unittest.TestCase):
 
         with patch("bridge.scout.github_snapshot", return_value={}), \
                 patch("bridge.server.run_agy_prompt", side_effect=lambda **kw: answer(message="done-by-agy")) as run_agy, \
+                patch("bridge.scout.run_agy_prompt", side_effect=lambda **kw: answer(message="scout-summary-after-agy")), \
                 patch("core.power_tools.pc_toast", return_value={"ok": True}), \
                 patch("core.prompt_builder.default_gemini_md_path", return_value=Path(self.tmp.name) / "no.md"):
             self._req("/api/modules", "POST", {"modules": {"agyScout": True}})
@@ -422,13 +429,13 @@ class BridgeRoundTrip(unittest.TestCase):
             self.assertIn("python+release", called_urls[0])
             self.assertEqual(res[0]["items"][0]["title"], "Sample update")
 
-            # Scout proposes topic -> waits for consent -> approves -> fetches & deduplicates
+            # Scout proposes at most 1 quiet topic -> waits for consent -> cooldown blocks spam
             s = AgyScout(
                 Path(self.tmp.name) / "sc_topics",
                 lambda: {
                     "repo": "", "lang": "en", "token": "", "exe": "",
                     "primary": "m1", "deep": "m2", "high": False,
-                    "pcScanEnabled": True, "newsEnabled": True,
+                    "pcScanEnabled": True, "newsEnabled": True, "activityLevel": "medium",
                 },
                 lambda: [],
                 AsyncMock(),
@@ -437,10 +444,17 @@ class BridgeRoundTrip(unittest.TestCase):
             s.think = AsyncMock(return_value={
                 "message": "Found storage note",
                 "done": False,
-                "topicProposals": [{"name": "Test Topic", "query": "test topic", "reason": "Seen in workspace"}],
+                "topicProposals": [
+                    {"name": "Test Topic", "query": "test topic", "reason": "Seen in workspace"},
+                    {"name": "Spam Second", "query": "spam second", "reason": "Should be ignored"},
+                ],
             })
             await s.step("scan", "scan", "check")
             self.assertEqual(s.pending_topic_count(), 1)
+            self.assertEqual(len(s.get_topics()), 1)
+            self.assertIsNone(await s.propose_topic("Too Soon", query="too soon"))
+            topic_msg = next(m for m in s.history if isinstance(m.get("action"), dict) and m["action"].get("type") == "topic")
+            self.assertFalse(topic_msg["notify"])
             tid = s.get_topics()[0]["id"]
             with patch("bridge.scout_scanners.fetch_topic_updates") as fetch_mock:
                 await s.scan_news()
@@ -471,3 +485,239 @@ class BridgeRoundTrip(unittest.TestCase):
         self.assertEqual(code4, 200)
         self.assertTrue(sc_res["ok"])
         self._req("/api/modules", "POST", {"modules": {"agyScout": False}})
+
+    def test_connectors_masking_parsers_and_preference_memory(self):
+        from io import BytesIO
+        from datetime import datetime, timedelta, timezone
+        from bridge import scout_connectors as conn_mod
+
+        store = conn_mod.ConnectorStore(Path(self.tmp.name) / "sc_conns.json")
+        # Add RSS, ICS, IMAP, Telegram, Discord and verify ALL secrets are masked
+        rss_c = store.add("rss", "Tech Feed", {"url": "https://example.com/feed.xml"})
+        ics_c = store.add("ics", "Work Cal", {"url": "https://cal.example.com/secret.ics"})
+        imap_c = store.add("imap", "Mail", {"host": "imap.example.com", "username": "u@example.com", "password": "pw_secret_value"})
+        tg_c = store.add("telegram", "MyTG", {"botToken": "123456:FAKE_TOKEN_XYZ", "chatId": "999"})
+        dc_c = store.add("discord", "MyDC", {"webhookUrl": "https://discord.com/api/webhooks/1/SECRET_WH"})
+        pub = json.dumps(store.list_public())
+        for secret in ("pw_secret_value", "FAKE_TOKEN_XYZ", "SECRET_WH", "secret.ics"):
+            self.assertNotIn(secret, pub)
+        self.assertTrue(imap_c["config"]["passwordSet"])
+        self.assertTrue(tg_c["config"]["botTokenSet"])
+        self.assertTrue(dc_c["config"]["webhookSet"])
+        self.assertTrue(ics_c["config"]["urlSet"])
+
+        # Atom + ICS parsers + IMAP readonly headers-only
+        soon = (datetime.now(timezone.utc) + timedelta(hours=3)).strftime("%Y%m%dT%H%M%SZ")
+        atom = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Atom Release</title><link href="https://example.com/r1"/><updated>2026-12-27T10:00:00Z</updated></entry></feed>"""
+        ics = f"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Team Sync\r\nDTSTART:{soon}\r\nLOCATION:Meet\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".encode("utf-8")
+        def fake_open(req, timeout=10, context=None):
+            return BytesIO(atom if "feed.xml" in req.full_url else ics)
+        class FakeImap:
+            def __init__(self, host, port, ssl_context=None): pass
+            def login(self, u, p): pass
+            def select(self, m, readonly=False):
+                assert readonly is True
+                return ("OK", [b"1"])
+            def search(self, *a): return ("OK", [b"1"])
+            def fetch(self, mid, spec):
+                assert "BODY.PEEK[HEADER" in spec
+                return ("OK", [(b"1", b"From: Boss <b@example.com>\r\nSubject: Report\r\nMessage-ID: <m1>\r\n\r\n")])
+            def logout(self): pass
+        digest = store.poll_readers(urlopen_fn=fake_open, imap_cls=FakeImap)
+        by_type = {g["type"]: g for g in digest}
+        self.assertEqual(by_type["rss"]["items"][0]["title"], "Atom Release")
+        self.assertEqual(by_type["ics"]["items"][0]["title"], "Team Sync")
+        self.assertEqual(by_type["imap"]["items"][0]["title"], "Report")
+        # Outbound push via Telegram & Discord
+        sent = []
+        def fake_push(req, timeout=10, context=None):
+            sent.append(req.full_url)
+            return BytesIO(b"{}")
+        push_res = store.broadcast_push("Hello", urlopen_fn=fake_push)
+        self.assertEqual(len(push_res), 2)
+        self.assertTrue(all(r["status"] == "ok" for r in push_res))
+        self.assertTrue(store.toggle(rss_c["id"], False)["enabled"] is False)
+        self.assertTrue(store.delete(rss_c["id"]))
+
+        # REST connectors CRUD + masking
+        code, created = self._req("/api/scout/connectors", "POST", {
+            "type": "discord", "name": "Alerts", "config": {"webhookUrl": "https://discord.com/api/webhooks/99/NEVER_LEAK"}
+        })
+        self.assertEqual(code, 200)
+        self.assertNotIn("NEVER_LEAK", json.dumps(created))
+        cid = created["connector"]["id"]
+        code_d, _ = self._req(f"/api/scout/connectors/{cid}", "DELETE")
+        self.assertEqual(code_d, 200)
+
+        # Shared preference memory integration
+        async def check_mem():
+            s = AgyScout(
+                Path(self.tmp.name) / "sc_mem",
+                lambda: {"repo": "", "lang": "en", "token": "", "exe": "", "primary": "m1", "deep": "m2", "high": False},
+                lambda: [], AsyncMock(), AsyncMock(),
+            )
+            await s.submit("/remember Prefer concise morning summaries")
+            prefs = s.context()["userPreferences"]
+            self.assertTrue(any("concise morning summaries" in p["value"] for p in prefs))
+            key = next(p["key"] for p in prefs if "concise morning" in p["value"])
+            await s.submit(f"/forget {key}")
+            self.assertFalse(any(p["key"] == key for p in s.context()["userPreferences"]))
+        asyncio.run(check_mem())
+
+
+class ScoutOmniscientReaderTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_config_screenshots_default_off(self):
+        cfg = ProjectAgyConfig()
+        self.assertFalse(cfg.scoutScreenshotsEnabled)
+        self.assertFalse(cfg.modules["agyScout"])
+
+    def test_read_only_guards_and_readers(self):
+        import sqlite3
+        from bridge.scout_reader import capture_screen_observation, execute_read_request
+
+        # Disallowed / mutating actions blocked unconditionally
+        for bad in (
+            {"action": "write_file", "path": "x.txt"},
+            {"action": "shell", "command": "whoami"},
+            {"action": "reg_write", "path": "HKCU\\Software\\Test"},
+            {"action": "adb_read", "subaction": "install"},
+            {"action": "git_read", "subcommand": "commit"},
+            {"action": "web_read", "url": "http://127.0.0.1:8765/api/config"},
+            {"action": "web_read", "url": "http://169.254.169.254/latest/meta-data/"},
+            {"action": "screen_capture"},
+        ):
+            res = execute_read_request(bad, screenshots_enabled=False)
+            self.assertFalse(res["ok"], f"Expected blocked: {bad}")
+
+        # Filesystem read with secret redaction & binary hash fallback
+        txt = self.root / "sample.env"
+        txt.write_text("PORT=8765\nAPI_KEY=sk-live-secret1234567890abcd\nhello=world\n", encoding="utf-8")
+        r_txt = execute_read_request({"action": "fs_read", "path": str(txt), "startLine": 1, "endLine": 5})
+        self.assertTrue(r_txt["ok"])
+        self.assertFalse(r_txt["binary"])
+        self.assertIn("PORT=8765", r_txt["content"])
+        self.assertNotIn("sk-live-secret1234567890abcd", r_txt["content"])
+
+        binf = self.root / "blob.bin"
+        binf.write_bytes(b"\x00\x01\x02PNGDATA")
+        r_bin = execute_read_request({"action": "fs_read", "path": str(binf)})
+        self.assertTrue(r_bin["ok"])
+        self.assertTrue(r_bin["binary"])
+        self.assertTrue(r_bin["headSha256"])
+
+        r_list = execute_read_request({"action": "fs_list", "path": str(self.root)})
+        self.assertTrue(r_list["ok"])
+        self.assertEqual(r_list["totalEntries"], 2)
+
+        r_search = execute_read_request({"action": "fs_search", "path": str(self.root), "pattern": "*.env"})
+        self.assertTrue(r_search["ok"])
+        self.assertEqual(r_search["count"], 1)
+
+        r_drives = execute_read_request({"action": "fs_drives"})
+        self.assertTrue(r_drives["ok"])
+        self.assertGreaterEqual(len(r_drives["drives"]), 1)
+
+        # Read-only SQLite + write rejection + column redaction
+        db = self.root / "test.db"
+        con = sqlite3.connect(str(db))
+        con.execute("CREATE TABLE notes (id INTEGER, body TEXT, api_token TEXT)")
+        con.execute("INSERT INTO notes VALUES (1, 'hello', 'top-secret-value')")
+        con.commit()
+        con.close()
+
+        r_tbl = execute_read_request({"action": "sqlite_read", "path": str(db), "table": "notes"})
+        self.assertTrue(r_tbl["ok"])
+        self.assertEqual(r_tbl["rows"][0]["body"], "hello")
+        self.assertEqual(r_tbl["rows"][0]["api_token"], "[REDACTED]")
+
+        for bad_sql in ("DELETE FROM notes", "SELECT 1; DROP TABLE notes", "UPDATE notes SET body='x'"):
+            r_bad = execute_read_request({"action": "sqlite_read", "path": str(db), "sql": bad_sql})
+            self.assertFalse(r_bad["ok"], f"Expected blocked SQL: {bad_sql}")
+
+        # Registry read-only & env secret redaction
+        r_reg = execute_read_request({"action": "reg_read", "path": r"HKCU\Environment"})
+        self.assertTrue(r_reg["ok"])
+
+        with patch.dict("os.environ", {"MY_TEST_API_KEY": "supersecret999"}):
+            r_env = execute_read_request({"action": "env_vars", "query": "MY_TEST_API_KEY"})
+            self.assertTrue(r_env["ok"])
+            self.assertEqual(r_env["vars"]["MY_TEST_API_KEY"], "[REDACTED]")
+
+        # Sensitive window privacy guard skips screenshot & OCR
+        with patch("bridge.scout_reader._foreground_window_title", return_value="1Password - Vault"):
+            obs, _ = capture_screen_observation(self.root / "screens", force=True)
+            self.assertTrue(obs["ok"])
+            self.assertTrue(obs["skipped"])
+            self.assertEqual(obs["reason"], "sensitive_window")
+
+    async def test_multi_round_read_requests_and_screenshot_toggle(self):
+        sample = self.root / "notes.txt"
+        sample.write_text("alpha=42\nbeta=99\n", encoding="utf-8")
+        cfg = {
+            "repo": "", "lang": "en", "token": "", "exe": "",
+            "primary": "m1", "deep": "m2", "high": False,
+            "screenshotsEnabled": False,
+        }
+        scout = AgyScout(
+            self.root / "sc",
+            lambda: cfg,
+            lambda: [],
+            AsyncMock(),
+            AsyncMock(),
+            agy_state_fn=lambda: {"phonesOnline": 1, "enabledModules": {"agyScout": True}},
+        )
+
+        # Screenshots disabled by default -> zero captures
+        with patch("bridge.scout.capture_screen_observation") as cap_mock:
+            await scout.scan_screen()
+            cap_mock.assert_not_called()
+
+        # Enable screenshots -> captures, detects error, and clear() wipes JPEGs
+        cfg["screenshotsEnabled"] = True
+        scout.screens_dir.mkdir(parents=True, exist_ok=True)
+        (scout.screens_dir / "screen_1.jpg").write_bytes(b"fakejpg")
+        with patch("bridge.scout.capture_screen_observation", return_value=(
+            {
+                "ok": True, "skipped": False, "ts": 123456, "window": "Terminal",
+                "diff": 12.5, "hasError": True, "errorLines": ["Traceback (most recent call last):"],
+                "ocr": "Traceback (most recent call last):", "imageFile": "screen_1.jpg",
+            },
+            None,
+        )):
+            await scout.scan_screen()
+        self.assertEqual(len(scout.screen_observations), 1)
+        self.assertTrue(scout.context()["screenObservations"][0]["hasError"])
+        self.assertEqual(scout.status()["recentScreenErrors"], 1)
+        await scout.clear()
+        self.assertFalse(scout.screen_observations)
+        self.assertFalse(list(scout.screens_dir.glob("screen_*.jpg")))
+
+        # Multi-round readRequests on chat (queue popped ONLY after final answer!)
+        await scout.submit("What is alpha in notes.txt and how many phones are online?")
+        replies = [
+            answer(
+                message="",
+                readRequests=[
+                    {"action": "fs_read", "path": str(sample)},
+                    {"action": "agy_state"},
+                ],
+            ),
+            answer(message="alpha is 42 and 1 phone is online."),
+        ]
+        with patch("bridge.scout.run_agy_prompt", side_effect=replies) as run_mock:
+            await scout.step("chat", "chat", scout.queue[0])
+        self.assertEqual(run_mock.call_count, 2)
+        self.assertEqual(len(scout.queue), 0)
+        self.assertIn("alpha is 42", scout.history[-1]["text"])
+        read_logs = [e for e in scout.get_logs(40) if e["kind"] == "read"]
+        self.assertEqual(len(read_logs), 2)
+        # Ensure read-only sandbox flags on BOTH rounds
+        for call in run_mock.call_args_list:
+            self.assertTrue(call.kwargs["sandbox"])
+            self.assertFalse(call.kwargs["allow_pc_commands"])
+

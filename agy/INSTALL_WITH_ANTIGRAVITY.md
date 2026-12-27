@@ -36,7 +36,7 @@
    - Установить ли полноценный Electron (`npm.cmd install` в `desktop-hub/`)? *(Если нет — ярлык автоматически откроет `http://127.0.0.1:8765/` в режиме чистого окна `--app=` через Edge или Chrome.)*
 8. **Системный промпт для Antigravity (в `AgyHub → Модули` и `GEMINI.md`):**
    - Включить все 7 разделов по умолчанию, **или** выбрать конкретные?
-     - `mcp_awareness` — знание о существовании MCP-сервера `project-agy` (35 инструментов)
+     - `mcp_awareness` — знание о существовании MCP-сервера `project-agy` (52 инструмента)
      - `mcp_proactive` — активное использование MCP-инструментов (UIA, OCR, диагностика, память, чекпоинты)
      - `tester_push` — обязательные живые проверки GUI через `tester`
      - `calls_policy` — политика звонков через `AgyPhone`
@@ -50,7 +50,7 @@
 
 ### Шаг 2. Проверка и установка базовых программ
 Проверь наличие и при необходимости поставь недостающие компоненты:
-- **Python 3.11–3.15** (`where python`): `winget install -e --id Python.Python.3.12` *(поддерживается `3.12+`; с `v2.2.9.1` исправлен баг `wintypes.HCURSOR` в Python 3.12 и принудительно включён UTF-8 `PYTHONUTF8=1`)*
+- **Python 3.12–3.15** (`where python`): `winget install -e --id Python.Python.3.12` *(с `v2.2.9.1` исправлен баг `wintypes.HCURSOR` в Python 3.12 и принудительно включён UTF-8 `PYTHONUTF8=1`; `.vbs`-лаунчеры ищут `Python312`–`Python315`)*
 - **Архив не открывается в WinRAR (`Inaccessible`):** распаковывай стандартным Проводником Windows или `Expand-Archive` (и при необходимости сними метку блокировки `Unblock-File`).
 - **После копирования** удали временную папку установщика, чтобы на Рабочем столе не было двух копий `Project AGY`.
 - **Путь `mcp_config.json`:** проверь `%USERPROFILE%\.gemini\config\mcp_config.json` (если в твоей сборке используется `%USERPROFILE%\.gemini\antigravity\mcp_config.json` — пропиши туда).
@@ -76,29 +76,42 @@
 ### Шаг 4. Установка Python-зависимостей
 > **Примечание:** установка может занять **5–10 минут** (скачиваются тяжёлые пакеты `torch` ~132 MB, `imageio-ffmpeg` ~39 MB, `scipy` ~37 MB, `av` ~30 MB, `ctranslate2` ~25 MB, `onnxruntime` ~17 MB и `certifi`).
 
-- Для **`AGY`**: `pip install -r requirements.txt` *(устанавливает `faster-whisper` как библиотеку; веса `Whisper large-v3` и `Silero TTS v5` скачиваются на Шаге 8 через `all_core`!)*
+- Для **`AGY`**: `pip install -r requirements.txt` *(устанавливает `faster-whisper` как библиотеку; веса `Whisper large-v3` и `Silero TTS v5` скачиваются на Шаге 8 по выбору пользователя! Для CUDA-ускорения `Whisper` на NVIDIA GPU при необходимости дополнительно поставь `pip install nvidia-cublas-cu12 nvidia-cuda-nvrtc-cu12 nvidia-cudnn-cu12`, иначе используется CPU-фоллбэк.)*
 - Для **`AGYstorm`**: `pip install -r requirements-storm.txt`
 
 ---
 
 ### Шаг 5. Применение выбранных настроек в `data/config.json`
 Создай или обнови `data/config.json` через `core.config.ProjectAgyConfig`:
-- `edition` / `theme` (`"agy"` или `"agystorm"`) — если выбрана `agystorm`, вызови `cfg.apply_edition_profile("agystorm")`.
-- `assistantName` и `uiLanguage`.
+- `edition` / `theme` (`"agy"` или `"agystorm"`) — если выбрана `agystorm`, вызови `cfg.apply_edition_profile("agystorm")`, и **обязательно** сохрани через `cfg.save()`.
+- `assistantName` и `uiLanguage` (`"ru"` или `"en"` — автоматически передаётся в `AgyScout`, `Nevada`, `Commentator`, `AgyDive` и промпт `Antigravity`).
 - `autoGamingMode` (по умолчанию `true`, `autoGamingThreshold`: `60`) — авто-переход в игровой режим при внешней нагрузке CPU > 60%.
-- `modules`: `{"agyDive": ..., "agyPhone": ..., "agyQuickTask": ..., "agyConsole": ...}`.
+- `modules`: `{"agyDive": ..., "agyPhone": ..., "agyQuickTask": ..., "agyConsole": ..., "agyScout": ...}` *(включай `agyScout` только если пользователь явно согласился в Шаге 1)*.
+- `scoutScreenshotsEnabled`: `false` по умолчанию (включается только явно пользователем в `AgyHub → Настройки → Настройки AgyScout`).
 - `promptEnabled` и `promptModules` (7 флагов из ответа пользователя).
 - `updateRepo` (по умолчанию `"Jaraxit/project-agy"`). Если пользователь передал PAT — сохрани **только** локально в `data/config.json`, никогда не печатай его в ответах и логах!
 
 ---
 
 ### Шаг 6. Подключение MCP-сервера, системного промпта и `AgyConsole`
-1. Пропиши `mcp\project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json`.
-2. Сгенерируй и синхронизируй выбранные разделы системного промпта в `%USERPROFILE%\.gemini\config\GEMINI.md` через маркеры `<!-- PROJECT_AGY_PROMPT_START -->` / `<!-- PROJECT_AGY_PROMPT_END -->` (чужие правила не затрагиваются):
-   ```powershell
-   python -c "import sys; sys.path.insert(0, r'<путь к Project AGY>'); from core import prompt_builder as pb; enabled, text = pb.load_prompt_from_config(); pb.sync_to_gemini_md(pb.default_gemini_md_path(), text if enabled else ''); print('GEMINI.md synced', 'enabled=' + str(enabled))"
+1. Пропиши `mcp\project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json`:
+   ```json
+   {
+     "mcpServers": {
+       "project-agy": {
+         "command": "python",
+         "args": ["<путь к Project AGY>\\mcp\\project_agy_mcp.py"],
+         "env": { "PYTHONUTF8": "1" }
+       }
+     }
+   }
    ```
-3. Если пользователь включил **`AgyConsole`** — скопируй папку **`..\agy-console`** (она лежит **на уровень выше** `agy/`, в корне репозитория/архива рядом с `agy/`!) в `%USERPROFILE%\.gemini\config\plugins\pulse-console` (или активируй плагин `AgyConsole`).
+   *(Если в твоей сборке используется `%USERPROFILE%\.gemini\antigravity\mcp_config.json` — пропиши туда.)*
+2. Сгенерируй и синхронизируй выбранные разделы системного промпта в `%USERPROFILE%\.gemini\config\GEMINI.md` через маркеры `<!-- PROJECT_AGY_PROMPT_START -->` / `<!-- PROJECT_AGY_PROMPT_END -->` (чужие правила не затрагиваются; не добавляй `\` в конце пути):
+   ```powershell
+   python -c "import sys; sys.path.insert(0, r'<путь к Project AGY без слеша в конце>'); from core import prompt_builder as pb; enabled, text = pb.load_prompt_from_config(); pb.sync_to_gemini_md(pb.default_gemini_md_path(), text if enabled else ''); print('GEMINI.md synced', 'enabled=' + str(enabled))"
+   ```
+3. Если пользователь включил **`AgyConsole`** — найди папку `agy-console` (рядом с `agy/` в корне репозитория/архива) или `AgyConsole` (в распакованном архиве релиза) и скопируй её в `%USERPROFILE%\.gemini\config\plugins\pulse-console` *(текущий ID плагина в Antigravity)*. Если папка не найдена — предупреди пользователя и пропусти этот шаг.
 
 ---
 
@@ -129,11 +142,11 @@ Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
 }
 ```
 1. Дождись готовности `http://127.0.0.1:8765/health` (и убедись в **новой отдельной команде**, что сервер всё ещё отвечает и не умер после выхода из shell!).
-2. Запусти загрузку базового пакета моделей (для **`AGY`** в `all_core` автоматически входят **`Whisper large-v3` + `Silero TTS v5` + `GigaAM` + `Silero VAD` + `Piper Irina`**; для **`AGYstorm`** передай `"all_storm_core"`):
+2. **Если пользователь НЕ выбрал «Пропустить» в Шаге 1.4**, запусти загрузку выбранного пакета моделей (для **`AGY`** → `all_core` с **`Whisper large-v3` + `Silero TTS v5` + `GigaAM` + `Silero VAD` + `Piper Irina`**; для **`AGYstorm`** → `all_storm_core`; либо конкретный ID `all_stt` / `all_tts` / `ru_RU-dmitri-medium` / `all_en`):
    ```powershell
-   Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/models/download" -ContentType "application/json; charset=utf-8" -Body '{"id":"all_core"}'
+   Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/models/download" -ContentType "application/json; charset=utf-8" -Body '{"id":"<выбранный_id>"}'
    ```
-   *(Опционально: `all_stt`, `all_tts`, `ru_RU-dmitri-medium`, `all_en` — по выбору пользователя. Все загрузки используют `certifi` SSL и поддерживают докачку `.part` файлов.)*
+   *(Все загрузки используют `certifi` SSL и поддерживают докачку `.part` файлов. Если пользователь выбрал «Пропустить» — ничего не скачивай!)*
 
 ---
 

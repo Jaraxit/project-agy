@@ -29,9 +29,9 @@ class PrefsStore(context: Context) {
         val appLanguage = prefs.getString("app_language", AppSettings.DEFAULT_APP_LANGUAGE)
             ?.trim()?.lowercase()?.let { if (it.startsWith("en")) "en" else "ru" }
             ?: AppSettings.DEFAULT_APP_LANGUAGE
-        val assistantName = prefs.getString("assistant_name", "Nevada")
-            ?.trim()?.ifEmpty { "Nevada" }
-            ?: "Nevada"
+        val assistantName = prefs.getString("assistant_name", "")
+            ?.trim()
+            ?: ""
 
         return AppSettings(
             serverUrl = primary,

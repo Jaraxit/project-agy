@@ -293,10 +293,14 @@ class ModelDownloader:
             resp = urllib.request.urlopen(req, timeout=180, context=ctx)
         except urllib.error.HTTPError as exc:
             if exc.code == 416 and existing > 0:
-                # Server says file is already complete on disk.
-                os.replace(tmp, dest)
-                return
-            raise
+                # Server rejected Range — discard partial file and retry cleanly once without Range.
+                tmp.unlink(missing_ok=True)
+                existing = 0
+                headers.pop("Range", None)
+                req = urllib.request.Request(url, headers=headers)
+                resp = urllib.request.urlopen(req, timeout=180, context=ctx)
+            else:
+                raise
 
         with resp:
             status_code = int(getattr(resp, "status", 200) or 200)
@@ -324,6 +328,8 @@ class ModelDownloader:
                         last_report = now
                         prog = (read / total) if total > 0 else 0.5
                         self._set_job(mid, "downloading", min(0.95, prog))
+        if total > 0 and read < total:
+            raise IOError(f"Incomplete download ({read}/{total} bytes) for {mid}")
         os.replace(tmp, dest)
 
     def _run_download(self, mid: str, meta: dict[str, Any]) -> None:
@@ -368,7 +374,9 @@ class ModelDownloader:
             elif kind == "tar_bz2":
                 part_arc = self._part_path_for(mid, meta)
                 assert part_arc is not None
-                with tempfile.TemporaryDirectory(prefix="agy_mdl_") as td:
+                dl_dir = self.models_dir / ".downloads"
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix="agy_mdl_", dir=str(dl_dir)) as td:
                     arc = Path(td) / "model.tar.bz2"
                     self._download_file(meta["url"], arc, mid, tmp_path=part_arc)
                     self._set_job(mid, "extracting", 0.96)

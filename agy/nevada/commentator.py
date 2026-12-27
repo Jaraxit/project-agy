@@ -70,12 +70,16 @@ class ScreenCommentator:
         is_agydive_busy_fn: Callable[[], bool] | None = None,
         event_bus: Any | None = None,
         extra_env: dict[str, str] | None = None,
+        lang: str = "ru",
+        assistant_name: str = "Nevada",
     ) -> None:
         self.agy_path = agy_path
         self.model = str(model or "gemini-helium-low")
         self.fallback_model = "" if fallback_model is None else str(fallback_model)
         self._interval_s = self._clamp_interval(interval_s)
         self._extra_env = dict(extra_env) if extra_env else None
+        self.lang = "en" if str(lang or "ru").strip().lower().startswith("en") else "ru"
+        self.assistant_name = str(assistant_name or "Nevada").strip() or "Nevada"
 
         self._owns_acp = acp_client is None
         self._acp: Any | None = acp_client
@@ -226,13 +230,29 @@ class ScreenCommentator:
         return {"ok": True, "skipped": True, "reason": reason, "remark": ""}
 
     def _build_prompt(self, recent: list[str]) -> str:
+        name = str(getattr(self, "assistant_name", "") or "Nevada").strip() or "Nevada"
+        lang = str(getattr(self, "lang", "ru") or "ru").strip().lower()
+        if lang.startswith("en"):
+            avoid_en = ""
+            if recent:
+                joined = " | ".join(f'"{r}"' for r in recent)
+                avoid_en = f"\nDo NOT repeat recent remarks: {joined}."
+            return (
+                f'You are "{name}", a witty, friendly screen/game commentator. '
+                "Look at the screenshot and give 1–2 short, fun sentences (up to 20 words) about what is happening on screen. "
+                "Default to natural English (matching the UI language), without strictly locking out another language if explicitly requested or clearly intended on screen. "
+                "No markdown, no quotes, no greetings."
+                f"{avoid_en}"
+            )
+        ru_name = "Невада" if name.lower() in ("nevada", "невада") else name
         avoid = ""
         if recent:
             joined = " | ".join(f"«{r}»" for r in recent)
             avoid = f"\nНЕ повторяй недавние реплики: {joined}."
         return (
-            "Ты — остроумный, добрый игровой комментатор «Невада». "
-            "Посмотри на скриншот и дай 1–2 коротких весёлых предложения на русском (до 20 слов) о том, что происходит на экране. "
+            f"Ты — остроумный, добрый игровой комментатор «{ru_name}». "
+            "Посмотри на скриншот и дай 1–2 коротких весёлых предложения (до 20 слов) о том, что происходит на экране. "
+            "По умолчанию отвечай на русском (язык интерфейса), но не фиксируй язык жёстко, если явно нужен другой. "
             "Без маркдауна, без кавычек, без приветствий."
             f"{avoid}"
         )

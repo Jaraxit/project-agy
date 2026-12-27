@@ -987,6 +987,11 @@ class AgyDiveApp:
         parts: list[str] = []
         if include_system:
             parts.append(self._build_system_prompt_block())
+        if str(getattr(self.config, "language", "ru") or "ru").strip().lower().startswith("en"):
+            parts.append(
+                "DEFAULT LANGUAGE: The UI language is English — default SAY/ASK messages and spoken replies to natural English, "
+                "but do NOT lock replies to English: if the user's request is in another language or asks for another language, reply in that language."
+            )
         parts.append(f"РЕЖИМ: {mode.upper()}")
         if correction_guard:
             parts.append(

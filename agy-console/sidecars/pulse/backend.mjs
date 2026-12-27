@@ -214,6 +214,94 @@ function resolveSwarmFor(appDataDirs, convId) {
 }
 
 let recentCache = { at: 0, items: [] };
+const subagentIndexCache = new Map(); // convId -> { size, mtime, items: [{ conversationId, role, typeName, addedAt }] }
+
+const SUB_ID_RE = /conversation(?:_?id|Id)["']?\s*[:=]\s*["']?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+function unquoteArg(val) {
+  let s = String(val ?? '').trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    try { s = JSON.parse(s); } catch { s = s.slice(1, -1); }
+  }
+  return String(s).trim();
+}
+
+/**
+ * Scan compact `transcript.jsonl` (cached by size/mtime) to discover ALL `invoke_subagent`
+ * subagents across the entire conversation history — even past the 512 KB cold-start window
+ * and even when the conversation previously ran a native Swarm.
+ */
+function scanTranscriptSubagents(appData, convId) {
+  const compactLog = brainDirOf(appData, convId, '.system_generated', 'logs', 'transcript.jsonl');
+  if (!compactLog || !existsSync(compactLog)) return [];
+  let st;
+  try {
+    st = statSync(compactLog);
+    if (!st.isFile() || st.size === 0) return [];
+  } catch {
+    return [];
+  }
+  const prev = subagentIndexCache.get(convId);
+  if (prev && prev.size === st.size && prev.mtime === st.mtimeMs) return prev.items;
+
+  const byId = new Map();
+  const pendingRoles = [];
+  try {
+    const raw = readFileSync(compactLog, 'utf-8');
+    const lines = raw.split(/\r?\n/);
+    for (const line of lines) {
+      if (!line) continue;
+      if (line.includes('"name":"invoke_subagent"') || line.includes('"name": "invoke_subagent"')) {
+        try {
+          const step = JSON.parse(line);
+          const calls = step.tool_calls || step.toolCalls || [];
+          for (const tc of calls) {
+            if ((tc.name || tc.tool_name) === 'invoke_subagent') {
+              const args = tc.args || tc.arguments || {};
+              const role = unquoteArg(args.Role || args.TypeName || 'subagent').slice(0, 60);
+              const typeName = unquoteArg(args.TypeName || '').slice(0, 32);
+              pendingRoles.push({ role: role || 'subagent', typeName });
+            }
+          }
+        } catch {}
+      } else if (line.includes('Created the following subagent')) {
+        try {
+          const step = JSON.parse(line);
+          const content = String(step.content || '');
+          const m = SUB_ID_RE.exec(content);
+          if (m && m[1] !== convId && !byId.has(m[1])) {
+            const sid = m[1];
+            const meta = pendingRoles.shift() || { role: `sub-${sid.slice(0, 6)}`, typeName: 'subagent' };
+            const addedAt = step.created_at ? Date.parse(step.created_at) : 0;
+            byId.set(sid, {
+              conversationId: sid,
+              role: meta.role,
+              typeName: meta.typeName,
+              addedAt: Number.isFinite(addedAt) ? addedAt : 0,
+            });
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  const items = Array.from(byId.values());
+  subagentIndexCache.set(convId, { size: st.size, mtime: st.mtimeMs, items });
+  return items;
+}
+
+function mergeSubagents(appData, convId, paneSubagents) {
+  const map = new Map();
+  for (const s of scanTranscriptSubagents(appData, convId)) {
+    if (s.conversationId && isValidId(s.conversationId)) map.set(s.conversationId, s);
+  }
+  for (const s of paneSubagents || []) {
+    if (s.conversationId && isValidId(s.conversationId)) {
+      const prev = map.get(s.conversationId);
+      map.set(s.conversationId, prev ? { ...prev, ...s, role: s.role || prev.role } : s);
+    }
+  }
+  return Array.from(map.values());
+}
 
 function scanRecentConversations(appDataDirs, limit = PAGE_SIZE) {
   const now = Date.now();
@@ -421,7 +509,29 @@ export function handleStream(params, defaultConvId = '') {
     totalAvailable = paneDefs.length;
   } else {
     const swarm = convId ? resolveSwarmFor(appDataDirs, convId) : null;
-    if (swarm && modeReq !== 'solo') {
+    const convAppData = convId ? findConvAppData(appDataDirs, convId) : null;
+    const discoveredSubs = (convId && convAppData && modeReq !== 'solo')
+      ? mergeSubagents(convAppData, convId, [])
+      : [];
+
+    // Check if there are recently active non-Swarm subagents (within last 10 min) so an old dead Swarm never hides them!
+    let hasLiveSubagents = false;
+    if (discoveredSubs.length > 0 && modeReq !== 'swarm' && modeReq !== 'swarm12') {
+      const nowMs = Date.now();
+      for (const s of discoveredSubs.slice(-24)) {
+        const sApp = findConvAppData(appDataDirs, s.conversationId);
+        const sLog = brainDirOf(sApp, s.conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+        if (!sLog || !existsSync(sLog)) continue;
+        try {
+          if (nowMs - statSync(sLog).mtimeMs < 600_000) {
+            hasLiveSubagents = true;
+            break;
+          }
+        } catch {}
+      }
+    }
+
+    if (swarm && modeReq !== 'solo' && !(hasLiveSubagents && (modeReq === 'auto' || modeReq === 'active'))) {
       const wantActive = modeReq === 'active';
       modeResolved = wantActive ? 'active' : 'swarm';
       const { filtered, totalCount, activeCount } = rankSwarmMembers(swarm.roster.members, convId, {
@@ -505,7 +615,16 @@ export function handleStream(params, defaultConvId = '') {
         });
       }
 
-      const subList = (selfPane.subagents || []).slice(-(PAGE_SIZE - 1));
+      const subList = mergeSubagents(appData, convId, selfPane.subagents || [])
+        .map((s) => {
+          const sApp = findConvAppData(appDataDirs, s.conversationId);
+          const sLog = brainDirOf(sApp, s.conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+          let mtime = s.addedAt || 0;
+          try { if (sLog && existsSync(sLog)) mtime = Math.max(mtime, statSync(sLog).mtimeMs); } catch {}
+          return { ...s, mtime };
+        })
+        .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+        .slice(0, PAGE_SIZE - 1);
       if (subList.length > 0) {
         modeResolved = modeReq === 'active' ? 'active' : 'subagents';
         const subPanes = subList.map((s, idx) =>
@@ -513,7 +632,7 @@ export function handleStream(params, defaultConvId = '') {
             id: s.conversationId,
             slot: idx + 1,
             name: s.role || `sub-${idx + 1}`,
-            role: 'subagent',
+            role: s.typeName || 'subagent',
             isSelf: false,
           }, cursors, maxInitial)
         );

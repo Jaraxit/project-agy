@@ -277,7 +277,8 @@ class UnifiedTTS:
 
         with self._stream_lock:
             stream = self._active_stream
-            if stream is not None:
+        if stream is not None:
+            with AUDIO_IO_LOCK:
                 try:
                     stream.abort()
                 except Exception:
@@ -423,7 +424,10 @@ class UnifiedTTS:
         import sherpa_onnx
 
         active_voice = (self._piper_assets or {}).get("voice", voice or "ru_RU-irina-medium")
-        lang = "en" if (active_voice.lower().startswith("en") or self._detect_lang_code(text) == "en") else "ru"
+        want_en = active_voice.lower().startswith("en")
+        if self._detect_lang_code(text) == "en" and not want_en:
+            raise RuntimeError("No English Piper voice loaded — falling back to Windows SAPI")
+        lang = "en" if want_en else "ru"
         speed = rate_to_speed_factor(rate, default=1.0)
         raw_parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()] or [text]
 
@@ -553,7 +557,14 @@ class UnifiedTTS:
             hint_order = [self.config.sapi_voice_hint.lower(), "irina", "russian"]
 
         t0 = time.perf_counter()
-        pythoncom.CoInitialize()
+        co_inited = False
+        try:
+            pythoncom.CoInitialize()
+            co_inited = True
+        except Exception as exc:
+            # RPC_E_CHANGED_MODE (-2147417850): COM already initialized as MTA on this thread — continue safely.
+            if getattr(exc, "hresult", None) != -2147417850:
+                raise
         try:
             sp = win32com.client.Dispatch("SAPI.SpVoice")
             voices = sp.GetVoices()

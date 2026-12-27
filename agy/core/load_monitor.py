@@ -220,6 +220,7 @@ class AutoGamingMonitor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._auto_active = False
+        self._override_gen = 0
         self._high_streak = 0
         self._low_streak = 0
         self._cooldown_until = 0.0
@@ -232,6 +233,7 @@ class AutoGamingMonitor:
     def notify_manual_override(self, enabled: bool) -> None:
         """Called when the user explicitly toggles Gaming Mode manually."""
         with self._lock:
+            self._override_gen += 1
             self._auto_active = False
             self._high_streak = 0
             self._low_streak = 0
@@ -281,6 +283,7 @@ class AutoGamingMonitor:
         }
 
         with self._lock:
+            gen = self._override_gen
             self._last_sample = {
                 "totalCpu": meta["totalCpu"],
                 "agyCpu": meta["agyCpu"],
@@ -293,7 +296,6 @@ class AutoGamingMonitor:
                         self._low_streak += 1
                         if self._low_streak >= self.exit_hits:
                             self._low_streak = 0
-                            self._auto_active = False
                             action = "exit"
                     else:
                         self._low_streak = 0
@@ -306,12 +308,15 @@ class AutoGamingMonitor:
                     self._high_streak += 1
                     if self._high_streak >= self.enter_hits:
                         self._high_streak = 0
-                        self._auto_active = True
                         action = "enter"
                 else:
                     self._high_streak = 0
 
         if action == "enter":
+            with self._lock:
+                if self._override_gen != gen:
+                    return None
+                self._auto_active = True
             log.info(
                 "Auto-enabling Gaming Mode (external CPU %.1f%% > %.1f%%, total %.1f%%, AGY %.1f%%)",
                 meta["externalCpu"],
@@ -319,15 +324,27 @@ class AutoGamingMonitor:
                 meta["totalCpu"],
                 meta["agyCpu"],
             )
-            self._set_gaming_fn(True, {**meta, "reason": "high_external_load"})
+            try:
+                self._set_gaming_fn(True, {**meta, "reason": "high_external_load"})
+            except Exception:
+                with self._lock:
+                    if self._override_gen == gen:
+                        self._auto_active = False
+                raise
             return {"action": "enter", **meta}
         if action == "exit":
+            with self._lock:
+                if self._override_gen != gen:
+                    return None
             log.info(
                 "Auto-disabling Gaming Mode (external CPU %.1f%% <= %.1f%%)",
                 meta["externalCpu"],
                 exit_thr,
             )
             self._set_gaming_fn(False, {**meta, "reason": "external_load_normal"})
+            with self._lock:
+                if self._override_gen == gen:
+                    self._auto_active = False
             return {"action": "exit", **meta}
         return None
 

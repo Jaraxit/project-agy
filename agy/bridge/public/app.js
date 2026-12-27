@@ -27,15 +27,31 @@
       agy_models: "Модели агентов",
       scout_task: "Долгая задача", scout_tasks: "Активные поручения",
       scout_delegate_opt: "Запрос → Antigravity",
+      scout_topic_opt: "Подписка на тему",
+      sr_tgl_push: "Push",
+      scout_help_inline: "Все разрешения (темы новостей и задачи для Antigravity) подтверждаются прямо кнопками в сообщениях чата.",
       scout_del_title: "Запросы в Antigravity",
       scout_del_hint: "Запускается только после явного нажатия «Разрешить».",
       scout_log_title: "Лог действий AgyScout",
       scout_f_all: "Все",
+      scout_f_read: "Чтение",
+      scout_f_screen: "Экран",
+      sr_tgl_screens: "Скриншоты",
       scout_f_pc: "ПК",
       scout_f_storage: "Диск",
       scout_f_reg: "Реестр",
       scout_f_news: "Новости",
+      scout_f_conn: "Коннекторы",
       scout_f_scan: "GitHub",
+      sc_conn_title: "Внешние коннекторы AgyScout",
+      sc_cfg_title: "Настройки AgyScout",
+      sc_cfg_hint: "Источники фонового чтения (строго read-only), уведомления и опциональные скриншоты с локальным OCR.",
+      sc_conn_hint: "RSS/Atom, календарь .ics (48 ч), почта IMAP (только заголовки), push в Telegram / Discord.",
+      sc_conn_poll: "Проверить",
+      sc_conn_test: "Тест push",
+      sc_conn_type: "Тип",
+      sc_conn_name: "Название",
+      sc_conn_add: "Добавить коннектор",
       scout_f_model: "Модель",
       scout_f_task: "Задачи",
       scout_f_delegate: "Делегирование",
@@ -249,15 +265,31 @@
       agy_models: "Agent models",
       scout_task: "Long task", scout_tasks: "Active tasks",
       scout_delegate_opt: "Request → Antigravity",
+      scout_topic_opt: "Subscribe to topic",
+      sr_tgl_push: "Push",
+      scout_help_inline: "All approvals (news topics and Antigravity tasks) are confirmed inline right inside chat messages.",
       scout_del_title: "Antigravity Requests",
       scout_del_hint: "Runs only after you explicitly click Approve.",
       scout_log_title: "AgyScout Activity Log",
       scout_f_all: "All",
+      scout_f_read: "Read",
+      scout_f_screen: "Screen",
+      sr_tgl_screens: "Screenshots",
       scout_f_pc: "PC",
       scout_f_storage: "Storage",
       scout_f_reg: "Registry",
       scout_f_news: "News",
+      scout_f_conn: "Connectors",
       scout_f_scan: "GitHub",
+      sc_conn_title: "AgyScout External Connectors",
+      sc_cfg_title: "AgyScout Settings",
+      sc_cfg_hint: "Read-only background scan sources, notifications, and opt-in screenshots with local OCR.",
+      sc_conn_hint: "RSS/Atom, .ics calendar (48h), IMAP mail (headers only), Telegram / Discord push.",
+      sc_conn_poll: "Poll now",
+      sc_conn_test: "Test push",
+      sc_conn_type: "Type",
+      sc_conn_name: "Name",
+      sc_conn_add: "Add connector",
       scout_f_model: "Model",
       scout_f_task: "Tasks",
       scout_f_delegate: "Delegation",
@@ -551,10 +583,12 @@
     const en = uiLang === "en";
     const all = Array.isArray(items) ? items : [];
     const pendingCount = all.filter((d) => d.status === "pending").length;
+    const pendingTopics = Array.isArray(scoutInfo?.topics) ? scoutInfo.topics.filter((t) => t.status === "proposed").length : 0;
+    const totalPending = pendingCount + pendingTopics;
     if (cnt) cnt.textContent = pendingCount ? `${pendingCount} pending` : String(all.length);
     if (badge) {
-      badge.hidden = pendingCount === 0;
-      badge.textContent = pendingCount ? `!${pendingCount}` : "";
+      badge.hidden = totalPending === 0;
+      badge.textContent = totalPending ? `!${totalPending}` : "";
     }
     if (!list) return;
     list.replaceChildren();
@@ -731,11 +765,43 @@
     } catch {}
   };
 
-  window.toggleScoutSource = function (field, enabled) {
-    if (!["scoutPcScanEnabled", "scoutNewsEnabled"].includes(field)) return;
+  window.toggleScoutPush = async function (enabled) {
+    if (enabled && "Notification" in window && Notification.permission === "default") {
+      try { await Notification.requestPermission(); } catch {}
+    }
+    window.toggleScoutSource("scoutPushEnabled", enabled);
+  };
+
+  function maybeFireScoutWebPush(msg) {
+    if (!msg || msg.role !== "agent" || msg.push === false || scoutInfo?.pushEnabled === false) return;
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const onScout = document.getElementById("tab-scout")?.classList.contains("active");
+    if (document.visibilityState === "visible" && document.hasFocus() && onScout) return;
+    try {
+      const n = new Notification("AgyScout", {
+        body: String(msg.text || "").slice(0, 180),
+        tag: msg.id || "agyscout",
+      });
+      n.onclick = () => {
+        try { window.focus(); } catch {}
+        window.switchTab("scout");
+        n.close();
+      };
+    } catch {}
+  }
+
+  window.toggleScoutSource = async function (field, enabled) {
+    if (!["scoutPcScanEnabled", "scoutNewsEnabled", "scoutPushEnabled", "scoutScreenshotsEnabled"].includes(field)) return;
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: "update_settings", [field]: Boolean(enabled) }));
+      return;
     }
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const tok = urlToken || statusData?.pairingToken || "";
+      if (tok) headers.Authorization = "Bearer " + tok;
+      await fetch("/api/config", { method: "POST", headers, body: JSON.stringify({ [field]: Boolean(enabled) }) });
+    } catch {}
   };
 
   window.addScoutTopic = async function () {
@@ -772,97 +838,22 @@
   };
 
   function renderScoutPcAndTopics(info) {
-    const en = uiLang === "en";
-    const pc = info?.pcSummary || {};
-    const disks = Array.isArray(pc.disks) ? pc.disks : [];
-    const srDisk = document.getElementById("srDisk");
-    const srRam = document.getElementById("srRam");
-    const srCache = document.getElementById("srCache");
-    const srReg = document.getElementById("srReg");
-    const srTopics = document.getElementById("srTopics");
     const pcTgl = document.getElementById("scoutPcToggle");
     const newsTgl = document.getElementById("scoutNewsToggle");
+    const pushTgl = document.getElementById("scoutPushToggle");
+    const scrTgl = document.getElementById("scoutScreenshotsToggle");
     if (pcTgl && typeof info?.pcScanEnabled === "boolean") pcTgl.checked = info.pcScanEnabled;
     if (newsTgl && typeof info?.newsEnabled === "boolean") newsTgl.checked = info.newsEnabled;
-    if (srDisk) srDisk.textContent = disks.length ? `${disks[0].drive} ${disks[0].freeGb} GB free` : "—";
-    if (srRam) srRam.textContent = (pc.ramPercent != null || pc.cpuPercent != null) ? `${pc.ramPercent ?? "?"}% / ${pc.cpuPercent ?? "?"}%` : "—";
-    if (srCache) {
-      const mb = Number(pc.reclaimableCandidateMb || 0);
-      const sz = mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(0)} MB`;
-      srCache.textContent = pc.lastPcScan ? `${sz} · ${pc.largeFileCount || 0} big` : "—";
-    }
-    if (srReg) srReg.textContent = pc.lastPcScan ? `${pc.orphanedRegistryCount || 0} / ${pc.brokenStartupCount || 0}` : "—";
+    if (pushTgl && typeof info?.pushEnabled === "boolean") pushTgl.checked = info.pushEnabled;
+    if (scrTgl && typeof info?.screenshotsEnabled === "boolean") scrTgl.checked = info.screenshotsEnabled;
     const topics = Array.isArray(info?.topics) ? info.topics : [];
     const pendingT = topics.filter((t) => t.status === "proposed").length;
-    const approvedT = topics.filter((t) => t.status === "approved").length;
-    if (srTopics) srTopics.textContent = pendingT ? `${approvedT} (+${pendingT}?)` : String(approvedT);
-
-    const badge = document.getElementById("scoutTopicsBadge");
-    if (badge) badge.textContent = pendingT ? `${pendingT}?` : String(approvedT);
-    const tabBadge = document.getElementById("scoutPendingBadge");
     const pendingD = Array.isArray(info?.delegations) ? info.delegations.filter((d) => d.status === "pending").length : 0;
     const totalPending = pendingD + pendingT;
+    const tabBadge = document.getElementById("scoutPendingBadge");
     if (tabBadge) {
       tabBadge.hidden = totalPending === 0;
       tabBadge.textContent = totalPending ? `!${totalPending}` : "";
-    }
-
-    const list = document.getElementById("scoutTopics");
-    if (!list) return;
-    list.replaceChildren();
-    const stLbl = en
-      ? { proposed: "Ask permission", approved: "Tracking", muted: "Muted" }
-      : { proposed: "Ждёт согласия", approved: "Отслеживаю", muted: "На паузе" };
-    for (const tp of topics.slice().sort((a, b) => (a.status === "proposed" ? -1 : b.status === "proposed" ? 1 : 0))) {
-      const card = document.createElement("div");
-      card.className = `scout-topic-item ${tp.status || "proposed"}`;
-      const head = document.createElement("div");
-      head.className = "scout-del-head";
-      const nm = document.createElement("strong");
-      nm.className = "small";
-      nm.textContent = tp.name || tp.query;
-      const st = document.createElement("span");
-      st.className = "badge";
-      st.textContent = stLbl[tp.status] || tp.status;
-      head.append(nm, st);
-      card.append(head);
-      if (tp.reason && tp.source !== "user") {
-        const rs = document.createElement("div");
-        rs.className = "muted small";
-        rs.textContent = tp.reason;
-        card.append(rs);
-      }
-      const actions = document.createElement("div");
-      actions.className = "row";
-      if (tp.status === "proposed") {
-        const okBtn = document.createElement("button");
-        okBtn.type = "button"; okBtn.className = "btn success small-btn";
-        okBtn.textContent = en ? "Track" : "Отслеживать";
-        okBtn.onclick = () => window.scoutTopicAction(tp.id, "approve");
-        const noBtn = document.createElement("button");
-        noBtn.type = "button"; noBtn.className = "btn ghost small-btn";
-        noBtn.textContent = en ? "No" : "Не надо";
-        noBtn.onclick = () => window.scoutTopicAction(tp.id, "mute");
-        actions.append(okBtn, noBtn);
-      } else {
-        const tglBtn = document.createElement("button");
-        tglBtn.type = "button"; tglBtn.className = "btn ghost small-btn";
-        tglBtn.textContent = tp.status === "approved" ? (en ? "Mute" : "Пауза") : (en ? "Resume" : "Включить");
-        tglBtn.onclick = () => window.scoutTopicAction(tp.id, tp.status === "approved" ? "mute" : "approve");
-        const delBtn = document.createElement("button");
-        delBtn.type = "button"; delBtn.className = "btn danger small-btn";
-        delBtn.textContent = en ? "Remove" : "Удалить";
-        delBtn.onclick = () => window.scoutTopicAction(tp.id, "delete");
-        actions.append(tglBtn, delBtn);
-      }
-      card.append(actions);
-      list.append(card);
-    }
-    if (!list.childElementCount) {
-      const empty = document.createElement("div");
-      empty.className = "muted small";
-      empty.textContent = en ? "No topics yet — Scout will ask before tracking any." : "Тем пока нет — Scout сначала спросит разрешение.";
-      list.append(empty);
     }
   }
 
@@ -902,12 +893,124 @@
     if (!list.childElementCount) list.textContent = en ? "No active tasks" : "Нет активных заданий";
   }
 
+  window.renderScoutConnFields = function () {
+    const type = document.getElementById("scConnType")?.value || "rss";
+    const box = document.getElementById("scConnFields");
+    if (!box) return;
+    const en = uiLang === "en";
+    if (type === "rss" || type === "ics") {
+      box.innerHTML = `<div class="field" style="grid-column:1/-1"><label>URL</label><input id="scCfgUrl" placeholder="${type === "rss" ? "https://example.com/feed.xml" : "https://calendar.../basic.ics"}" /></div>`;
+    } else if (type === "imap") {
+      box.innerHTML = `
+        <div class="field"><label>IMAP Host</label><input id="scCfgHost" placeholder="imap.gmail.com" /></div>
+        <div class="field"><label>Port</label><input id="scCfgPort" value="993" /></div>
+        <div class="field"><label>${en ? "Username / Email" : "Логин / Email"}</label><input id="scCfgUser" /></div>
+        <div class="field"><label>${en ? "App Password" : "Пароль приложения"}</label><input id="scCfgPass" type="password" /></div>`;
+    } else if (type === "telegram") {
+      box.innerHTML = `
+        <div class="field"><label>Bot Token</label><input id="scCfgBotToken" type="password" placeholder="123456:ABC..." /></div>
+        <div class="field"><label>Chat ID</label><input id="scCfgChatId" placeholder="123456789" /></div>`;
+    } else if (type === "discord") {
+      box.innerHTML = `<div class="field" style="grid-column:1/-1"><label>Webhook URL</label><input id="scCfgWebhook" type="password" placeholder="https://discord.com/api/webhooks/..." /></div>`;
+    }
+  };
+
+  function renderScoutConnList(items) {
+    const el = document.getElementById("scConnList");
+    if (!el) return;
+    const en = uiLang === "en";
+    el.replaceChildren();
+    for (const c of items || []) {
+      const row = document.createElement("div");
+      row.className = "tl-item";
+      const info = document.createElement("div");
+      info.innerHTML = `<strong>${esc(c.name)}</strong> <span class="badge">${esc(c.type)} · ${esc(c.direction)}</span><div class="muted small">${esc(c.lastStatus || "idle")}${c.config?.host ? " · " + esc(c.config.host) : ""}</div>`;
+      const acts = document.createElement("div");
+      acts.className = "row";
+      const tgl = document.createElement("button");
+      tgl.type = "button"; tgl.className = "btn ghost small-btn";
+      tgl.textContent = c.enabled ? (en ? "Off" : "Выкл") : (en ? "On" : "Вкл");
+      tgl.onclick = async () => {
+        await fetch(`/api/scout/connectors/${encodeURIComponent(c.id)}/toggle`, {
+          method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: !c.enabled }),
+        });
+        loadScoutConnectors();
+      };
+      const del = document.createElement("button");
+      del.type = "button"; del.className = "btn danger small-btn";
+      del.textContent = en ? "Delete" : "Удалить";
+      del.onclick = async () => {
+        await fetch(`/api/scout/connectors/${encodeURIComponent(c.id)}`, { method: "DELETE", headers: authHeaders() });
+        loadScoutConnectors();
+      };
+      acts.append(tgl, del);
+      row.append(info, acts);
+      el.append(row);
+    }
+    if (!el.childElementCount) {
+      el.innerHTML = `<div class="muted small">${en ? "No external connectors yet." : "Коннекторов пока нет."}</div>`;
+    }
+  }
+
+  async function loadScoutConnectors() {
+    window.renderScoutConnFields();
+    try {
+      const res = await fetch("/api/scout/connectors", { headers: authHeaders() });
+      if (!res.ok) return;
+      const d = await res.json();
+      renderScoutConnList(d.connectors || []);
+    } catch {}
+  }
+
+  window.addScoutConnector = async function () {
+    const type = document.getElementById("scConnType")?.value || "rss";
+    const name = (document.getElementById("scConnName")?.value || "").trim();
+    const val = (id) => (document.getElementById(id)?.value || "").trim();
+    let config = {};
+    if (type === "rss" || type === "ics") config = { url: val("scCfgUrl") };
+    else if (type === "imap") config = { host: val("scCfgHost"), port: Number(val("scCfgPort") || 993), username: val("scCfgUser"), password: val("scCfgPass") };
+    else if (type === "telegram") config = { botToken: val("scCfgBotToken"), chatId: val("scCfgChatId") };
+    else if (type === "discord") config = { webhookUrl: val("scCfgWebhook") };
+    try {
+      const res = await fetch("/api/scout/connectors", {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ type, name: name || type.toUpperCase(), config }),
+      });
+      const d = await res.json();
+      if (!res.ok || !d.ok) return showToast(d.error || "Error", "err");
+      document.getElementById("scConnName").value = "";
+      window.renderScoutConnFields();
+      renderScoutConnList(d.connectors || []);
+      showToast(uiLang === "en" ? "Connector added" : "Коннектор добавлен");
+    } catch (e) { showToast(String(e), "err"); }
+  };
+
+  window.pollScoutConnectors = async function () {
+    try {
+      const res = await fetch("/api/scout/connectors/poll", { method: "POST", headers: authHeaders() });
+      const d = await res.json();
+      renderScoutConnList(d.connectors || []);
+      showToast(uiLang === "en" ? "Connectors polled" : "Коннекторы проверены");
+    } catch {}
+  };
+
+  window.testScoutConnectorPush = async function () {
+    try {
+      const res = await fetch("/api/scout/connectors/test-push", { method: "POST", headers: authHeaders() });
+      const d = await res.json();
+      renderScoutConnList(d.connectors || []);
+      showToast(uiLang === "en" ? `Sent to ${(d.results || []).length} push connector(s)` : `Отправлено в ${(d.results || []).length} push-коннектор(а)`);
+    } catch {}
+  };
+
   window.sendScout = function (command) {
     const input = document.getElementById("scoutInput");
     const mode = document.getElementById("scoutMode");
     if (!command && !input.value.trim()) return;
     if (!ws || ws.readyState !== 1) return showToast(t("ws_off"), "err");
-    const prefix = mode.value === "task" ? "/task " : mode.value === "delegate" ? "/delegate " : "";
+    const prefix = mode.value === "task" ? "/task " : mode.value === "delegate" ? "/delegate " : mode.value === "topic" ? "/topic add " : "";
     const text = command || prefix + input.value.trim();
     ws.send(JSON.stringify({ type: "chat_send", target: "agyscout", text }));
     if (!command) { input.value = ""; mode.value = "chat"; input.focus(); }
@@ -1063,9 +1166,146 @@
   }
 
   function withTokenUrl(u) {
-    if (!u || !urlToken || u.includes("token=")) return u;
-    return u + (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(urlToken);
+    if (!u) return "";
+    const raw = String(u).trim();
+    if (!raw) return "";
+    // Block javascript:/data:/vbscript: and external URLs; only attach pairingToken to same-origin paths.
+    let parsed;
+    try {
+      parsed = new URL(raw, window.location.origin);
+    } catch {
+      return "";
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    const sameOrigin = parsed.origin === window.location.origin;
+    if (!sameOrigin) return raw.startsWith("//") ? "" : parsed.href;
+    if (urlToken && !parsed.searchParams.has("token")) {
+      parsed.searchParams.set("token", urlToken);
+    }
+    return parsed.pathname + parsed.search + parsed.hash;
   }
+
+  let scoutInitialScrollDone = false;
+  let scoutJumpIdx = 0;
+
+  function isScoutNearBottom(box) {
+    if (!box) return true;
+    return box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  }
+
+  function scrollScoutToBottom() {
+    const box = document.getElementById("scoutBox");
+    if (!box) return;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function getPendingScoutMsgEls() {
+    const box = document.getElementById("scoutBox");
+    if (!box) return [];
+    return Array.from(box.querySelectorAll('.msg[data-pending-approval="1"]'));
+  }
+
+  function updateScoutJumpBtn() {
+    const btn = document.getElementById("scoutJumpPending");
+    const box = document.getElementById("scoutBox");
+    if (!btn || !box) return;
+    const pending = getPendingScoutMsgEls();
+    if (!pending.length) {
+      btn.hidden = true;
+      btn.textContent = "";
+      btn.classList.remove("dir-up", "dir-down");
+      return;
+    }
+    const bRect = box.getBoundingClientRect();
+    const viewTop = box.scrollTop;
+    const viewBottom = viewTop + box.clientHeight;
+    const viewCenter = viewTop + box.clientHeight / 2;
+    const hasLayout = bRect.height > 0 && box.clientHeight > 0;
+    const relBounds = (el) => {
+      if (hasLayout) {
+        const er = el.getBoundingClientRect();
+        const top = (er.top - bRect.top) + box.scrollTop;
+        const bottom = (er.bottom - bRect.top) + box.scrollTop;
+        return { top, bottom, center: (top + bottom) / 2 };
+      }
+      const top = el.offsetTop;
+      const bottom = top + el.offsetHeight;
+      return { top, bottom, center: top + el.offsetHeight / 2 };
+    };
+    let hasAbove = false;
+    let hasBelow = false;
+    let nearestDist = Infinity;
+    let nearestDir = "up";
+    let anyVisible = false;
+    for (const el of pending) {
+      const { top, bottom, center } = relBounds(el);
+      if (hasLayout && bottom > viewTop + 6 && top < viewBottom - 6) {
+        anyVisible = true;
+      } else if (bottom <= viewTop + 6) {
+        hasAbove = true;
+      } else {
+        hasBelow = true;
+      }
+      const dist = Math.abs(center - viewCenter);
+      if (dist < nearestDist && !(hasLayout && bottom > viewTop + 6 && top < viewBottom - 6)) {
+        nearestDist = dist;
+        nearestDir = center < viewCenter ? "up" : "down";
+      }
+    }
+    // If every pending card is already visible on screen, hide the jump arrow.
+    if (anyVisible && !hasAbove && !hasBelow) {
+      btn.hidden = true;
+      btn.classList.remove("dir-up", "dir-down");
+      return;
+    }
+    const dir = hasAbove && !hasBelow ? "up" : (hasBelow && !hasAbove ? "down" : nearestDir);
+    const arrow = dir === "up" ? "↑" : "↓";
+    const en = uiLang === "en";
+    btn.classList.toggle("dir-up", dir === "up");
+    btn.classList.toggle("dir-down", dir === "down");
+    btn.title = en ? "Jump to nearest pending approval" : "Перейти к ближайшему запросу разрешения";
+    btn.innerHTML = `<span class="jump-arrow" aria-hidden="true">${arrow}</span><span>${pending.length} ${en ? (pending.length === 1 ? "approval" : "approvals") : "ждут"}</span>`;
+    btn.hidden = false;
+  }
+
+  window.jumpToPendingApproval = function () {
+    const box = document.getElementById("scoutBox");
+    const pending = getPendingScoutMsgEls();
+    if (!box || !pending.length) return;
+    const bRect = box.getBoundingClientRect();
+    const viewCenter = box.scrollTop + box.clientHeight / 2;
+    const relOf = (el) => {
+      const er = el.getBoundingClientRect();
+      const top = (er.top - bRect.top) + box.scrollTop;
+      const bottom = (er.bottom - bRect.top) + box.scrollTop;
+      return { top, bottom, center: (top + bottom) / 2 };
+    };
+    const offscreen = pending.filter((el) => {
+      const { top, bottom } = relOf(el);
+      return !(bottom > box.scrollTop + 6 && top < box.scrollTop + box.clientHeight - 6);
+    });
+    let target;
+    if (offscreen.length) {
+      target = offscreen.reduce((best, el) => {
+        const dBest = Math.abs(relOf(best).center - viewCenter);
+        const dCur = Math.abs(relOf(el).center - viewCenter);
+        return dCur < dBest ? el : best;
+      }, offscreen[0]);
+    } else {
+      target = pending[scoutJumpIdx % pending.length];
+      scoutJumpIdx = (scoutJumpIdx + 1) % pending.length;
+    }
+    const { top, bottom } = relOf(target);
+    const desiredTop = Math.max(0, (top + bottom) / 2 - box.clientHeight / 2);
+    box.scrollTo({ top: desiredTop, behavior: "smooth" });
+    target.classList.remove("pending-flash");
+    void target.offsetWidth;
+    target.classList.add("pending-flash");
+    setTimeout(() => {
+      target.classList.remove("pending-flash");
+      updateScoutJumpBtn();
+    }, 1650);
+  };
 
   window.switchTab = function (id) {
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
@@ -1075,11 +1315,21 @@
       const badge = document.getElementById("scoutUnread");
       badge.hidden = true;
       badge.textContent = "";
-      const box = document.getElementById("scoutBox");
-      box.scrollTop = box.scrollHeight;
       window.refreshScoutLog();
+      const box = document.getElementById("scoutBox");
+      if (box && !box.dataset.jumpScrollBound) {
+        box.dataset.jumpScrollBound = "1";
+        box.addEventListener("scroll", updateScoutJumpBtn, { passive: true });
+      }
+      requestAnimationFrame(() => {
+        if (!scoutInitialScrollDone) {
+          scrollScoutToBottom();
+          scoutInitialScrollDone = true;
+        }
+        updateScoutJumpBtn();
+      });
     }
-    if (id === "settings") { loadAgyModels(); loadVocab(); loadModels(); }
+    if (id === "settings") { loadAgyModels(); loadVocab(); loadModels(); loadScoutConnectors(); }
     if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); loadUpdateMeta(); }
     if (id === "phone") { refreshQr(); loadTunnel(); }
     if (id === "modules") { loadModules(); loadPromptConfig(); }
@@ -1166,11 +1416,75 @@
     updateQueueTimersKpi();
   }
 
-  function appendMessage(msg) {
-    const box = document.getElementById(msg.actor === "agyscout" ? "scoutBox" : "chatBox");
+  function renderMessageAction(msg) {
+    const act = msg?.action;
+    if (!act || !act.type || !act.id) return null;
+    const en = uiLang === "en";
+    const wrap = document.createElement("div");
+    wrap.className = "msg-actions";
+    const st = String(act.status || "");
+    if (act.type === "delegation") {
+      if (st === "pending") {
+        const okBtn = document.createElement("button");
+        okBtn.type = "button"; okBtn.className = "btn success small-btn";
+        okBtn.textContent = en ? "Approve (Antigravity)" : "Разрешить (Antigravity)";
+        okBtn.onclick = () => window.decideScoutDelegation(act.id, "approve");
+        const noBtn = document.createElement("button");
+        noBtn.type = "button"; noBtn.className = "btn danger small-btn";
+        noBtn.textContent = en ? "Decline" : "Отклонить";
+        noBtn.onclick = () => window.decideScoutDelegation(act.id, "reject");
+        wrap.append(okBtn, noBtn);
+      } else {
+        const lbl = en
+          ? { running: "Running…", done: "Done", rejected: "Declined", error: "Error", cancelled: "Cancelled" }
+          : { running: "Выполняется…", done: "Готово", rejected: "Отклонено", error: "Ошибка", cancelled: "Отменено" };
+        const badge = document.createElement("span");
+        badge.className = `msg-action-badge st-${st}`;
+        badge.textContent = lbl[st] || st;
+        wrap.append(badge);
+      }
+      return wrap;
+    }
+    if (act.type === "topic") {
+      if (st === "proposed") {
+        const okBtn = document.createElement("button");
+        okBtn.type = "button"; okBtn.className = "btn success small-btn";
+        okBtn.textContent = en ? "Track updates" : "Отслеживать";
+        okBtn.onclick = () => window.scoutTopicAction(act.id, "approve");
+        const noBtn = document.createElement("button");
+        noBtn.type = "button"; noBtn.className = "btn ghost small-btn";
+        noBtn.textContent = en ? "No thanks" : "Не надо";
+        noBtn.onclick = () => window.scoutTopicAction(act.id, "mute");
+        wrap.append(okBtn, noBtn);
+      } else {
+        const lbl = en
+          ? { approved: "Tracking", muted: "Muted", deleted: "Removed" }
+          : { approved: "Отслеживаю", muted: "Отключено", deleted: "Удалено" };
+        const badge = document.createElement("span");
+        badge.className = `msg-action-badge st-${st}`;
+        badge.textContent = lbl[st] || st;
+        wrap.append(badge);
+        if (st === "approved") {
+          const muteBtn = document.createElement("button");
+          muteBtn.type = "button"; muteBtn.className = "btn ghost small-btn";
+          muteBtn.textContent = en ? "Mute" : "Пауза";
+          muteBtn.onclick = () => window.scoutTopicAction(act.id, "mute");
+          wrap.append(muteBtn);
+        }
+      }
+      return wrap;
+    }
+    return null;
+  }
+
+  function appendMessage(msg, { autoScroll = true } = {}) {
+    const isScout = msg.actor === "agyscout";
+    const box = document.getElementById(isScout ? "scoutBox" : "chatBox");
     if (!box) return;
-    const div = document.createElement("div");
+    const existing = msg.id ? box.querySelector(`[data-msg-id="${CSS.escape(msg.id)}"]`) : null;
+    const div = existing || document.createElement("div");
     div.className = "msg " + (msg.role === "user" ? "user" : "agent");
+    if (msg.id) div.dataset.msgId = msg.id;
     const locale = uiLang === "en" ? "en-US" : "ru-RU";
     const time = new Date(msg.ts || Date.now()).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
     const rawB64 = typeof msg.screenshotBase64 === "string" ? msg.screenshotBase64.replace(/[^A-Za-z0-9+/=]/g, "") : "";
@@ -1194,9 +1508,28 @@
       attachHtml = `<div style="display:flex;flex-wrap:wrap;gap:6px">${parts.join("")}</div>`;
     }
     const shownText = (msg.role === "user" && (msg.fromVoice || msg.masked)) ? t("voice_msg") : msg.text;
-    div.innerHTML = `<div class="msg-meta">${esc(msg.chain_label || msg.sender || msg.role)} · ${time}</div><div>${esc(shownText)}</div>${imgHtml}${attachHtml}`;
-    box.appendChild(div);
-    box.scrollTop = box.scrollHeight;
+    const formatted = esc(shownText)
+      .replace(/`([^`\n]{1,160})`/g, "<code>$1</code>")
+      .replace(/\*\*([^*\n]{1,200})\*\*/g, "<strong>$1</strong>");
+    div.innerHTML = `<div class="msg-meta">${esc(msg.chain_label || msg.sender || msg.role)} · ${time}</div><div>${formatted}</div>${imgHtml}${attachHtml}`;
+    const wasNearBottom = isScout ? isScoutNearBottom(box) : true;
+    const actionEl = isScout ? renderMessageAction(msg) : null;
+    if (isScout) {
+      const act = msg?.action;
+      const st = String(act?.status || "");
+      const isPending = Boolean(
+        (act?.type === "delegation" && st === "pending") ||
+        (act?.type === "topic" && st === "proposed")
+      );
+      if (isPending) div.dataset.pendingApproval = "1";
+      else delete div.dataset.pendingApproval;
+    }
+    if (actionEl) div.appendChild(actionEl);
+    if (!existing) box.appendChild(div);
+    if (autoScroll && !existing && (!isScout || msg.role === "user" || wasNearBottom)) {
+      box.scrollTop = box.scrollHeight;
+    }
+    if (isScout) updateScoutJumpBtn();
   }
 
   function pushTimeline(elId, title, detail = "", kind = "") {
@@ -1245,7 +1578,12 @@
       const remRaw = tm.remainingSeconds ?? tm.remaining_s;
       const rem = remRaw != null ? Math.max(0, Math.round(Number(remRaw))) : Math.max(0, Math.round(due - Date.now() / 1000));
       const willCall = Boolean(tm.callOnDone ?? tm.call_on_done);
-      div.innerHTML = `<div><strong>${esc(tm.label || t("sec_timers"))}</strong><div class="muted small">${esc(t("left_s"))}: ${rem}s ${willCall ? `· 📞 ${esc(t("will_call"))}` : ""}</div></div><button class="btn danger small-btn" onclick="deleteTimer('${esc(tid)}')">✕</button>`;
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn danger small-btn";
+      delBtn.textContent = "✕";
+      delBtn.onclick = () => window.deleteTimer(tid);
+      div.innerHTML = `<div><strong>${esc(tm.label || t("sec_timers"))}</strong><div class="muted small">${esc(t("left_s"))}: ${rem}s ${willCall ? `· 📞 ${esc(t("will_call"))}` : ""}</div></div>`;
+      div.appendChild(delBtn);
       el.appendChild(div);
     });
   }
@@ -1295,6 +1633,14 @@
     }
     const agEl = document.getElementById("cfgAutoGaming");
     if (agEl) agEl.checked = cfg.autoGamingMode !== false;
+    const scPc = document.getElementById("scoutPcToggle");
+    const scNews = document.getElementById("scoutNewsToggle");
+    const scPush = document.getElementById("scoutPushToggle");
+    const scScr = document.getElementById("scoutScreenshotsToggle");
+    if (scPc && typeof cfg.scoutPcScanEnabled === "boolean") scPc.checked = cfg.scoutPcScanEnabled;
+    if (scNews && typeof cfg.scoutNewsEnabled === "boolean") scNews.checked = cfg.scoutNewsEnabled;
+    if (scPush && typeof cfg.scoutPushEnabled === "boolean") scPush.checked = cfg.scoutPushEnabled;
+    if (scScr && typeof cfg.scoutScreenshotsEnabled === "boolean") scScr.checked = cfg.scoutScreenshotsEnabled;
     document.getElementById("cfgWake").checked = Boolean(cfg.wakeEnabled);
     document.getElementById("cfgAllowPc").checked = Boolean(cfg.allowPcCommands);
     document.getElementById("cfgAgyMode").value = cfg.agyMode || "accept-edits";
@@ -1387,7 +1733,16 @@
         document.getElementById("chatBox").innerHTML = "";
         document.getElementById("scoutBox").replaceChildren();
         renderScout(d.scout || {});
-        (d.history || []).forEach(appendMessage);
+        const sortedHist = (d.history || []).slice().sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        sortedHist.forEach((m) => appendMessage(m, { autoScroll: false }));
+        const scoutBox = document.getElementById("scoutBox");
+        if (scoutBox) {
+          scoutBox.scrollTop = scoutBox.scrollHeight;
+          scoutInitialScrollDone = document.getElementById("tab-scout")?.classList.contains("active") || false;
+          requestAnimationFrame(() => { scrollScoutToBottom(); updateScoutJumpBtn(); });
+        }
+        const mainBox = document.getElementById("chatBox");
+        if (mainBox) mainBox.scrollTop = mainBox.scrollHeight;
         renderCallHistory(d.calls || []);
         renderTimers(d.timers || []);
         if (d.identity) updateIdentityBanner(d.identity);
@@ -1421,9 +1776,22 @@
       } else if (d.type === "scout_status") {
         renderScout(d);
         if (d.messages) {
-          document.getElementById("scoutBox").replaceChildren();
-          d.messages.forEach(appendMessage);
+          const sBox = document.getElementById("scoutBox");
+          const prevScrollTop = sBox ? sBox.scrollTop : 0;
+          const prevScrollHeight = sBox ? sBox.scrollHeight : 0;
+          const stick = !scoutInitialScrollDone || isScoutNearBottom(sBox);
+          sBox.replaceChildren();
+          d.messages.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)).forEach((m) => appendMessage(m, { autoScroll: false }));
+          if (stick) {
+            scrollScoutToBottom();
+          } else if (sBox) {
+            const delta = sBox.scrollHeight - prevScrollHeight;
+            sBox.scrollTop = Math.max(0, prevScrollTop + (delta > 0 ? delta : 0));
+          }
+          updateScoutJumpBtn();
         }
+      } else if (d.type === "scout_message_updated" && d.message) {
+        appendMessage(d.message, { autoScroll: false });
       } else if (d.type === "scout_log" && d.entry) {
         if (!scoutLogs.some((e) => e.id === d.entry.id)) {
           scoutLogs.push(d.entry);
@@ -1432,8 +1800,20 @@
         }
       } else if (d.type === "scout_error") {
         showToast(d.message, "err");
+      } else if (d.type === "push_notification") {
+        const title = String(d.title || "Project AGY");
+        const body = String(d.message || "");
+        showToast(`${title} · ${body.slice(0, 100)}`, d.urgent ? "err" : "");
+        if ("Notification" in window && Notification.permission === "granted") {
+          try {
+            const n = new Notification(title, { body: body.slice(0, 220), tag: d.actor || "agy" });
+            n.onclick = () => { try { window.focus(); } catch {} if (d.actor === "agyscout") window.switchTab("scout"); n.close(); };
+          } catch {}
+        }
       } else if (d.type === "history_cleared") {
         document.getElementById("scoutBox").replaceChildren();
+        scoutInitialScrollDone = false;
+        updateScoutJumpBtn();
         document.getElementById("scoutUnread").hidden = true;
         document.getElementById("scoutUnread").textContent = "";
         scoutLogs = [];
@@ -1453,11 +1833,14 @@
         updateQueueTimersKpi();
       } else if (d.type === "chat_message" && d.message?.actor === "agyscout") {
         appendMessage(d.message);
-        if (d.message.role === "agent" && !document.getElementById("tab-scout").classList.contains("active")) {
-          const badge = document.getElementById("scoutUnread");
-          badge.hidden = false;
-          badge.textContent = String(Number(badge.textContent) + 1);
-          showToast("AgyScout · " + d.message.text.slice(0, 100));
+        if (d.message.role === "agent") {
+          maybeFireScoutWebPush(d.message);
+          if (!document.getElementById("tab-scout").classList.contains("active")) {
+            const badge = document.getElementById("scoutUnread");
+            badge.hidden = false;
+            badge.textContent = String(Number(badge.textContent) + 1);
+            showToast("AgyScout · " + d.message.text.slice(0, 100));
+          }
         }
       } else if (d.type === "chat_message") {
         if (streamBubble) { streamBubble.remove(); streamBubble = null; }
@@ -2112,7 +2495,7 @@
   function updateModuleStats() {
     const keys = ["agyDive", "agyPhone", "agyQuickTask", "agyConsole", "agyScout"];
     const modOn = keys.filter((k) => _modState.modules[k] !== false).length;
-    const totalTools = (_modState.mcpTools || []).length || 35;
+    const totalTools = (_modState.mcpTools || []).length || 52;
     const disSet = new Set(_modState.disabledMcpTools || []);
     const toolsOn = _modState.mcpTools?.length
       ? _modState.mcpTools.filter((x) => {

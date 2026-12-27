@@ -291,6 +291,85 @@ def scan_storage_hotspots(*, home: Path | None = None, budget_seconds: float = 4
     }
 
 
+def inspect_directory_breakdown(
+    raw_path: str,
+    *,
+    max_subfolders: int = 12,
+    max_files_per_child: int = 5000,
+    budget_seconds: float = 10.0,
+) -> dict[str, Any]:
+    """Strictly read-only subfolder & largest-file breakdown for AgyScout self-inspection (zero contents read)."""
+    p_str = str(raw_path or "").strip()
+    if not p_str:
+        return {"ok": False, "error": "empty path"}
+    # Friendly shorthands relative to user home
+    low = p_str.lower().strip("\\/")
+    home = Path.home()
+    shorthands = {
+        "appdata": home / "AppData",
+        "appdata/local": home / "AppData" / "Local",
+        "appdata/roaming": home / "AppData" / "Roaming",
+        "appdata/locallow": home / "AppData" / "LocalLow",
+        "desktop": home / "Desktop",
+        "downloads": home / "Downloads",
+        "documents": home / "Documents",
+        "videos": home / "Videos",
+        "temp": Path(os.environ.get("TEMP") or (home / "AppData" / "Local" / "Temp")),
+    }
+    target = shorthands.get(low.replace("\\", "/")) or Path(os.path.expandvars(p_str)).expanduser()
+    if not target.exists() or not target.is_dir():
+        return {"ok": False, "path": _safe_redact(str(target), 120), "error": "Directory not found"}
+
+    deadline = time.monotonic() + max(0.8, budget_seconds)
+    subfolders: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    try:
+        with os.scandir(target) as it:
+            for entry in it:
+                if time.monotonic() > deadline:
+                    break
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        child_deadline = min(deadline, time.monotonic() + 2.5)
+                        b, n, trunc = _dir_size_bounded(
+                            Path(entry.path),
+                            max_files=max_files_per_child,
+                            max_depth=5,
+                            deadline=child_deadline,
+                        )
+                        if b >= 20 * 1024 * 1024:
+                            subfolders.append({
+                                "name": _safe_redact(entry.name, 70),
+                                "sizeMb": _mb(b),
+                                "sizeGb": round(b / (1024 ** 3), 2),
+                                "files": n,
+                                "truncated": trunc,
+                            })
+                    elif entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_size >= 50 * 1024 * 1024:
+                            files.append({
+                                "name": _safe_redact(entry.name, 90),
+                                "sizeMb": _mb(st.st_size),
+                                "ageDays": int(max(0.0, (time.time() - st.st_mtime) / 86400)),
+                            })
+                except OSError:
+                    continue
+    except OSError as exc:
+        return {"ok": False, "path": _safe_redact(str(target), 120), "error": type(exc).__name__}
+
+    subfolders.sort(key=lambda x: x["sizeMb"], reverse=True)
+    files.sort(key=lambda x: x["sizeMb"], reverse=True)
+    return {
+        "ok": True,
+        "path": _safe_redact(str(target), 120),
+        "subfolders": subfolders[:max_subfolders],
+        "largeFiles": files[:12],
+    }
+
+
 def _reg_str(key: Any, name: str) -> str:
     try:
         val, _ = winreg.QueryValueEx(key, name)

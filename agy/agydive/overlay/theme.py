@@ -147,16 +147,25 @@ ACTOR_COLORS: dict[str, RGB] = {
 
 
 def set_overlay_theme(theme_name: str) -> str:
-    """Switch live overlay accent palette between ``agy`` (red) and ``agystorm`` (purple)."""
-    global DIVE_THEME
+    """Switch live overlay accent palette between ``agy`` (red) and ``agystorm`` (purple) in place."""
+    from dataclasses import fields
+
     is_storm = str(theme_name or "agy").strip().lower() in ("agystorm", "storm", "agy_storm", "agy-storm")
-    if is_storm:
-        DIVE_THEME = STORM_THEME
-        ACTOR_COLORS["agydive"] = (0x7A, 0x14, 0xFF)
-        return "agystorm"
-    DIVE_THEME = Theme()
-    ACTOR_COLORS["agydive"] = (0xE6, 0x1C, 0x1D)
-    return "agy"
+    target = STORM_THEME if is_storm else Theme()
+    # Mutate DIVE_THEME in place so modules importing it by value see the updated palette.
+    for f in fields(Theme):
+        object.__setattr__(DIVE_THEME, f.name, getattr(target, f.name))
+    ACTOR_COLORS["agydive"] = (0x7A, 0x14, 0xFF) if is_storm else (0xE6, 0x1C, 0x1D)
+    STATE_COLORS.update({
+        CursorState.IDLE: DIVE_THEME.sky,
+        CursorState.WATCHING: DIVE_THEME.cyan,
+        CursorState.LISTENING: DIVE_THEME.cyan,
+        CursorState.THINKING: DIVE_THEME.indigo,
+        CursorState.ACTING: DIVE_THEME.sky,
+        CursorState.GUIDING: DIVE_THEME.emerald,
+        CursorState.PAUSED: DIVE_THEME.amber,
+    })
+    return "agystorm" if is_storm else "agy"
 
 ACTOR_LABELS: dict[str, str] = {
     "antigravity": "ANTIGRAVITY",

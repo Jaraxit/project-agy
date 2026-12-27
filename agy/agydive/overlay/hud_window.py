@@ -403,6 +403,10 @@ class HudBarWindow:
                     user32.ReleaseCapture()
                 return 0
 
+            if msg == 0x0215:  # WM_CAPTURECHANGED — clear stuck drag on Alt+Tab / UAC / Win+D
+                self._dragging = False
+                return 0
+
             if msg == WM_SETFOCUS:
                 self.input_focused = True
                 self.mark_dirty()

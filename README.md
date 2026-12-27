@@ -17,9 +17,9 @@
 
 > **Unofficial open-source project.** Not affiliated with or endorsed by Google or OpenAI.
 
-**Jump to:** [AgyHub](#en-agyhub) · [AgyPhone](#en-agyphone) · [AgyQuickTask](#en-agyquicktask) · [AgyDive](#en-agydive) · [AgyConsole](#en-agyconsole) · [AGY vs AGYstorm](#en-compare) · [35 MCP Tools](#en-mcp) · [Repository Layout](#en-layout) · [Quick Start](#en-quickstart) · [Licenses](#en-licenses)
+**Jump to:** [AgyHub](#en-agyhub) · [AgyPhone](#en-agyphone) · [AgyQuickTask](#en-agyquicktask) · [AgyDive](#en-agydive) · [AgyConsole](#en-agyconsole) · [AGY vs AGYstorm](#en-compare) · [52 MCP Tools](#en-mcp) · [Repository Layout](#en-layout) · [Quick Start](#en-quickstart) · [Licenses](#en-licenses)
 
-**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a silent PC task mode (**`AgyQuickTask`**), a visual computer-use agent (**`AgyDive`**), a bidirectional Android phone bridge (**`AgyPhone 2.4.0beta2`**), the **`AgyHub`** modular web console (`http://127.0.0.1:8765/`), an optional real-time diff and swarm console (**`AgyConsole`**), and a **35-tool MCP server** for **`Antigravity`** inside one Windows codebase.
+**Project AGY** unifies a customizable local voice assistant (default name **`Nevada`**), a silent PC task mode (**`AgyQuickTask`**), a visual computer-use agent (**`AgyDive`**), a bidirectional Android phone bridge (**`AgyPhone 2.4.0beta3`**), the **`AgyHub`** modular web console (`http://127.0.0.1:8765/`), an optional real-time diff and subagent/swarm console (**`AgyConsole`**), and a **52-tool MCP server** for **`Antigravity`** inside one Windows codebase.
 
 **Project AGYstorm** is the built-in lightweight **CPU-only low-spec** edition (`--edition agystorm`, target profile: *Intel Core i5-2500K, GTX 560 1 GB, 12 GB DDR3, Windows 10*).
 
@@ -35,24 +35,24 @@
 ## AgyHub
 
 <p align="center">
-  <img src="docs/assets/agyhub-modules.png" alt="AgyHub Modules and 35 MCP Tools" width="88%" />
+  <img src="docs/assets/agyhub-modules.png" alt="AgyHub Modules and 52 MCP Tools" width="88%" />
 </p>
 
 Unified modular web console running locally at **`http://127.0.0.1:8765/`** (formerly `Control Center`).
-- **Live Hub Overview:** 4-card KPI strip (`AgyPhone`, `Modules 5/5`, `MCP Tools 35/35`, `Queue · Timers`), active mode cards (`Antigravity`, `AgyQuickTask`, `AgyDive`), chat with clear-history button, live activity feed, toast notifications, and language switcher.
-- **Modular Subsystems, System Prompt, and Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, any of the **35 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`), and **7 modular Antigravity system prompt sections** (per-section editable text, custom rules, live preview, and marker-safe `GEMINI.md` sync). Settings persist in `data/config.json`, apply immediately in the MCP gate, and sync in real time to **`AgyPhone`**.
+- **Live Hub Overview:** 4-card KPI strip (`AgyPhone`, `Modules 5/5`, `MCP Tools 52/52`, `Queue · Timers`), active mode cards (`Antigravity`, `AgyQuickTask`, `AgyDive`), chat with clear-history button, live activity feed, toast notifications, and language switcher.
+- **Modular Subsystems, System Prompt, and Per-Tool MCP Toggles:** toggle **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, any of the **52 MCP tools** (`PHONE`, `PC`, `CORE`, `POWER`), and **7 modular Antigravity system prompt sections** (per-section editable text, custom rules, live preview, and marker-safe `GEMINI.md` sync). Settings persist in `data/config.json`, apply immediately in the MCP gate, and sync in real time to **`AgyPhone`**.
 - **Desktop App, Auto-Updater, and Auto Gaming Mode:** lightweight Electron desktop shell (`desktop-hub/` with Edge/Chrome `--app=` fallback and Desktop shortcut script), GitHub Releases / Git auto-updater (public repos or private Collaborator access via `gh` login or local PAT, preserving `data/` and `models/`), and zero-dependency Win32 **Auto Gaming Mode** (>60% non-AGY CPU load with hysteresis). Hardened with localhost CSRF/CSWSH protection, `CheckpointManager` traversal guards, `sameOrigin` Android Bearer auth, and Python 3.12+ compatibility.
 - **Themes and Remote Access:** obsidian-black and red `#E61C1D` (**AGY**) or purple `#7A14FF` (**AGYstorm**), reduced-effects mode, on-demand speech model downloader, and 1-click **Cloudflare Tunnel**.
 
 ---
 
-## AgyScout · 2.4.0beta2
+## AgyScout · 2.4.0beta3
 
 Enable **AgyHub → Modules → AgyScout** to show the fifth module and its private chat on the hub and paired AgyPhone. Run AGY on the PC to keep monitoring while the hub window is closed. Select **Long task** or send `/task Watch issue #12 and tell me when it closes`. Use `/tasks` and `/stop ID` from either client. Turning the module off pauses work. Clearing chat history cancels it.
 
 **Settings → Agent models** reads `agy models` and offers the effort variants the CLI reports for each family. Configure QuickTask, Dive, Scout, their retry or deep passes, and Antigravity chat and calls independently. Scout starts with Helium Low. It can request a deeper pass once an hour. AGYstorm disables escalation and XHigh.
 
-Scout sends excerpts from recent typed AGY commands, event names and GitHub metadata (including private commit subjects and issue/PR titles) to the selected model through the local CLI. It uses the repository and GitHub access configured under **System**. Monitoring and long tasks consume model quota. **New in 2.4.0beta2:** every action (scans, model calls, tasks, errors, and delegation events) streams into the persistent **Activity Log** in both AgyHub and AgyPhone, and Scout can propose tasks for **Antigravity** that **never run without explicit user approval** (`Approve` / `Decline` buttons or `/approve ID` / `/reject ID`). [Scope and limits](agy/SCOUT.md)
+**New in 2.4.0beta3:** Scout acts as a calm personal strategist (**not CCleaner**), ignoring routine temp/cache/Downloads/RAM/CPU clutter unless critically broken or asked. It now has **35 strictly read-only inspection tools** (`bridge/scout_reader.py`: filesystem with redaction, archives, diff, logs, Registry `KEY_READ`, processes, services, tasks, Event Log, GPU/power/audio/USB/network, windows, UI tree, OCR, clipboard, env vars, `git`/`github`/`web` with SSRF protection, SQLite `?mode=ro`, read-only ADB, memory, connectors, `agy_state`) plus **opt-in periodic screenshots** (`scoutScreenshotsEnabled: false` default, local Windows WinRT OCR, error detection, sensitive-window skip, rolling 8 local JPEGs). All toggles live under **AgyHub → Settings → AgyScout Settings**, the chat opens at the newest bottom messages with a floating jump-to-pending-approval arrow, **Antigravity** replies route back to **AgyScout** first, and every edit still requires explicit user approval (`Approve` / `Decline` or `/approve ID` / `/reject ID`). [Scope and limits](agy/SCOUT.md)
 
 <a name="en-agyphone"></a>
 ## AgyPhone
@@ -68,7 +68,7 @@ Scout sends excerpts from recent typed AGY commands, event names and GitHub meta
   <img src="docs/assets/icon-storm.png" alt="AGYstorm Icon" width="60" />
 </p>
 
-Unified Kotlin and Jetpack Compose Android companion (**`AgyPhone 2.4.0beta2`**, `versionCode=24`) shared by both **AGY** and **AGYstorm**.
+Unified Kotlin and Jetpack Compose Android companion (**`AgyPhone 2.4.0beta3`**, `versionCode=25`) shared by both **AGY** and **AGYstorm**.
 - **Multi-image attachments & built-in timelapse player:** attach up to **6 photos** per chat message (zero-permission `PickMultipleVisualMedia`, compressed JPEG, served via authenticated `/api/uploads/{filename}` and passed straight to `Antigravity` / `AgyDive` / `Nevada`), plus a cached in-app **10s MP4 timelapse player** with inline seekbar/play-pause controls and `FileProvider` external sharing (no LAN network errors).
 - **Modular sync with `AgyHub`:** disabling **`AgyDive`**, **`AgyQuickTask`**, or **`AgyPhone`** in **`AgyHub → Modules`** hides the matching mode buttons and messages in real time and pauses incoming calls when `AgyPhone` is off.
 - **1-tap Clear History icon:** top-bar `DeleteSweep` icon clears chat messages and call records on both phone and PC after confirmation.
@@ -157,12 +157,12 @@ Both editions run from the **same unified `agy/` codebase** (`Start Project AGY.
 | Offline TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
 | Model routing | `gemini-helium-low` with fallback `gemini-helium-xhigh` | **`gemini-helium-low` only** (`xhigh` completely disabled) |
 | Overlay and capture | Red `#E61C1D`, `60 FPS`, `800×450` or `1280×720` dense | Purple `#7A14FF`, `20 FPS`, `640×360` turbo or `960px` dense, no blur |
-| Shared mobile app | **AgyPhone 2.4.0beta2** (`code 24`, multi-photo, 10s timelapse player, modular sync) | **AgyPhone 2.4.0beta2** (same APK) |
+| Shared mobile app | **AgyPhone 2.4.0beta3** (`code 25`, multi-photo, 10s timelapse player, modular sync) | **AgyPhone 2.4.0beta3** (same APK) |
 
 ---
 
 <a name="en-mcp"></a>
-## All 35 MCP Tools (`agy/mcp/project_agy_mcp.py`)
+## All 52 MCP Tools (`agy/mcp/project_agy_mcp.py`)
 
 Every single MCP tool exposed to the agent (toggleable individually inside **`AgyHub → Modules`**):
 
@@ -217,6 +217,27 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 | `shared_memory` | All 3 agents | Persistent UTF-8 JSON memory (`set`, `get`, `search`, `list`, `delete`) shared by `Antigravity`, `AgyQuickTask`, and `AgyDive`. |
 | `pc_checkpoint` | AgyDive, QuickTask, Antigravity | Save and restore clipboard text, visible window positions, and config file backups before risky edits. |
 
+### Extended System, Diagnostics & Automation Tools (17)
+| Tool | Who uses it | Description |
+|---|---|---|
+| `push_notify` | Antigravity, AgyScout | Send push notifications across PC toast, AgyHub Web Push, AgyPhone, Telegram, and Discord channels. |
+| `check-processes` | Antigravity, QuickTask | Read-only process inspector: filter by name, PID, or TCP port owner, sort by RAM/CPU, detect hung and duplicate processes. |
+| `win_events` | Antigravity, QuickTask | Read recent errors and warnings from Windows Event Log (`Application`, `System`, `Setup`). |
+| `net_diag` | Antigravity, QuickTask | One-shot network diagnostics: local IPv4, gateways, VPN adapters, DNS, proxies, listening ports, and TCP probe. |
+| `log_watch` | Antigravity, QuickTask | Tail a log file or wait locally for a substring/regex match (up to 120 s) without LLM polling. |
+| `clipboard_history` | Antigravity, QuickTask | Local clipboard history (up to 20 entries, auto-skips tokens/passwords): `list`, `capture`, `get`, `restore`, `search`, `clear`. |
+| `power_ctl` | Antigravity, QuickTask | Windows power plans, battery, monitors/Hz, brightness, and timed `keep_awake` without sleeping during builds/renders. |
+| `audio_device_ctl` | Antigravity, QuickTask | List Windows audio devices and switch default output or microphone. |
+| `startup_audit` | Antigravity, QuickTask | Audit `Run`, `Startup`, and `LogonTask` items with reversible `StartupApproved` enable/disable. |
+| `winget_check` | Antigravity, QuickTask | Read-only list of outdated apps via `winget upgrade`. |
+| `gpu_sensors` | Antigravity, QuickTask | GPU temperature, load, VRAM, fan, power draw, and top VRAM processes (`nvidia-smi` / WMI). |
+| `window_snap` | Antigravity, QuickTask | Snap and move windows across monitors (`left`, `right`, `top`, `bottom`, `center`, `maximize`). |
+| `archive_helper` | Antigravity, QuickTask | ZIP `create`/`extract` (with zip-slip protection) and `list` for ZIP/tar archives. |
+| `qr_tool` | Antigravity, QuickTask | Generate QR PNG images (`bridge.qr`) or decode QR codes from Unicode image paths. |
+| `diff_preview` | Antigravity, QuickTask | Compare two files (unified diff) or two directories (streaming SHA-256 summary). |
+| `usb_devices` | Antigravity, QuickTask | Read-only list of connected USB, Bluetooth, camera, audio, and Android devices. |
+| `adb_quick` | Antigravity, QuickTask | Fast Android ADB helper: `devices`, `info`, `screenshot`, `install` (APK), and `logcat` errors. |
+
 ---
 
 <a name="en-layout"></a>
@@ -224,8 +245,8 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 
 | Folder | Description |
 |---|---|
-| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.0beta2`, including `desktop-hub/` Electron shell and `INSTALL_WITH_ANTIGRAVITY.md`. |
-| `android/` | Unified **AgyPhone 2.4.0beta2** (`versionCode=24`) Kotlin and Jetpack Compose client. |
+| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.0beta3`, including `desktop-hub/` Electron shell and `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `android/` | Unified **AgyPhone 2.4.0beta3** (`versionCode=25`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
 
@@ -247,7 +268,7 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
    - Lite edition: `pip install -r requirements-storm.txt` (CPU-only, no `torch`, no CUDA)
 4. Download speech models on demand from **`AgyHub` (`http://127.0.0.1:8765/`) → Settings → Speech Models** (`all_core` or `all_en`, keeping release archives around `13.6 MB`).
 5. Launch via `Start Project AGY.vbs` or `Start Project AGYstorm.vbs` (`--edition agystorm`). For remote access outside home Wi-Fi, enable **Cloudflare Tunnel** inside the **Phone** tab.
-6. Register `mcp/project_agy_mcp.py` in `%USERPROFILE%\.gemini\config\mcp_config.json` and restart Antigravity so all 35 MCP tools load.
+6. Register `mcp/project_agy_mcp.py` in `%USERPROFILE%\.gemini\config\mcp_config.json` and restart Antigravity so all 52 MCP tools load.
 7. *(Optional)* Run **`agy/INSTALL_WITH_ANTIGRAVITY.md`** inside Antigravity for an interactive guided install (asks edition, modules, speech models, autostart, `AgyHub` desktop shortcut, prompt sections, and GitHub updater).
 8. *(Optional)* Launch **`AgyHub` Desktop** via `agy/desktop-hub/Launch AgyHub Desktop.bat` (or run `npm.cmd install` in `agy/desktop-hub/` for the full Electron window + tray).
 9. *(Optional)* Build `AgyPhone` locally with JDK 17 or 21 and Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
@@ -275,9 +296,9 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 > **Неофициальный open-source проект.** Не связан с Google или OpenAI и не поддерживается ими.
 
-**Перейти:** [AgyHub](#ru-agyhub) · [AgyPhone](#ru-agyphone) · [AgyQuickTask](#ru-agyquicktask) · [AgyDive](#ru-agydive) · [AgyConsole](#ru-agyconsole) · [AGY и AGYstorm](#ru-compare) · [35 MCP-инструментов](#ru-mcp) · [Структура репозитория](#ru-layout) · [Быстрый старт](#ru-quickstart) · [Лицензии](#ru-licenses)
+**Перейти:** [AgyHub](#ru-agyhub) · [AgyPhone](#ru-agyphone) · [AgyQuickTask](#ru-agyquicktask) · [AgyDive](#ru-agydive) · [AgyConsole](#ru-agyconsole) · [AGY и AGYstorm](#ru-compare) · [52 MCP-инструмента](#ru-mcp) · [Структура репозитория](#ru-layout) · [Быстрый старт](#ru-quickstart) · [Лицензии](#ru-licenses)
 
-**Project AGY** объединяет в одной кодовой базе для Windows настраиваемого локального голосового ассистента (имя по умолчанию **`Nevada`**), тихий режим задач на ПК (**`AgyQuickTask`**), визуального агента управления экраном (**`AgyDive`**), двусторонний Android-мост (**`AgyPhone 2.4.0beta2`**), модульную веб-панель **`AgyHub`** (`http://127.0.0.1:8765/`), опциональную консоль диффов и роя (**`AgyConsole`**) и **MCP-сервер на 35 инструментов** для **`Antigravity`**.
+**Project AGY** объединяет в одной кодовой базе для Windows настраиваемого локального голосового ассистента (имя по умолчанию **`Nevada`**), тихий режим задач на ПК (**`AgyQuickTask`**), визуального агента управления экраном (**`AgyDive`**), двусторонний Android-мост (**`AgyPhone 2.4.0beta3`**), модульную веб-панель **`AgyHub`** (`http://127.0.0.1:8765/`), опциональную консоль диффов, субагентов и роя (**`AgyConsole`**) и **MCP-сервер на 52 инструмента** для **`Antigravity`**.
 
 **Project AGYstorm** — встроенная облегчённая **CPU-версия для слабых ПК** (`--edition agystorm`, целевой профиль: *Intel Core i5-2500K, GTX 560 1 ГБ, 12 ГБ DDR3, Windows 10*).
 
@@ -293,24 +314,24 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 ## AgyHub
 
 <p align="center">
-  <img src="docs/assets/agyhub-modules.png" alt="Вкладка Модули и 35 MCP-инструментов в AgyHub" width="88%" />
+  <img src="docs/assets/agyhub-modules.png" alt="Вкладка Модули и 52 MCP-инструмента в AgyHub" width="88%" />
 </p>
 
 Единая модульная веб-панель управления на **`http://127.0.0.1:8765/`** (бывший `Control Center`).
-- **Живой обзор:** 4 KPI-карточки (`AgyPhone`, `Модули 5/5`, `MCP-инструменты 35/35`, `Очередь · Таймеры`), карточки активных режимов (`Antigravity`, `AgyQuickTask`, `AgyDive`), чат с кнопкой очистки истории, лента активности, toast-уведомления и переключатель языка.
-- **Модульность, системный промпт и MCP-фильтры:** выключай **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, любой из **35 MCP-инструментов** (`PHONE`, `PC`, `CORE`, `POWER`) и **7 разделов системного промпта Antigravity** (редактируемый текст каждой части, свои правила, предпросмотр и безопасная синхронизация с `GEMINI.md`). Настройки сохраняются в `data/config.json`, сразу применяются MCP-фильтром и синхронизируются с **`AgyPhone`**.
+- **Живой обзор:** 4 KPI-карточки (`AgyPhone`, `Модули 5/5`, `MCP-инструменты 52/52`, `Очередь · Таймеры`), карточки активных режимов (`Antigravity`, `AgyQuickTask`, `AgyDive`), чат с кнопкой очистки истории, лента активности, toast-уведомления и переключатель языка.
+- **Модульность, системный промпт и MCP-фильтры:** выключай **`AgyDive`**, **`AgyPhone`**, **`AgyQuickTask`**, **`AgyConsole`**, любой из **52 MCP-инструментов** (`PHONE`, `PC`, `CORE`, `POWER`) и **7 разделов системного промпта Antigravity** (редактируемый текст каждой части, свои правила, предпросмотр и безопасная синхронизация с `GEMINI.md`). Настройки сохраняются в `data/config.json`, сразу применяются MCP-фильтром и синхронизируются с **`AgyPhone`**.
 - **Настольный `AgyHub`, авто-обновление и авто-игровой режим:** лёгкая Electron-обёртка (`desktop-hub/` с автоматическим откатом на Edge/Chrome `--app=` и скриптом ярлыка), авто-обновление из GitHub Releases / Git (public или приватный доступ Collaborator через `gh` / локальный PAT с защитой `data/` и `models/`), отключение комментатора по **`1× Wake Word`** и авто-переход в игровой режим при внешней нагрузке CPU **>60%** (без учёта самой AGY).
 - **Темы и внешний доступ:** чёрно-красная `#E61C1D` (**AGY**) или фиолетовая `#7A14FF` (**AGYstorm**), облегчённая графика, докачка моделей речи по требованию и **Cloudflare Tunnel** в один клик.
 
 ---
 
-## AgyScout · 2.4.0beta2
+## AgyScout · 2.4.0beta3
 
 Включите **AgyHub → Модули → AgyScout**. На ПК и в привязанном AgyPhone появится отдельный общий чат. Пока AGY запущен на ПК, окно AgyHub можно закрыть. Выберите «Долгая задача» или напишите `/task Следи за issue #12 и сообщи, когда её закроют`. Команды `/tasks` и `/stop ID` работают на обоих устройствах. Выключение модуля ставит работу на паузу, очистка истории отменяет задания.
 
 В **Настройках → Модели агентов** выберите модель и доступный уровень effort отдельно для QuickTask, Dive, Scout, повторных и углублённых проходов, чата и звонков Antigravity. Список загружается из `agy models`. Scout начинает с Helium Low и может запросить углублённый проход раз в час. В AGYstorm углублённые проходы и XHigh отключены.
 
-Scout передаёт выбранной модели через локальный CLI короткие отрывки текстовых команд, имена событий AGY и заголовки GitHub, включая приватные коммиты, issues и PR. Репозиторий и доступ к GitHub задаются в разделе «Система». Фоновый анализ и поручения расходуют квоту модели. **Новое в 2.4.0beta2:** все действия (сканы GitHub, вызовы моделей, задачи, ошибки и делегирование) пишутся в постоянный **Лог действий** в AgyHub и AgyPhone, а передача задач в **Antigravity** работает **только после явного разрешения пользователя** (кнопки «Разрешить» / «Отклонить» или `/approve ID` / `/reject ID`). [Возможности и ограничения](agy/SCOUT.md)
+**Новое в 2.4.0beta3:** Scout ведёт себя как спокойный личный разведчик (**не CCleaner**): игнорирует фоновый мусор, кэши, `Downloads` и RAM/CPU, если нет критической аварии и вы сами не спрашивали. Добавлены **35 строго read-only инструментов** (`bridge/scout_reader.py`: файлы с маскированием секретов, архивы, diff, логи, реестр `KEY_READ`, процессы, службы, задачи, Event Log, GPU/питание/звук/USB/сеть, окна, UI tree, OCR, буфер, env vars, `git`/`github`/`web` с SSRF-защитой, SQLite `?mode=ro`, read-only ADB, память, коннекторы, `agy_state`) и **опциональные скриншоты** (`scoutScreenshotsEnabled: false` по умолчанию, локальный Windows WinRT OCR, поиск ошибок, пропуск приватных окон, до 8 локальных кадров). Все переключатели перенесены в **AgyHub → Настройки → Настройки AgyScout**, чат открывается на последних сообщениях со стрелочкой перехода к ближайшему запросу разрешения, ответы **Antigravity** сначала возвращаются в **AgyScout**, а любые правки выполняются **только после явного разрешения пользователя** («Разрешить» / «Отклонить» или `/approve ID` / `/reject ID`). [Возможности и ограничения](agy/SCOUT.md)
 
 <a name="ru-agyphone"></a>
 ## AgyPhone
@@ -326,7 +347,7 @@ Scout передаёт выбранной модели через локальн
   <img src="docs/assets/icon-storm.png" alt="Иконка AGYstorm" width="60" />
 </p>
 
-Единый Android-клиент на Kotlin и Jetpack Compose (**`AgyPhone 2.4.0beta2`**, `versionCode=24`) для **AGY** и **AGYstorm**.
+Единый Android-клиент на Kotlin и Jetpack Compose (**`AgyPhone 2.4.0beta3`**, `versionCode=25`) для **AGY** и **AGYstorm**.
 - **Несколько фото и встроенный плеер таймлапсов:** прикрепление до **6 фото** к одному сообщению (`PickMultipleVisualMedia` без лишних разрешений, сжатый JPEG, защищённый `/api/uploads/{filename}`, передача всех путей в `Antigravity` / `AgyDive` / `Nevada`), а также встроенный плеер **10-секундных** MP4-таймлапсов с локальным кэшем, ползунком перемотки внутри окна и открытием во внешнем плеере через `FileProvider` (без ошибки «Нет подключения к интернету»).
 - **Синхронизация модулей с `AgyHub`:** выключение **`AgyDive`**, **`AgyQuickTask`** или **`AgyPhone`** во вкладке **`AgyHub → Модули`** мгновенно скрывает нужные кнопки и сообщения на телефоне, а при выключении `AgyPhone` ставит входящие звонки на паузу.
 - **Кнопка очистки истории:** иконка корзины в верхней панели очищает все чаты и записи звонков на телефоне и ПК с подтверждением.
@@ -415,12 +436,12 @@ Scout передаёт выбранной модели через локальн
 | Оффлайн-TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 кГц` CPU (`~84 мс` прогретой) |
 | Маршрутизация моделей | `gemini-helium-low` с резервом `gemini-helium-xhigh` | **Только `gemini-helium-low`** (`xhigh` полностью отключён) |
 | Оверлей и захват | Красный `#E61C1D`, `60 FPS`, `800×450` или `1280×720` | Фиолетовый `#7A14FF`, `20 FPS`, `640×360` или `960px`, без размытия |
-| Общее приложение | **AgyPhone 2.4.0beta2** (`code 24`, до 6 фото, плеер 10с таймлапсов, модули) | **AgyPhone 2.4.0beta2** (тот же самый APK) |
+| Общее приложение | **AgyPhone 2.4.0beta3** (`code 25`, до 6 фото, плеер 10с таймлапсов, модули) | **AgyPhone 2.4.0beta3** (тот же самый APK) |
 
 ---
 
 <a name="ru-mcp"></a>
-## Все 35 MCP-инструментов (`agy/mcp/project_agy_mcp.py`)
+## Все 52 MCP-инструмента (`agy/mcp/project_agy_mcp.py`)
 
 Каждый инструмент доступен агенту и отключается по отдельности во вкладке **`AgyHub → Модули`**:
 
@@ -475,6 +496,27 @@ Scout передаёт выбранной модели через локальн
 | `shared_memory` | Все 3 агента | Общая постоянная память в UTF-8 JSON (`set`, `get`, `search`, `list`, `delete`) для `Antigravity`, `AgyQuickTask` и `AgyDive`. |
 | `pc_checkpoint` | AgyDive, QuickTask, Antigravity | Точка отката текста буфера обмена, расположения окон и резервных копий конфигов перед рискованными правками. |
 
+### Расширенные системные инструменты, диагностика и автоматизация (17)
+| Инструмент | Кто использует | Описание |
+|---|---|---|
+| `push_notify` | Antigravity, AgyScout | Push-уведомления в PC toast, AgyHub Web Push, AgyPhone, Telegram и Discord. |
+| `check-processes` | Antigravity, QuickTask | Read-only инспектор процессов: фильтр по имени, PID или владельцу TCP-порта, сортировка RAM/CPU, поиск зависших и дублей. |
+| `win_events` | Antigravity, QuickTask | Свежие ошибки и предупреждения из Журнала событий Windows (`Application`, `System`, `Setup`). |
+| `net_diag` | Antigravity, QuickTask | Диагностика сети: IPv4, шлюзы, VPN-адаптеры, DNS, прокси, порты и TCP-проверка. |
+| `log_watch` | Antigravity, QuickTask | Хвост или локальное ожидание строки/regex в логе (до 120 с) без опроса со стороны модели. |
+| `clipboard_history` | Antigravity, QuickTask | Локальная история буфера (до 20 записей, пропускает токены/пароли): `list`, `capture`, `get`, `restore`, `search`, `clear`. |
+| `power_ctl` | Antigravity, QuickTask | Планы питания Windows, батарея, мониторы/Hz, яркость и `keep_awake` на время сборок/рендеров. |
+| `audio_device_ctl` | Antigravity, QuickTask | Список устройств звука Windows и смена устройства вывода/микрофона по умолчанию. |
+| `startup_audit` | Antigravity, QuickTask | Аудит автозагрузки (`Run`, `Startup`, `LogonTask`) и обратимое вкл/выкл через `StartupApproved`. |
+| `winget_check` | Antigravity, QuickTask | Read-only список устаревших программ через `winget upgrade`. |
+| `gpu_sensors` | Antigravity, QuickTask | Температура, загрузка, VRAM, кулер, питание GPU и топ VRAM-процессов (`nvidia-smi` / WMI). |
+| `window_snap` | Antigravity, QuickTask | Раскладка и перенос окон между мониторами (`left`, `right`, `top`, `bottom`, `center`, `maximize`). |
+| `archive_helper` | Antigravity, QuickTask | ZIP `create`/`extract` (с защитой от zip-slip) и `list` для архивов ZIP/tar. |
+| `qr_tool` | Antigravity, QuickTask | Генерация QR в PNG (`bridge.qr`) и чтение QR с картинок (поддержка кириллических путей). |
+| `diff_preview` | Antigravity, QuickTask | Сравнение двух файлов (unified diff) или двух папок (потоковая SHA-256 сводка). |
+| `usb_devices` | Antigravity, QuickTask | Read-only список подключённых USB, Bluetooth, камер, аудио и Android-устройств. |
+| `adb_quick` | Antigravity, QuickTask | Быстрый Android ADB-помощник: `devices`, `info`, `screenshot`, `install` (APK), `logcat`. |
+
 ---
 
 <a name="ru-layout"></a>
@@ -483,7 +525,7 @@ Scout передаёт выбранной модели через локальн
 | Папка | Описание |
 |---|---|
 | `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`). |
-| `android/` | Единый клиент **AgyPhone 2.4.0beta2** (`versionCode=24`) на Kotlin и Jetpack Compose. |
+| `android/` | Единый клиент **AgyPhone 2.4.0beta3** (`versionCode=25`) на Kotlin и Jetpack Compose. |
 | `agy-console/` | Опциональный sidecar-плагин **AgyConsole** (бывший `Pulse Console`). |
 | `docs/assets/` | Изолированные скриншоты, анимированные GIF-демонстрации и превью иконок. |
 
@@ -505,7 +547,7 @@ Scout передаёт выбранной модели через локальн
    - Облегчённая версия: `pip install -r requirements-storm.txt` (только CPU, без `torch` и CUDA)
 4. Докачай нужные модели речи прямо в **`AgyHub` (`http://127.0.0.1:8765/`) → Настройки → Модели речи** (`all_core` или `all_en`, благодаря чему архивы весят около `13.6 МБ`).
 5. Запусти `Start Project AGY.vbs` или `Start Project AGYstorm.vbs` (`--edition agystorm`). Для доступа вне домашнего Wi-Fi включи **Cloudflare Tunnel** во вкладке **Телефон**.
-6. Подключи `mcp/project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json` и перезапусти Antigravity, чтобы загрузились все 35 MCP-инструментов.
+6. Подключи `mcp/project_agy_mcp.py` в `%USERPROFILE%\.gemini\config\mcp_config.json` и перезапусти Antigravity, чтобы загрузились все 52 MCP-инструмента.
 7. *(Необязательно)* Собери `AgyPhone` локально с JDK 17 или 21 и Gradle 9.2+: `cd android && gradle assembleRelease --no-daemon`.
 
 ---

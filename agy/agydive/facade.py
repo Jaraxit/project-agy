@@ -244,8 +244,8 @@ class AgyDiveController:
             primary = str(getattr(config, "diveModel", "") or getattr(config, "voiceModel", getattr(config, "voice_model", "gemini-helium-low")) or "gemini-helium-low")
             if disable_xhigh and "xhigh" in primary.lower():
                 primary = "gemini-helium-low"
-            fb_raw = str(getattr(config, "diveDeepModel", "") or getattr(config, "fallbackModel", getattr(config, "fallback_model", "gemini-helium-xhigh")) or "")
-            if disable_xhigh or fb_raw == "off":
+            fb_raw = str(getattr(config, "diveDeepModel", "") or getattr(config, "fallbackModel", getattr(config, "fallback_model", "gemini-helium-xhigh")) or "").strip()
+            if disable_xhigh or fb_raw.lower() in ("", "off", "none"):
                 fb_model = ""
             else:
                 fb_model = fb_raw
@@ -608,6 +608,7 @@ class AgyDiveController:
             self._pinned_visible = False
             self._pre_session_identity = None
         self.app.cancel_active(reason, pause_ui=False)
+        self.app.set_silent(self._silent)
         self._hide_overlay_now()
         if self.identity is not None:
             try:
@@ -1064,14 +1065,24 @@ class AgyDiveController:
                 pass
 
     def set_models(self, primary: str, deep: str) -> None:
+        clean_primary = str(primary or "").strip()
+        raw_deep = str(deep or "").strip()
+        clean_deep = "" if raw_deep.lower() in ("", "off", "none") else raw_deep
         with self._lock:
             for cfg in (self.config, self.app.config):
-                cfg.model = primary
-                cfg.fallback_model = cfg.escalation_model = deep
+                if clean_primary:
+                    cfg.model = clean_primary
+                cfg.fallback_model = cfg.escalation_model = clean_deep
             backend = self.app.backend
+            if clean_primary and hasattr(backend, "model"):
+                backend.model = clean_primary
+            if clean_primary and hasattr(backend, "set_model"):
+                try:
+                    backend.set_model(clean_primary)
+                except Exception:
+                    pass
             if hasattr(backend, "fallback_model"):
-                backend.model = primary
-                backend.fallback_model = deep
+                backend.fallback_model = clean_deep
 
     def set_silent(self, silent: bool) -> None:
         self._silent = bool(silent)
@@ -1083,6 +1094,11 @@ class AgyDiveController:
                 ov.set_silent(self._silent, notify=False)
             except Exception:
                 pass
+
+    def set_language(self, lang: str) -> None:
+        norm = "en" if str(lang or "ru").strip().lower().startswith("en") else "ru"
+        setattr(self.config, "language", norm)
+        setattr(self.app.config, "language", norm)
 
     def set_overlay_visible(self, visible: bool) -> None:
         flag = bool(visible)

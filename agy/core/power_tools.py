@@ -33,7 +33,11 @@ except Exception:  # pragma: no cover
 
 def _run_ps_json(script: str, timeout: float = 15.0) -> Any:
     """Run UTF-8 PowerShell script and parse JSON output cleanly."""
-    enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    utf8_prefix = (
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+        "$OutputEncoding = [Console]::OutputEncoding;\n"
+    )
+    enc = base64.b64encode((utf8_prefix + script).encode("utf-16-le")).decode("ascii")
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
@@ -353,6 +357,7 @@ try {{
     $langReq = {lang_lit}
     $engine = $null
     if ($langReq -and $langReq -ne 'auto') {{
+        [void][Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
         $l = [Windows.Globalization.Language]::new($langReq)
         $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($l)
     }}
@@ -926,3 +931,588 @@ class CheckpointManager:
                     clip_restored = True
                 return {"ok": True, "name": sn, "restoredFiles": restored_files, "restoredWindows": restored_wins, "restoredClipboard": clip_restored}
             return {"ok": False, "error": f"Unknown checkpoint action: {act}"}
+
+
+# ---------------------------------------------------------------------------
+# 11. check_processes (read-only running process inspector + port/duplicate detection)
+# ---------------------------------------------------------------------------
+
+def _redact_cmdline(text: str) -> str:
+    s = " ".join(str(text or "").split())
+    s = re.sub(r"(?i)(--?(?:token|password|secret|api[-_]?key|key)[=\s]+)\S+", r"\1[redacted]", s)
+    s = re.sub(r"(?i)\b(?:gh[pousr]_|github_pat_|sk-)[\w-]+", "[redacted]", s)
+    return s[:220]
+
+
+def check_processes(
+    query: str = "",
+    pid: int = 0,
+    port: int = 0,
+    sort_by: str = "ram",
+    limit: int = 25,
+    include_cmdline: bool = False,
+    detect_duplicates: bool = True,
+) -> Dict[str, Any]:
+    """Read-only Windows process inspector with optional port owner lookup & duplicate detection."""
+    lim = max(1, min(100, int(limit or 25)))
+    q = str(query or "").strip().lower()
+    want_pid = int(pid or 0)
+    want_port = int(port or 0)
+    sort_key = str(sort_by or "ram").strip().lower()
+    if sort_key not in ("ram", "cpu", "name", "pid"):
+        sort_key = "ram"
+
+    ps = rf"""
+$ErrorActionPreference = 'SilentlyContinue'
+$portPid = 0
+if ({want_port} -gt 0) {{
+  $conn = Get-NetTCPConnection -LocalPort {want_port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($conn) {{ $portPid = [int]$conn.OwningProcess }}
+}}
+$procMap = @{{}}
+Get-Process | ForEach-Object {{ $procMap[[int]$_.Id] = $_ }}
+$rows = @()
+Get-CimInstance Win32_Process | ForEach-Object {{
+  $id = [int]$_.ProcessId
+  $gp = $procMap[$id]
+  $wsMb = if ($_.WorkingSetSize) {{ [math]::Round([double]$_.WorkingSetSize / 1MB, 1) }} else {{ 0.0 }}
+  $cpuS = if ($gp -and $null -ne $gp.CPU) {{ [math]::Round([double]$gp.CPU, 2) }} else {{ 0.0 }}
+  $resp = if ($gp) {{ [bool]$gp.Responding }} else {{ $true }}
+  $title = if ($gp -and $gp.MainWindowTitle) {{ [string]$gp.MainWindowTitle }} else {{ '' }}
+  $rows += [pscustomobject]@{{
+    pid = $id
+    parentPid = [int]$_.ParentProcessId
+    name = [string]$_.Name
+    ramMb = $wsMb
+    cpuSec = $cpuS
+    threads = [int]$_.ThreadCount
+    responding = $resp
+    windowTitle = $title
+    cmdline = if ({' $true ' if include_cmdline or detect_duplicates else ' $false '}) {{
+      (([string]$_.CommandLine) -replace '[\x00-\x1f\x7f]+', ' ')
+    }} else {{ '' }}
+  }}
+  if ($rows[-1].cmdline.Length -gt 320) {{ $rows[-1].cmdline = $rows[-1].cmdline.Substring(0, 320) }}
+  if ($rows[-1].windowTitle.Length -gt 100) {{ $rows[-1].windowTitle = ($rows[-1].windowTitle -replace '[\x00-\x1f\x7f]+', ' ').Substring(0, 100) }}
+}}
+@{{ portPid = $portPid; totalCount = $rows.Count; items = $rows }} | ConvertTo-Json -Compress -Depth 4
+"""
+    raw = _run_ps_json(ps, timeout=15.0)
+    if not isinstance(raw, dict):
+        return {"ok": False, "error": "Failed to inspect processes"}
+    items = raw.get("items") or []
+    if isinstance(items, dict):
+        items = [items]
+    port_pid = int(raw.get("portPid") or 0)
+
+    # Filter
+    filtered: List[Dict[str, Any]] = []
+    for it in items:
+        ipid = int(it.get("pid") or 0)
+        nm = str(it.get("name") or "")
+        cl = str(it.get("cmdline") or "")
+        if want_port > 0 and (port_pid <= 0 or ipid != port_pid):
+            continue
+        if want_pid > 0 and ipid != want_pid:
+            continue
+        if q and (q not in nm.lower() and q not in cl.lower() and q not in str(it.get("windowTitle") or "").lower()):
+            continue
+        rec: Dict[str, Any] = {
+            "pid": ipid,
+            "parentPid": int(it.get("parentPid") or 0),
+            "name": nm,
+            "ramMb": float(it.get("ramMb") or 0.0),
+            "cpuSec": float(it.get("cpuSec") or 0.0),
+            "threads": int(it.get("threads") or 0),
+            "responding": bool(it.get("responding", True)),
+        }
+        wt = str(it.get("windowTitle") or "").strip()
+        if wt:
+            rec["windowTitle"] = wt[:80]
+        if include_cmdline and cl:
+            rec["cmdline"] = _redact_cmdline(cl)
+        filtered.append((rec, cl))
+
+    # Duplicate script/app & not-responding diagnostics
+    duplicates: List[Dict[str, Any]] = []
+    not_responding: List[Dict[str, Any]] = []
+    if detect_duplicates:
+        by_sig: Dict[str, List[int]] = {}
+        for rec, cl in filtered:
+            if not rec["responding"]:
+                not_responding.append({"pid": rec["pid"], "name": rec["name"], "windowTitle": rec.get("windowTitle", "")})
+            if rec["name"].lower() in ("python.exe", "pythonw.exe", "node.exe", "electron.exe") and cl:
+                sig = f"{rec['name'].lower()}|{_redact_cmdline(cl)[:110]}"
+                by_sig.setdefault(sig, []).append(rec["pid"])
+        for sig, pids in by_sig.items():
+            if len(pids) > 1:
+                duplicates.append({"count": len(pids), "pids": pids[:10], "signature": sig})
+
+    key_fn = {
+        "ram": lambda pair: pair[0]["ramMb"],
+        "cpu": lambda pair: pair[0]["cpuSec"],
+        "name": lambda pair: pair[0]["name"].lower(),
+        "pid": lambda pair: pair[0]["pid"],
+    }[sort_key]
+    filtered.sort(key=key_fn, reverse=(sort_key in ("ram", "cpu")))
+    total_ram = round(sum(pair[0]["ramMb"] for pair in filtered), 1)
+
+    out: Dict[str, Any] = {
+        "ok": True,
+        "totalSystemProcesses": int(raw.get("totalCount") or 0),
+        "matchedCount": len(filtered),
+        "matchedRamMb": total_ram,
+        "processes": [pair[0] for pair in filtered[:lim]],
+    }
+    if want_port > 0:
+        out["port"] = want_port
+        out["portOwnerPid"] = port_pid or None
+    if detect_duplicates:
+        out["notResponding"] = not_responding[:10]
+        out["duplicates"] = duplicates[:10]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 12. win_events (read-only Windows Event Log errors & warnings)
+# ---------------------------------------------------------------------------
+
+def win_events(
+    log_name: str = "Application",
+    minutes: int = 60,
+    level: str = "error",
+    source: str = "",
+    limit: int = 20,
+) -> Dict[str, Any]:
+    """Read recent Windows Event Log entries safely (read-only)."""
+    ln = str(log_name or "Application").strip()
+    if ln.lower() not in ("application", "system", "setup"):
+        ln = "Application"
+    mins = max(1, min(10080, int(minutes or 60)))
+    lim = max(1, min(50, int(limit or 20)))
+    lvl_map = {"critical": "@(1)", "error": "@(1,2)", "warning": "@(1,2,3)", "all": "@(1,2,3,4)"}
+    lvl_ps = lvl_map.get(str(level or "error").strip().lower(), "@(1,2)")
+    src_lit = _ps_lit(str(source or "").strip().lower())
+    ps = rf"""
+$ErrorActionPreference = 'SilentlyContinue'
+$since = (Get-Date).AddMinutes(-{mins})
+$src = {src_lit}
+$events = Get-WinEvent -FilterHashtable @{{ LogName = '{ln}'; Level = {lvl_ps}; StartTime = $since }} -MaxEvents 200 -ErrorAction SilentlyContinue
+$out = @()
+foreach ($e in $events) {{
+  $prov = [string]$e.ProviderName
+  if ($src -ne '' -and $prov.ToLower() -notlike "*$src*") {{ continue }}
+  $msg = (([string]$e.Message) -replace '[\x00-\x1f\x7f]+', ' ').Trim()
+  if ($msg.Length -gt 240) {{ $msg = $msg.Substring(0, 240) }}
+  $out += [pscustomobject]@{{
+    time = $e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+    level = [string]$e.LevelDisplayName
+    id = [int]$e.Id
+    source = $prov
+    message = $msg
+  }}
+  if ($out.Count -ge {lim}) {{ break }}
+}}
+@{{ ok = $true; logName = '{ln}'; minutes = {mins}; count = $out.Count; events = $out }} | ConvertTo-Json -Compress -Depth 4
+"""
+    raw = _run_ps_json(ps, timeout=15.0)
+    if not isinstance(raw, dict):
+        return {"ok": False, "error": "Failed to read Windows Event Log"}
+    evs = raw.get("events")
+    if isinstance(evs, dict):
+        raw["events"] = [evs]
+    elif evs is None:
+        raw["events"] = []
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# 13. net_diag (1-call network, DNS, VPN, gateway, reachability & port scan)
+# ---------------------------------------------------------------------------
+
+def net_diag(host: str = "", port: int = 0, include_ports: bool = True) -> Dict[str, Any]:
+    """One-call read-only network diagnostics (IPs, gateway, VPN adapters, DNS, TCP check, listening ports)."""
+    import socket
+
+    target = str(host or "").strip()
+    check_port = int(port or 0)
+    ps = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' } | ForEach-Object {
+  [pscustomobject]@{ iface = [string]$_.InterfaceAlias; ip = [string]$_.IPAddress; prefix = [int]$_.PrefixLength }
+})
+$gw = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 3 | ForEach-Object {
+  [pscustomobject]@{ iface = [string]$_.InterfaceAlias; nextHop = [string]$_.NextHop; metric = [int]$_.RouteMetric }
+})
+$vpn = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match 'VPN|WireGuard|Tailscale|ZeroTier|TAP|TUN|WARP|Radmin|Hamachi|Clash|sing-box' -or $_.InterfaceDescription -match 'VPN|WireGuard|TAP|TUN|Tailscale|ZeroTier|Wintun') } | ForEach-Object {
+  [pscustomobject]@{ name = [string]$_.Name; desc = ([string]$_.InterfaceDescription -replace '[\x00-\x1f\x7f]+', ' ') }
+})
+$dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses.Count -gt 0 } | Select-Object -First 4 | ForEach-Object {
+  [pscustomobject]@{ iface = [string]$_.InterfaceAlias; servers = @($_.ServerAddresses | Select-Object -First 3) }
+})
+$ports = @()
+if (""" + ("$true" if include_ports else "$false") + r""") {
+  $pMap = @{}
+  Get-Process | ForEach-Object { $pMap[[int]$_.Id] = [string]$_.Name }
+  $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort -Unique | Select-Object -First 25 | ForEach-Object {
+    [pscustomobject]@{ port = [int]$_.LocalPort; addr = [string]$_.LocalAddress; pid = [int]$_.OwningProcess; proc = $pMap[[int]$_.OwningProcess] }
+  })
+}
+@{ ips = $ips; gateways = $gw; vpnAdapters = $vpn; dns = $dns; listeningPorts = $ports } | ConvertTo-Json -Compress -Depth 4
+"""
+    info = _run_ps_json(ps, timeout=12.0)
+    if not isinstance(info, dict):
+        info = {}
+    for k in ("ips", "gateways", "vpnAdapters", "dns", "listeningPorts"):
+        v = info.get(k)
+        if isinstance(v, dict):
+            info[k] = [v]
+        elif v is None:
+            info[k] = []
+
+    proxy_set = {k: bool(os.environ.get(k)) for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") if os.environ.get(k)}
+    dns_probe_host = target or "github.com"
+    dns_res: Dict[str, Any] = {"host": dns_probe_host}
+    t0 = time.monotonic()
+    try:
+        resolved = socket.gethostbyname_ex(dns_probe_host)[2]
+        dns_res.update({"ok": True, "ips": resolved[:4], "ms": int((time.monotonic() - t0) * 1000)})
+    except Exception as exc:
+        dns_res.update({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+    tcp_check: Optional[Dict[str, Any]] = None
+    if target and check_port > 0:
+        t1 = time.monotonic()
+        try:
+            with socket.create_connection((target, check_port), timeout=4.0):
+                tcp_check = {"host": target, "port": check_port, "ok": True, "ms": int((time.monotonic() - t1) * 1000)}
+        except Exception as exc:
+            tcp_check = {"host": target, "port": check_port, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    return {
+        "ok": True,
+        **info,
+        "proxyEnvSet": proxy_set,
+        "dnsCheck": dns_res,
+        **({"tcpCheck": tcp_check} if tcp_check is not None else {}),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 14. log_watch (tail or wait until pattern matches in a log file)
+# ---------------------------------------------------------------------------
+
+def log_watch(
+    path: str,
+    pattern: str = "",
+    tail_lines: int = 40,
+    timeout_seconds: float = 0.0,
+    regex: bool = False,
+) -> Dict[str, Any]:
+    """Read tail of a log file, or wait locally until a substring/regex matches (no agent polling)."""
+    fp = Path(str(path or "")).expanduser()
+    if not fp.is_file():
+        return {"ok": False, "error": f"Log file not found: {fp}"}
+    tl = max(1, min(200, int(tail_lines or 40)))
+    pat = str(pattern or "")
+    timeout_s = max(0.0, min(120.0, float(timeout_seconds or 0.0)))
+
+    def _read_tail() -> List[str]:
+        with open(fp, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            sz = f.tell()
+            chunk = min(sz, 128 * 1024)
+            f.seek(max(0, sz - chunk))
+            data = f.read().decode("utf-8", errors="replace")
+        return data.splitlines()[-tl:]
+
+    compiled = re.compile(pat, re.I) if (pat and regex) else None
+
+    def _matches(line: str) -> bool:
+        if not pat:
+            return False
+        if compiled is not None:
+            return bool(compiled.search(line))
+        return pat.lower() in line.lower()
+
+    if not pat or timeout_s <= 0.0:
+        lines = _read_tail()
+        hits = [ln[:240] for ln in lines if _matches(ln)] if pat else []
+        return {
+            "ok": True,
+            "path": str(fp),
+            "sizeBytes": fp.stat().st_size,
+            "matched": bool(hits) if pat else False,
+            "matches": hits[-20:],
+            "tail": [ln[:240] for ln in lines],
+        }
+
+    # Watch appended bytes until match or timeout
+    start = time.monotonic()
+    pos = fp.stat().st_size
+    while time.monotonic() - start < timeout_s:
+        try:
+            cur_sz = fp.stat().st_size
+            if cur_sz < pos:
+                pos = 0  # rotated/truncated
+            if cur_sz > pos:
+                with open(fp, "rb") as f:
+                    f.seek(pos)
+                    new_data = f.read(min(cur_sz - pos, 256 * 1024))
+                    pos = f.tell()
+                for ln in new_data.decode("utf-8", errors="replace").splitlines():
+                    if _matches(ln):
+                        return {
+                            "ok": True,
+                            "path": str(fp),
+                            "matched": True,
+                            "elapsedS": round(time.monotonic() - start, 2),
+                            "matchLine": ln[:300],
+                            "tail": [x[:240] for x in _read_tail()[-15:]],
+                        }
+        except OSError:
+            pass
+        time.sleep(0.35)
+    return {
+        "ok": True,
+        "path": str(fp),
+        "matched": False,
+        "timedOut": True,
+        "elapsedS": round(time.monotonic() - start, 2),
+        "tail": [x[:240] for x in _read_tail()[-15:]],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 15. clipboard_history (local ring buffer, skips obvious secrets)
+# ---------------------------------------------------------------------------
+
+class ClipboardHistoryStore:
+    def __init__(self, path: Path, max_items: int = 20) -> None:
+        self.path = Path(path)
+        self.max_items = max_items
+        self._lock = threading.RLock()
+
+    def _load(self) -> List[Dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            return list(raw) if isinstance(raw, list) else []
+        except Exception:
+            return []
+
+    def _save(self, items: List[Dict[str, Any]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    @staticmethod
+    def _is_sensitive(text: str) -> bool:
+        return bool(re.search(r"(?i)\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{12,}|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+", text))
+
+    def record(self, text: str) -> bool:
+        clean = str(text or "")
+        if not clean.strip() or self._is_sensitive(clean):
+            return False
+        with self._lock:
+            items = [it for it in self._load() if it.get("text") != clean]
+            items.insert(0, {"ts": int(time.time()), "len": len(clean), "text": clean[:4000]})
+            self._save(items[: self.max_items])
+        return True
+
+    def handle(
+        self,
+        action: str = "list",
+        index: int = 0,
+        query: str = "",
+        clipboard_get_fn: Optional[Callable[[], str]] = None,
+        clipboard_set_fn: Optional[Callable[[str], Any]] = None,
+    ) -> Dict[str, Any]:
+        act = str(action or "list").strip().lower()
+        if act == "capture":
+            if clipboard_get_fn is None:
+                return {"ok": False, "error": "Clipboard getter unavailable"}
+            cur = clipboard_get_fn()
+            saved = self.record(cur)
+            return {"ok": True, "captured": saved, "skippedSensitive": bool(cur.strip() and not saved), "length": len(cur)}
+        with self._lock:
+            items = self._load()
+            if act == "clear":
+                self._save([])
+                return {"ok": True, "cleared": True}
+            if act == "search":
+                q = str(query or "").strip().lower()
+                hits = [{"index": i, "ts": it["ts"], "len": it["len"], "preview": it["text"][:160]}
+                        for i, it in enumerate(items) if not q or q in it.get("text", "").lower()]
+                return {"ok": True, "count": len(hits), "items": hits}
+            if act in ("get", "restore"):
+                idx = int(index or 0)
+                if idx < 0 or idx >= len(items):
+                    return {"ok": False, "error": f"Index {idx} out of range (0..{max(0, len(items) - 1)})"}
+                val = str(items[idx].get("text") or "")
+                if act == "restore" and clipboard_set_fn is not None:
+                    clipboard_set_fn(val)
+                    return {"ok": True, "restored": True, "index": idx, "length": len(val), "preview": val[:160]}
+                return {"ok": True, "index": idx, "ts": items[idx]["ts"], "text": val}
+            return {
+                "ok": True,
+                "count": len(items),
+                "items": [{"index": i, "ts": it["ts"], "len": it["len"], "preview": it["text"][:160]} for i, it in enumerate(items)],
+            }
+
+
+# ---------------------------------------------------------------------------
+# 16. power_ctl (power plan, display info, brightness, keep-awake)
+# ---------------------------------------------------------------------------
+
+_POWER_PLANS = {
+    "balanced": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "high": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+    "saver": "a1841308-3541-4fab-bc81-f71556f20b4a",
+}
+_KEEP_AWAKE_STATE: Dict[str, Any] = {
+    "active": False,
+    "until": 0.0,
+    "display": False,
+    "gen": 0,
+    "lock": threading.Lock(),
+    "wake": threading.Event(),
+    "thread": None,
+}
+
+
+def _keep_awake_apply(on: bool, display: bool = False) -> None:
+    if os.name != "nt":
+        return
+    ES_CONTINUOUS = 0x80000000
+    ES_SYSTEM_REQUIRED = 0x00000001
+    ES_DISPLAY_REQUIRED = 0x00000002
+    flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0) | (ES_DISPLAY_REQUIRED if (on and display) else 0)
+    ctypes.windll.kernel32.SetThreadExecutionState(flags)
+
+
+def _keep_awake_worker() -> None:
+    """Dedicated single thread owning SetThreadExecutionState (per-thread Win32 API)."""
+    applied = (False, False)
+    while True:
+        _KEEP_AWAKE_STATE["wake"].wait(timeout=1.0)
+        _KEEP_AWAKE_STATE["wake"].clear()
+        with _KEEP_AWAKE_STATE["lock"]:
+            active = bool(_KEEP_AWAKE_STATE["active"])
+            until = float(_KEEP_AWAKE_STATE["until"])
+            disp = bool(_KEEP_AWAKE_STATE["display"])
+            if active and until > 0 and time.time() >= until:
+                _KEEP_AWAKE_STATE["active"] = False
+                _KEEP_AWAKE_STATE["until"] = 0.0
+                active = False
+                disp = False
+            desired = (active, disp)
+        if desired != applied:
+            try:
+                _keep_awake_apply(desired[0], display=desired[1])
+                applied = desired
+            except Exception:
+                pass
+
+
+def _ensure_keep_awake_thread() -> None:
+    with _KEEP_AWAKE_STATE["lock"]:
+        t = _KEEP_AWAKE_STATE["thread"]
+        if t is None or not t.is_alive():
+            t = threading.Thread(target=_keep_awake_worker, name="agy-keep-awake", daemon=True)
+            _KEEP_AWAKE_STATE["thread"] = t
+            t.start()
+
+
+def power_ctl(
+    action: str = "status",
+    plan: str = "",
+    brightness: int = -1,
+    minutes: int = 0,
+    keep_display: bool = False,
+) -> Dict[str, Any]:
+    """Read/control Windows power plan, display resolution/refresh, brightness, and keep-awake."""
+    act = str(action or "status").strip().lower()
+    if act == "status":
+        ps = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$ap = (powercfg /getactivescheme) -join ' '
+$bat = Get-CimInstance Win32_Battery | Select-Object -First 1 EstimatedChargeRemaining, BatteryStatus
+$mon = @(Get-CimInstance Win32_VideoController | ForEach-Object {
+  [pscustomobject]@{ name = ([string]$_.Name -replace '[\x00-\x1f\x7f]+', ' '); w = [int]$_.CurrentHorizontalResolution; h = [int]$_.CurrentVerticalResolution; hz = [int]$_.CurrentRefreshRate }
+})
+$br = Get-CimInstance -Namespace root\WMI -ClassName WmiMonitorBrightness | Select-Object -First 1 CurrentBrightness
+@{ activeScheme = ([string]$ap).Trim(); battery = if ($bat) { @{ percent = [int]$bat.EstimatedChargeRemaining; status = [int]$bat.BatteryStatus } } else { $null }; brightness = if ($br) { [int]$br.CurrentBrightness } else { $null }; displays = $mon } | ConvertTo-Json -Compress -Depth 4
+"""
+        info = _run_ps_json(ps, timeout=10.0)
+        if not isinstance(info, dict):
+            info = {}
+        raw_scheme = str(info.get("activeScheme") or "")
+        m_guid = re.search(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", raw_scheme)
+        if m_guid:
+            guid = m_guid.group(0).lower()
+            plan_key = next((k for k, v in _POWER_PLANS.items() if v.lower() == guid), "custom")
+            plan_labels = {
+                "balanced": "Balanced",
+                "high": "High performance",
+                "saver": "Power saver",
+                "custom": "Custom",
+            }
+            info["schemeGuid"] = guid
+            info["planKey"] = plan_key
+            info["activeScheme"] = f"{plan_labels[plan_key]} ({guid})"
+        with _KEEP_AWAKE_STATE["lock"]:
+            rem = max(0, int(_KEEP_AWAKE_STATE["until"] - time.time())) if _KEEP_AWAKE_STATE["active"] and _KEEP_AWAKE_STATE["until"] > 0 else 0
+            ka = bool(_KEEP_AWAKE_STATE["active"])
+        return {"ok": True, "keepAwake": ka, "keepAwakeRemainingSec": rem, **info}
+
+    if act == "set_plan":
+        key = str(plan or "").strip().lower()
+        guid = _POWER_PLANS.get(key)
+        if not guid:
+            return {"ok": False, "error": "plan must be one of: balanced, high, saver"}
+        proc = subprocess.run(
+            ["powercfg", "/setactive", guid],
+            capture_output=True, text=True, timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return {"ok": proc.returncode == 0, "plan": key, "stderr": (proc.stderr or "").strip()[:200]}
+
+    if act == "keep_awake_on":
+        _ensure_keep_awake_thread()
+        mins = max(0, min(720, int(minutes or 0)))
+        with _KEEP_AWAKE_STATE["lock"]:
+            _KEEP_AWAKE_STATE["active"] = True
+            _KEEP_AWAKE_STATE["display"] = bool(keep_display)
+            _KEEP_AWAKE_STATE["until"] = (time.time() + mins * 60) if mins > 0 else 0.0
+            _KEEP_AWAKE_STATE["gen"] += 1
+        _KEEP_AWAKE_STATE["wake"].set()
+        return {"ok": True, "keepAwake": True, "minutes": mins, "keepDisplay": bool(keep_display)}
+
+    if act == "keep_awake_off":
+        _ensure_keep_awake_thread()
+        with _KEEP_AWAKE_STATE["lock"]:
+            _KEEP_AWAKE_STATE["active"] = False
+            _KEEP_AWAKE_STATE["display"] = False
+            _KEEP_AWAKE_STATE["until"] = 0.0
+            _KEEP_AWAKE_STATE["gen"] += 1
+        _KEEP_AWAKE_STATE["wake"].set()
+        return {"ok": True, "keepAwake": False}
+
+    if act == "set_brightness":
+        val = int(brightness)
+        if not (0 <= val <= 100):
+            return {"ok": False, "error": "brightness must be 0..100"}
+        ps = rf"""
+$m = Get-WmiObject -Namespace root\WMI -Class WmiMonitorBrightnessMethods -ErrorAction Stop
+$m.WmiSetBrightness(1, {val}) | Out-Null
+@{{ ok = $true; brightness = {val} }} | ConvertTo-Json -Compress
+"""
+        try:
+            return _run_ps_json(ps, timeout=8.0)
+        except Exception as exc:
+            return {"ok": False, "error": f"Brightness control unavailable on this display: {exc}"}
+
+    return {"ok": False, "error": f"Unknown power_ctl action: {act}"}

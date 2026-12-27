@@ -871,7 +871,7 @@ class OverlayController:
             self._state.hud_dirty = True
         if self.config.on_mode_change:
             self._safe_call(self.config.on_mode_change, mode)
-        if self.config.on_pause_toggle:
+        elif self.config.on_pause_toggle:
             self._safe_call(self.config.on_pause_toggle, mode == OverlayMode.PAUSE)
 
     def _handle_hud_mic(self, active: bool) -> None:

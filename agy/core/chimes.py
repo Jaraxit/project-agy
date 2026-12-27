@@ -192,24 +192,34 @@ class ChimePlayer:
                 np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0,
                 post_pad,
             ])
+            try:
+                from voice.stt_unified import register_output_stream_active
+            except Exception:
+                register_output_stream_active = None
             with self._play_lock:
                 # Coordinate PortAudio open/close with voice AUDIO_IO_LOCK so chimes never
                 # collide with UnifiedTTS._play_pcm or MicStreamer device reinitialization.
-                with io_lock:
-                    stream = sd.OutputStream(samplerate=sample_rate, channels=1, dtype="float32")
-                    stream.start()
+                if register_output_stream_active is not None:
+                    register_output_stream_active(+1)
                 try:
-                    stream.write(arr.reshape(-1, 1))
-                finally:
                     with io_lock:
-                        try:
-                            stream.stop()
-                        except Exception:
-                            pass
-                        try:
-                            stream.close()
-                        except Exception:
-                            pass
+                        stream = sd.OutputStream(samplerate=sample_rate, channels=1, dtype="float32")
+                        stream.start()
+                    try:
+                        stream.write(arr.reshape(-1, 1))
+                    finally:
+                        with io_lock:
+                            try:
+                                stream.stop()
+                            except Exception:
+                                pass
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+                finally:
+                    if register_output_stream_active is not None:
+                        register_output_stream_active(-1)
         except Exception as exc:
             self._logger.warning("sounddevice chime playback failed: %s", exc)
 

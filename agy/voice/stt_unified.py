@@ -17,11 +17,14 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from enum import Enum
 import gc
+import logging
 import os
 import queue
 import threading
 import time
 from typing import Any, Callable
+
+log = logging.getLogger("project_agy.voice.stt")
 
 import numpy as np
 
@@ -53,6 +56,18 @@ AUDIO_IO_LOCK = threading.Lock()
 _ACTIVE_OUTPUT_STREAMS = 0
 
 
+_ACTIVE_OUTPUT_STREAMS = 0
+_ACTIVE_INPUT_STREAMS = 0
+
+
+def register_input_stream_active(delta: int) -> int:
+    """Track active InputStream count so PortAudio reinit never tears down a live mic callback."""
+    global _ACTIVE_INPUT_STREAMS
+    with AUDIO_IO_LOCK:
+        _ACTIVE_INPUT_STREAMS = max(0, _ACTIVE_INPUT_STREAMS + delta)
+        return _ACTIVE_INPUT_STREAMS
+
+
 def register_output_stream_active(delta: int) -> int:
     """Track active OutputStream count so PortAudio reinit waits for TTS playback."""
     global _ACTIVE_OUTPUT_STREAMS
@@ -73,7 +88,7 @@ def reinit_portaudio_if_idle(*, wait_s: float = 0.0) -> bool:
     deadline = time.monotonic() + max(0.0, wait_s)
     while True:
         with AUDIO_IO_LOCK:
-            if _ACTIVE_OUTPUT_STREAMS == 0:
+            if _ACTIVE_OUTPUT_STREAMS == 0 and _ACTIVE_INPUT_STREAMS == 0:
                 try:
                     sd._terminate()
                 except Exception:
@@ -1252,6 +1267,20 @@ class MicStreamer:
                                 device=dev,
                                 callback=self._audio_callback,
                             )
+                            # Configure sample rate & resampler BEFORE starting callback thread!
+                            self._stream_samplerate = try_sr
+                            self._stream_channels = try_ch
+                            self._stream_hostapi = hapi_name
+                            self._resampler = (
+                                StreamingResampler(try_sr, self.sample_rate)
+                                if try_sr != self.sample_rate
+                                else None
+                            )
+                            while True:
+                                try:
+                                    self._audio_queue.get_nowait()
+                                except queue.Empty:
+                                    break
                             s.start()
                             stream = s
                             chosen_sr = try_sr

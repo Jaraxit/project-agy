@@ -120,18 +120,23 @@ class CloudflareTunnelManager:
         # Only notify clear if this manager actually emitted a trycloudflare URL!
         if prev_url and self.on_url:
             try:
-                self.on_url("")
+                with self._lock:
+                    cb_lock = getattr(self, "_cb_lock", None)
+                    if cb_lock is None:
+                        cb_lock = self._cb_lock = threading.Lock()
+                with cb_lock:
+                    self.on_url("")
             except Exception:
                 pass
         return {"ok": True, **self.status()}
 
-    def _ensure_binary(self, cancel_ev: threading.Event) -> Path:
+    def _ensure_binary(self, cancel_ev: threading.Event, gen: int = 0) -> Path:
         exe = self._find_binary()
         if exe is not None:
             return exe
         dest = self._bin_path()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(".exe.part")
+        tmp = dest.with_suffix(f".{gen}.{os.getpid()}.part")
         log.info("Downloading cloudflared to %s ...", dest)
         req = urllib.request.Request(_CF_URL, headers={"User-Agent": "ProjectAGY/2.2"})
         try:
@@ -159,7 +164,7 @@ class CloudflareTunnelManager:
         watchdog: threading.Timer | None = None
         timed_out = threading.Event()
         try:
-            exe = self._ensure_binary(cancel_ev)
+            exe = self._ensure_binary(cancel_ev, gen)
             with self._lock:
                 if cancel_ev.is_set() or self._run_gen != gen:
                     return
@@ -217,12 +222,17 @@ class CloudflareTunnelManager:
                     log.info("Cloudflare Tunnel live: %s", emit_url)
                     if self.on_url and not cancel_ev.is_set():
                         with self._lock:
-                            still_live = (self._run_gen == gen and self._url == emit_url)
-                        if still_live:
-                            try:
-                                self.on_url(emit_url)
-                            except Exception:
-                                pass
+                            cb_lock = getattr(self, "_cb_lock", None)
+                            if cb_lock is None:
+                                cb_lock = self._cb_lock = threading.Lock()
+                        with cb_lock:
+                            with self._lock:
+                                still_live = (self._run_gen == gen and self._url == emit_url and not cancel_ev.is_set())
+                            if still_live:
+                                try:
+                                    self.on_url(emit_url)
+                                except Exception:
+                                    pass
 
             if watchdog is not None:
                 watchdog.cancel()

@@ -108,6 +108,11 @@ def kill_process_tree(pid: int) -> None:
         pass
 
 
+def _kill_process_tree_async(pid: int) -> None:
+    import threading
+    threading.Thread(target=kill_process_tree, args=(pid,), daemon=True, name="agy-kill-tree").start()
+
+
 def detect_agy_path(configured: str = "") -> str:
     if configured and Path(configured).exists():
         return configured
@@ -157,7 +162,9 @@ def build_agy_prompt(
             "2. Для управления ПК и UI сначала используй точные быстрые MCP-инструменты: "
             "ui_tree + ui_action (UI Automation, 0 токенов на картинки), pc_ocr (текст экрана/ошибок), "
             "screen_wait_change (ожидание загрузки без опроса скриншотами), system_diag, active_context, "
-            "service_ctl, shared_memory, pc_checkpoint, pc_toast, pc_play_youtube, pc_media_control, "
+            "service_ctl, shared_memory, pc_checkpoint, pc_toast, push_notify, check-processes, win_events, net_diag, "
+            "log_watch, clipboard_history, power_ctl, audio_device_ctl, startup_audit, winget_check, gpu_sensors, "
+            "window_snap, archive_helper, qr_tool, diff_preview, usb_devices, adb_quick, pc_play_youtube, pc_media_control, "
             "pc_window_control, pc_app, pc_clipboard, pc_shell, pc_run_admin (через штатный UAC — не проси открывать админ PowerShell вручную!), "
             "а для проверки живого GUI/настроек без CLI — tester(action='run', goal=...) или agydive_task / nevada_command.\n"
             "3. Для звонков пользователю доступны: phone_status, phone_message, phone_ask, phone_call "
@@ -170,11 +177,12 @@ def build_agy_prompt(
     return (
         "[СООБЩЕНИЕ С ТЕЛЕФОНА / ПАНЕЛИ (Project AGY)] "
         "Отвечай понятно, честно и лаконично. Всегда указывай, кто выполнил задачу (Antigravity / Nevada / AgyDive / AgyDive (tester)).\n"
-        "АКТИВНО ИСПОЛЬЗУЙ MCP-ИНСТРУМЕНТЫ (35 шт., не ленись и не отправляй пользователя делать руками!):\n"
+        "АКТИВНО ИСПОЛЬЗУЙ MCP-ИНСТРУМЕНТЫ (52 шт., не ленись и не отправляй пользователя делать руками!):\n"
         "- Проверка живого GUI/веб-UI/настроек без CLI → tester(action='run', goal=..., keep_open=true) + read_file(screenshot_path) + tester(action='stop');\n"
         "- UI Automation (быстрее скриншотов!) → ui_tree + ui_action; чтение ошибок с экрана → pc_ocr; ожидание изменений → screen_wait_change;\n"
-        "- Админ-команды (через штатный UAC) → pc_run_admin; фоновые процессы → service_ctl; диагностика → system_diag; контекст → active_context;\n"
-        "- Память между агентами → shared_memory (проверяй до лишних вопросов!); откат → pc_checkpoint; тихие уведомления → pc_toast;\n"
+        "- Админ-команды (через штатный UAC) → pc_run_admin; фоновые процессы → service_ctl; диагностика → system_diag / check-processes / win_events / net_diag / gpu_sensors;\n"
+        "- Логи, файлы и окружение → log_watch / diff_preview / archive_helper / qr_tool / startup_audit / winget_check / audio_device_ctl / power_ctl / window_snap / usb_devices / adb_quick;\n"
+        "- Память, буфер и откат → shared_memory (проверяй до лишних вопросов!), clipboard_history, pc_checkpoint; уведомления → pc_toast / push_notify;\n"
         "- Контроль квоты → check-limit (в начале задачи и каждые 10–15 шагов; при 5–15% 5h — после каждого действия; при <5% — стоп проверок);\n"
         "- Связь с пользователем → phone_call / phone_schedule_call / phone_background_task / phone_message / phone_ask.\n"
         f"Сообщение пользователя: {prompt}"
@@ -259,7 +267,7 @@ def run_agy_prompt(
         state["aborted"] = True
         proc = state.get("proc")
         if proc is not None and proc.returncode is None:
-            kill_process_tree(proc.pid)
+            _kill_process_tree_async(proc.pid)
 
     async def _runner() -> AgyResult:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -361,6 +369,8 @@ def run_agy_prompt(
             await asyncio.sleep(0.1)
             raise TimeoutError(f"Превышен таймаут ожидания agy ({int(timeout_seconds)} сек).")
         finally:
+            if proc.returncode is None:
+                _abort()
             if not stderr_task.done():
                 stderr_task.cancel()
             try:

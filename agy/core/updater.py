@@ -362,6 +362,7 @@ def apply_update(
                     "error": "В git-репозитории есть локальные незакоммиченные изменения. Сначала сохраните их или примените обновление вручную.",
                     "method": "git",
                 }
+            git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
             pull = subprocess.run(
                 ["git", "pull", "--ff-only"],
                 cwd=str(root),
@@ -369,6 +370,7 @@ def apply_update(
                 text=True,
                 timeout=45,
                 check=False,
+                env=git_env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if pull.returncode != 0:
@@ -405,9 +407,29 @@ def apply_update(
         stage_dir = tmp_dir / "extracted"
         stage_dir.mkdir(parents=True, exist_ok=True)
         try:
+            from urllib.parse import urlparse
             from core.ssl_utils import get_ssl_context
 
-            with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp, open(zip_path, "wb") as out:
+            class _SafeAuthRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req_obj, fp, code, msg, headers, newurl):
+                    new_req = super().redirect_request(req_obj, fp, code, msg, headers, newurl)
+                    if new_req is not None:
+                        old_host = (urlparse(req_obj.full_url).netloc or "").lower()
+                        new_host = (urlparse(newurl).netloc or "").lower()
+                        if old_host != new_host:
+                            for hk in list(new_req.headers.keys()):
+                                if hk.lower() == "authorization":
+                                    del new_req.headers[hk]
+                            for hk in list(new_req.unredirected_hdrs.keys()):
+                                if hk.lower() == "authorization":
+                                    del new_req.unredirected_hdrs[hk]
+                    return new_req
+
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=get_ssl_context()),
+                _SafeAuthRedirect(),
+            )
+            with opener.open(req, timeout=timeout) as resp, open(zip_path, "wb") as out:
                 shutil.copyfileobj(resp, out)
         except Exception as exc:
             return {"ok": False, "error": f"Ошибка загрузки релиза: {exc}", "method": "zip"}

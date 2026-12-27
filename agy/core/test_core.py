@@ -405,17 +405,24 @@ class TestProjectAgyApp(unittest.TestCase):
                 self.assertEqual(app.identity.snapshot()["actor"], "agydive")
                 app.panic_stop("unit_test")
                 self.assertTrue(d.cancelled)
-                # Ensure voice on_interrupt(abort_ms) accepts float arg without TypeError
+                # Ensure voice on_interrupt(abort_ms) stops TTS without killing active AgyDive on a 60ms noise burst
                 d.cancelled = False
                 captured_cb = {}
                 class _CapVoice(_MockSubsystem):
+                    def __init__(self):
+                        super().__init__()
+                        self.stopped_tts = False
                     def on_interrupt(self, cb):
                         captured_cb["interrupt"] = cb
-                app.voice = _CapVoice()
+                    def stop_speaking(self):
+                        self.stopped_tts = True
+                cv = _CapVoice()
+                app.voice = cv
                 try:
                     app._wire_callbacks()
                     captured_cb["interrupt"](12.5)
-                    self.assertTrue(d.cancelled)
+                    self.assertTrue(cv.stopped_tts)
+                    self.assertFalse(d.cancelled)
                 finally:
                     app.voice = v
                 h = app.health()
@@ -693,7 +700,7 @@ class TestMcpSchemaAndFallback(unittest.TestCase):
 
         tools = asyncio.run(mod.mcp.list_tools())
         names = {t.name for t in tools}
-        self.assertEqual(len(names), 35, f"Expected 35 MCP tools, got {len(names)}: {sorted(names)}")
+        self.assertEqual(len(names), 52, f"Expected 52 MCP tools, got {len(names)}: {sorted(names)}")
         self.assertIn("pc_mouse", names)
         self.assertIn("pc_run_admin", names)
         self.assertIn("nevada_command", names)
@@ -701,7 +708,14 @@ class TestMcpSchemaAndFallback(unittest.TestCase):
         self.assertIn("tester", names)
         self.assertIn("check-limit", names)
         self.assertIn("phone_call", names)
-        for nt in ("ui_tree", "ui_action", "screen_wait_change", "pc_ocr", "service_ctl", "system_diag", "active_context", "pc_toast", "voice_speak", "shared_memory", "pc_checkpoint"):
+        for nt in (
+            "ui_tree", "ui_action", "screen_wait_change", "pc_ocr", "service_ctl",
+            "system_diag", "active_context", "pc_toast", "voice_speak", "shared_memory", "pc_checkpoint",
+            "push_notify", "check-processes", "win_events", "net_diag", "log_watch",
+            "clipboard_history", "power_ctl", "audio_device_ctl", "startup_audit",
+            "winget_check", "gpu_sensors", "window_snap", "archive_helper",
+            "qr_tool", "diff_preview", "usb_devices", "adb_quick",
+        ):
             self.assertIn(nt, names)
         self.assertIn("tester", mod.SERVER_INSTRUCTIONS)
         self.assertIn("check-limit", mod.SERVER_INSTRUCTIONS)

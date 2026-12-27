@@ -1251,7 +1251,10 @@ class UserOverrideGuard:
             self._turn_active = False
         tid = self._thread_id
         if tid:
-            user32.PostThreadMessageW(tid, _WM_QUIT, 0, 0)
+            for _ in range(10):
+                if user32.PostThreadMessageW(tid, _WM_QUIT, 0, 0):
+                    break
+                time.sleep(0.02)
         t = self._thread
         if t is not None and t.is_alive():
             t.join(timeout=timeout)

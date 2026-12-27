@@ -14,6 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -646,7 +647,7 @@ class UnifiedVoiceEngine:
             "агидайв выключен",
             "агидайв включен",
         )
-        if any(g in norm for g in known_greetings):
+        if tts_recent and any(g in norm for g in known_greetings):
             return True
         if not tts_recent and not self.tts.recent_spoken_texts(max_age_s=14.0):
             return False
@@ -963,20 +964,24 @@ class UnifiedVoiceEngine:
                 gw = self.wake.detect(g_text)
                 if gw.matched and gw.actor == hit.actor:
                     return True
-                norm_g = g_text.lower().replace("ё", "е")
+                norm_g = re.sub(r"[^a-zа-я0-9]+", " ", g_text.lower().replace("ё", "е")).strip()
+                words = [w for w in norm_g.split() if len(w) >= 3]
                 stems: list[str] = []
                 if hit.actor == "nevada":
-                    base = str(hit.wake_word or "невада").lower().replace("ё", "е").strip()
-                    stems.extend([base[:3], "нев", "нива", "nev"])
+                    base = str(hit.wake_word or self.wake.assistant_name or "невада").lower().replace("ё", "е").strip()
+                    if len(base) >= 3:
+                        stems.append(base[:4] if len(base) >= 4 else base[:3])
+                    if self.wake.is_default_assistant_name():
+                        stems.extend(["нева", "нива", "neva"])
                 elif hit.actor == "agydive":
-                    stems.extend(["аги", "дайв", "dive", "agy"])
+                    stems.extend(["агид", "дайв", "agyd", "dive"])
                 elif hit.actor == "antigravity":
-                    stems.extend(["анти", "грав", "anti", "grav"])
+                    stems.extend(["антиг", "грави", "antig", "gravi"])
                 else:
                     base = str(hit.wake_word or "").lower().strip()
                     if len(base) >= 3:
-                        stems.append(base[:3])
-                return any(s and len(s) >= 3 and s in norm_g for s in stems)
+                        stems.append(base[:4] if len(base) >= 4 else base[:3])
+                return any(w.startswith(s) for w in words for s in stems if s)
 
             if use_whisper_primary:
                 # Primary wake engine: UNBIASED Whisper (hotwords=None, initial_prompt=None)

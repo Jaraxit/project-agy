@@ -449,12 +449,15 @@ class CallManager:
         }
         if chain_label:
             payload["chain_label"] = chain_label
-        await self.broadcast_phones(payload)
-        # Also deliver call audio to a Control Center dashboard tab when IT initiated the Web Call.
+        # For user-initiated dashboard Web Calls, send audio ONLY to that dashboard client (do not hijack phones!).
+        sent_to_dash = False
         if call.target_client_id and self.send_to_client is not None:
             phone_ids = {str(p.get("id")) for p in self.get_phones()}
             if call.target_client_id not in phone_ids:
                 await self.send_to_client(call.target_client_id, payload)
+                sent_to_dash = (call.direction == "user_to_agent")
+        if not sent_to_dash:
+            await self.broadcast_phones(payload)
 
         if end_after_audio and self.active_call is not None and self.active_call.call_id == call.call_id:
             self.schedule_graceful_hangup(call, utterance_id, duration_s)

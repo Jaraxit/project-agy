@@ -269,9 +269,13 @@ class TestUnits(unittest.TestCase):
             "agy_status", "agy_switch_mode", "nevada_command", "agydive_task", "agy_timer", "tester", "check-limit",
             "ui_tree", "ui_action", "screen_wait_change", "pc_ocr", "service_ctl",
             "system_diag", "active_context", "pc_toast", "voice_speak", "shared_memory", "pc_checkpoint",
+            "push_notify", "check-processes", "win_events", "net_diag", "log_watch",
+            "clipboard_history", "power_ctl", "audio_device_ctl", "startup_audit",
+            "winget_check", "gpu_sensors", "window_snap", "archive_helper",
+            "qr_tool", "diff_preview", "usb_devices", "adb_quick",
         }
         self.assertEqual(names, expected, f"Diff: missing={expected - names}, extra={names - expected}")
-        self.assertEqual(len(names), 35)
+        self.assertEqual(len(names), 52)
 
 
 class TestBridgeIntegration(unittest.TestCase):

@@ -171,7 +171,10 @@ def _run_ps(script: str, timeout_s: float = 20.0) -> Dict[str, Any]:
 
 
 def _escape_ps(s: str) -> str:
-    return str(s or "").replace("'", "''")
+    text = str(s or "")
+    for ch in ("'", "\u2018", "\u2019", "\u201a", "\u201b"):
+        text = text.replace(ch, ch + ch)
+    return text
 
 
 def search_youtube_top_video(query: str, timeout_s: float = 10.0) -> List[Dict[str, str]]:

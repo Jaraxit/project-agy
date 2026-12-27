@@ -152,7 +152,11 @@ def clear_runtime(path: str | Path, only_if_pid: int | None = None) -> bool:
         return False
     if only_if_pid is not None:
         info = read_runtime(target)
-        if info and int(info.get("pid", -1)) != int(only_if_pid):
+        try:
+            rec_pid = int(info.get("pid", -1)) if info else -1
+        except (TypeError, ValueError):
+            rec_pid = -1
+        if info and rec_pid != int(only_if_pid):
             return False
     try:
         target.unlink()
@@ -237,26 +241,32 @@ def stop_pid_cleanly(
     if sys.platform == "win32":
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         # First request graceful tree termination (no /F)
-        subprocess.run(
-            ["taskkill", "/T", "/PID", str(target_pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5.0,
-            creationflags=flags,
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/PID", str(target_pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                creationflags=flags,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         deadline = time.monotonic() + max(0.5, float(timeout))
         while time.monotonic() < deadline:
             if not is_pid_running(target_pid):
                 return True
             time.sleep(0.15)
         # Force kill ONLY that PID tree
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(target_pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5.0,
-            creationflags=flags,
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(target_pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                creationflags=flags,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         time.sleep(0.25)
         return not is_pid_running(target_pid)
 
@@ -286,7 +296,10 @@ def stop_running_instance(
     info = read_runtime(runtime_path)
     if not info:
         return {"ok": True, "stopped": False, "reason": "no_runtime_file", "pid": None}
-    pid = int(info.get("pid", 0) or 0)
+    try:
+        pid = int(info.get("pid", 0) or 0)
+    except (TypeError, ValueError):
+        pid = 0
     if pid <= 0 or not is_pid_running(pid):
         clear_runtime(runtime_path, only_if_pid=pid or None)
         return {"ok": True, "stopped": False, "reason": "stale_pid", "pid": pid}

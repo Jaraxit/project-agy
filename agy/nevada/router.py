@@ -168,19 +168,7 @@ def _parse_vocab_correction(clean: str) -> tuple[str, str] | None:
             if wrong and right and wrong.lower() != right.lower() and len(wrong.split()) <= 4 and len(right.split()) <= 4:
                 return wrong, right
             return None
-    # 3. "не X, а Y" (guard against normal Russian sentences like "не знаю, а ты?")
-    m3 = _VOCAB_CORR_RE_LIST[3].match(clean)
-    if m3:
-        wrong, right = _clean_vocab_term(m3.group(1)), _clean_vocab_term(m3.group(2))
-        if (
-            wrong
-            and right
-            and wrong.lower() != right.lower()
-            and len(wrong.split()) <= 3
-            and len(right.split()) <= 3
-            and wrong.split()[0].lower() not in _VOCAB_NEG_STOPWORDS
-        ):
-            return wrong, right
+    # 3. Bare "не X, а Y" disabled to avoid poisoning personal_vocab.json with ordinary negated clauses.
     return None
 
 
@@ -349,6 +337,7 @@ _WIN_VERB_CLOSE_RE = re.compile(
 )
 _WIN_ALL_STOP_RE = re.compile(
     r"^(?:вс[её]|все\s+окна|всё\s+окна|окна|окно|это\s+окно|текущее\s+окно|активное\s+окно|экран|рабочий\s+стол|"
+    r"погод\w*|врем\w*|новост\w*|список\w*|файл\w*|вкладк\w*|реклам\w*|песн\w*|кнопк\w*|меню|текст|код|ошибк\w*|на\s+экране.*|куда\s+.*|"
     r"agydive|агидайв|эйджидайв|эджидайв|дайв|dave|dive|skydive|комментатор\w*|тихий\s+режим|звук|музык\w*|трек|видео|таймер\w*)$",
     re.I,
 )
@@ -446,6 +435,13 @@ def route_intent(
     if not clean:
         return RouteDecision(kind="empty")
 
+    # Pending destructive-action confirmation takes precedence over bare "отмена" -> full stop.
+    if has_pending_confirm:
+        if _YES_RE.match(clean):
+            return RouteDecision(kind="confirm_yes", target="nevada", payload=clean)
+        if _NO_RE.match(clean) or re.match(r"^\s*(?:отмен[аи]|cancel|no|нет)\s*[.!]*\s*$", clean, re.I):
+            return RouteDecision(kind="confirm_no", target="nevada", payload=clean)
+
     # Stop & AgyDive deactivation always win even if force_target is active!
     if _STOP_RE.match(clean):
         return RouteDecision(kind="stop", target="nevada", payload=clean)
@@ -460,13 +456,6 @@ def route_intent(
         return RouteDecision(kind="dive_guide", target="agydive", payload=raw, meta={"mode": "guide"})
     if ft == "antigravity":
         return RouteDecision(kind="antigravity", target="antigravity", payload=raw)
-
-    # Pending destructive-action confirmation
-    if has_pending_confirm:
-        if _YES_RE.match(clean):
-            return RouteDecision(kind="confirm_yes", target="nevada", payload=clean)
-        if _NO_RE.match(clean):
-            return RouteDecision(kind="confirm_no", target="nevada", payload=clean)
 
     # Mode toggles
     if _SILENT_ON_RE.match(clean):
@@ -694,12 +683,13 @@ def parse_llm_directive(raw_text: str) -> tuple[str, str]:
     return ("SAY", text)
 
 
-def build_system_prompt(*, jarvis: bool = False, assistant_name: str = "Nevada") -> str:
-    """Build assistant's fast, concise Russian prompt using the real Desktop path."""
+def build_system_prompt(*, jarvis: bool = False, assistant_name: str = "Nevada", lang: str = "ru") -> str:
+    """Build assistant's fast, concise system prompt using the real Desktop path."""
+    is_en = str(lang or "ru").strip().lower().startswith("en")
     desktop = str(real_desktop_path())
     a_name = " ".join(str(assistant_name or "Nevada").strip().split()) or "Nevada"
     is_default = a_name.lower() in ("nevada", "невада")
-    if is_default:
+    if is_default and not is_en:
         a_name = "Невада"
         identity_line = f"Ты — голосовой ассистент «{a_name}» в составе системы Project AGY на Windows.\n"
     else:
@@ -734,4 +724,10 @@ def build_system_prompt(*, jarvis: bool = False, assistant_name: str = "Nevada")
         "- Перед кликами на глаз и вопросами про экран учитывай контекст (активное окно, буфер, Downloads), диагностику ПК (`CPU/RAM/диск/порты`), локальный OCR и общую память `data/shared_memory.json`.\n"
         "- Для тихого уведомления за ПК в беззвучном режиме используй Windows Toast (без звука); перед опасной перестановкой окон или правкой конфигов делай точку отката (checkpoint).\n"
         "- Если пользователь спрашивает о состоянии системы, дисках или занятых портах — отвечай фактами через `QUERY_PS:`.\n"
+        + (
+            "\nDEFAULT LANGUAGE: The UI language is set to English. Default spoken/text responses (`SAY:`, `DIVE:`, `DIVE_GUIDE:`, `CALL_PHONE:` messages) to natural English, "
+            "but do NOT lock replies to English — if the user speaks/writes in another language (e.g. Russian) or asks for another language, match the user's language!\n"
+            if is_en
+            else ""
+        )
     )

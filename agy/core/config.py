@@ -170,6 +170,10 @@ _ALIAS_MAP: dict[str, str] = {
     "scoutpcscanenabled": "scoutPcScanEnabled",
     "scout_news_enabled": "scoutNewsEnabled",
     "scoutnewsenabled": "scoutNewsEnabled",
+    "scout_push_enabled": "scoutPushEnabled",
+    "scoutpushenabled": "scoutPushEnabled",
+    "scout_screenshots_enabled": "scoutScreenshotsEnabled",
+    "scoutscreenshotsenabled": "scoutScreenshotsEnabled",
     "call_model": "callModel",
     "callmodel": "callModel",
     "chat_model": "chatModel",
@@ -334,6 +338,8 @@ class ProjectAgyConfig:
     scoutMonitoringPower: str = "medium"
     scoutPcScanEnabled: bool = True
     scoutNewsEnabled: bool = True
+    scoutPushEnabled: bool = True
+    scoutScreenshotsEnabled: bool = False
     callModel: str = ""
     chatModel: str = "gemini-helium-low"
     agyMode: str = "auto"
@@ -425,8 +431,10 @@ class ProjectAgyConfig:
                 "scoutDeepModel": self.scoutDeepModel,
                 "scoutActivityLevel": self.scoutActivityLevel,
                 "scoutMonitoringPower": self.scoutMonitoringPower,
-                "scoutPcScanEnabled": self.scoutPcScanEnabled,
-                "scoutNewsEnabled": self.scoutNewsEnabled,
+                "scoutPcScanEnabled": bool(self.scoutPcScanEnabled),
+                "scoutNewsEnabled": bool(self.scoutNewsEnabled),
+                "scoutPushEnabled": bool(self.scoutPushEnabled),
+                "scoutScreenshotsEnabled": bool(self.scoutScreenshotsEnabled),
                 "callModel": self.callModel,
                 "chatModel": self.chatModel,
                 "agyMode": self.agyMode,
@@ -519,6 +527,10 @@ class ProjectAgyConfig:
                     "enableDenoiser",
                     "enableSileroGate",
                     "promptEnabled",
+                    "scoutPcScanEnabled",
+                    "scoutNewsEnabled",
+                    "scoutPushEnabled",
+                    "scoutScreenshotsEnabled",
                 ):
                     coerced = _parse_bool(value, getattr(self, key))
                 elif key in ("gigaamThreads", "whisperBeamSize", "autoGamingThreshold"):

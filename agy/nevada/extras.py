@@ -55,8 +55,8 @@ _DESTRUCTIVE_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         "delete_recursive",
         "рекурсивное удаление файлов",
         re.compile(
-            r"(?:\bRemove-Item\b.*-Recurse|\brm\s+-[a-z]*r|\brd\s+/s|\brmdir\s+/s|\bdel\s+[^;\n]*/s)",
-            re.IGNORECASE,
+            r"(?:\b(?:Remove-Item|ri|del|erase)\b.*?\s-(?:r|rec\w*)\b|\brm\s+-[a-z]*r|\brd\s+/s|\brmdir\s+/s|\bdel\s+[^;\n]*/s)",
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     (

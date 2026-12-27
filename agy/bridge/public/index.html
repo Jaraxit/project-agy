@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgyHub — Project AGY</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=2.4.0beta2-radar" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.4.0beta3" />
 </head>
 <body data-actor="antigravity" data-theme="agy" data-low-spec="false">
   <div class="ambient"></div>
@@ -121,7 +121,7 @@
         </button>
         <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
           <span class="kpi-label" data-i18n="kpi_mcp">MCP-инструменты</span>
-          <strong class="kpi-value" id="kpiMcpVal">35 / 35</strong>
+          <strong class="kpi-value" id="kpiMcpVal">52 / 52</strong>
           <div class="kpi-bar"><div class="kpi-bar-fill" id="kpiMcpBar" style="width:100%"></div></div>
         </button>
         <button class="kpi-card glass" type="button" onclick="switchTab('system')">
@@ -197,7 +197,7 @@
           </div>
           <div class="mod-summary-pills">
             <span class="badge" id="modCountBadge">4 / 5</span>
-            <span class="badge" id="mcpCountBadge">35 / 35 MCP</span>
+            <span class="badge" id="mcpCountBadge">52 / 52 MCP</span>
           </div>
         </div>
         <div class="modules-grid" id="modulesGrid"></div>
@@ -234,7 +234,7 @@
         <div class="card-head">
           <div>
             <h2 data-i18n="sec_mcp_tools">MCP-инструменты</h2>
-            <div class="muted small" id="mcpSubHint">35 / 35</div>
+            <div class="muted small" id="mcpSubHint">52 / 52</div>
           </div>
           <div class="row nowrap compact-row">
             <input id="mcpSearch" data-i18n-placeholder="mcp_search_ph" placeholder="Поиск инструмента..." oninput="renderMcpTools()" style="width:200px" />
@@ -246,52 +246,27 @@
       </div>
     </section>
 
-    <!-- TAB 3: AgyDive -->
+    <!-- TAB 3: AgyScout -->
     <section class="tab-panel" id="tab-scout">
-      <div class="scout-radar-strip card glass" id="scoutPcStrip">
-        <div class="scout-radar-metrics">
-          <div class="radar-metric"><span class="muted small" data-i18n="sr_disk">Диск</span><strong id="srDisk">—</strong></div>
-          <div class="radar-metric"><span class="muted small" data-i18n="sr_ram">RAM / CPU</span><strong id="srRam">—</strong></div>
-          <div class="radar-metric"><span class="muted small" data-i18n="sr_cache">Кэш / мусор</span><strong id="srCache">—</strong></div>
-          <div class="radar-metric"><span class="muted small" data-i18n="sr_reg">Реестр / автозапуск</span><strong id="srReg">—</strong></div>
-          <div class="radar-metric"><span class="muted small" data-i18n="sr_topics">Темы</span><strong id="srTopics">0</strong></div>
-        </div>
-        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
-          <label class="inline-check small"><input type="checkbox" id="scoutPcToggle" checked onchange="toggleScoutSource('scoutPcScanEnabled', this.checked)" /> <span data-i18n="sr_tgl_pc">Анализ ПК</span></label>
-          <label class="inline-check small"><input type="checkbox" id="scoutNewsToggle" checked onchange="toggleScoutSource('scoutNewsEnabled', this.checked)" /> <span data-i18n="sr_tgl_news">Новости по темам</span></label>
-          <button type="button" class="btn primary small-btn" onclick="triggerScoutScan()" data-i18n="sr_scan_now">Сканировать ПК</button>
-        </div>
-      </div>
-
       <div class="grid-2 scout-layout">
         <div class="card glass">
           <div class="card-head"><h2>AgyScout</h2><span class="badge" id="scoutState"></span></div>
-          <div class="chat-box" id="scoutBox" aria-live="polite"></div>
+          <div class="scout-chat-wrap">
+            <div class="chat-box" id="scoutBox" aria-live="polite"></div>
+            <button type="button" id="scoutJumpPending" class="scout-jump-btn" hidden onclick="jumpToPendingApproval()" title="Перейти к ближайшему запросу разрешения"></button>
+          </div>
           <div class="row scout-composer">
             <select id="scoutMode" class="compact" aria-label="AgyScout">
               <option value="chat" data-i18n="chat_title">Чат</option>
               <option value="task" data-i18n="scout_task">Долгая задача</option>
               <option value="delegate" data-i18n="scout_delegate_opt">Запрос → Antigravity</option>
+              <option value="topic" data-i18n="scout_topic_opt">Подписка на тему</option>
             </select>
             <input id="scoutInput" maxlength="3994" data-i18n-placeholder="scout_ph" onkeydown="if(event.key==='Enter' &amp;&amp; !event.isComposing)sendScout()" />
             <button type="button" class="btn primary" onclick="sendScout()" data-i18n="btn_send">Отправить</button>
           </div>
         </div>
         <div class="scout-side">
-          <div class="card glass">
-            <div class="card-head"><h2 data-i18n="scout_del_title">Запросы в Antigravity</h2><span class="badge" id="scoutDelCount">0</span></div>
-            <p class="small muted" data-i18n="scout_del_hint">Запускается только после явного нажатия «Разрешить».</p>
-            <div id="scoutDelegations" class="scout-del-list"></div>
-          </div>
-          <div class="card glass">
-            <div class="card-head"><h2 data-i18n="scout_topics_title">Подписки на темы</h2><span class="badge" id="scoutTopicsBadge">0</span></div>
-            <p class="small muted" data-i18n="scout_topics_hint">Scout сначала спрашивает разрешение и читает новости только по одобренным темам.</p>
-            <div class="row nowrap" style="margin:6px 0 8px">
-              <input id="scoutTopicInput" maxlength="64" data-i18n-placeholder="scout_topic_ph" placeholder="Добавить тему..." onkeydown="if(event.key==='Enter')addScoutTopic()" style="flex:1;min-width:0" />
-              <button type="button" class="btn ghost small-btn" onclick="addScoutTopic()" data-i18n="btn_add_short">+</button>
-            </div>
-            <div id="scoutTopics" class="scout-topics-list"></div>
-          </div>
           <div class="card glass">
             <div class="card-head"><h2>GitHub</h2><span class="badge" id="scoutScanBadge">5 min</span></div>
             <div id="scoutRepo" class="small"></div><p id="scoutHint" class="muted small"></p>
@@ -323,7 +298,7 @@
 
             <h3 data-i18n="scout_tasks">Активные поручения</h3>
             <div id="scoutTasks" class="small"></div>
-            <p class="small muted" data-i18n="scout_help"></p>
+            <p class="small muted" data-i18n="scout_help_inline">Все разрешения (темы новостей и задачи для Antigravity) подтверждаются прямо кнопками в сообщениях чата.</p>
           </div>
         </div>
       </div>
@@ -338,10 +313,13 @@
         </div>
         <div class="scout-log-filters" id="scoutLogFilters">
           <button type="button" class="chip active" data-filter="all" onclick="setScoutLogFilter('all')" data-i18n="scout_f_all">Все</button>
+          <button type="button" class="chip" data-filter="read" onclick="setScoutLogFilter('read')" data-i18n="scout_f_read">Чтение</button>
+          <button type="button" class="chip" data-filter="screen" onclick="setScoutLogFilter('screen')" data-i18n="scout_f_screen">Экран</button>
           <button type="button" class="chip" data-filter="pc" onclick="setScoutLogFilter('pc')" data-i18n="scout_f_pc">ПК</button>
           <button type="button" class="chip" data-filter="storage" onclick="setScoutLogFilter('storage')" data-i18n="scout_f_storage">Диск</button>
           <button type="button" class="chip" data-filter="registry" onclick="setScoutLogFilter('registry')" data-i18n="scout_f_reg">Реестр</button>
           <button type="button" class="chip" data-filter="news" onclick="setScoutLogFilter('news')" data-i18n="scout_f_news">Новости</button>
+          <button type="button" class="chip" data-filter="connector" onclick="setScoutLogFilter('connector')" data-i18n="scout_f_conn">Коннекторы</button>
           <button type="button" class="chip" data-filter="scan" onclick="setScoutLogFilter('scan')" data-i18n="scout_f_scan">GitHub</button>
           <button type="button" class="chip" data-filter="model" onclick="setScoutLogFilter('model')" data-i18n="scout_f_model">Модель</button>
           <button type="button" class="chip" data-filter="task" onclick="setScoutLogFilter('task')" data-i18n="scout_f_task">Задачи</button>
@@ -636,6 +614,56 @@
           <div class="timeline" id="vocabList" style="max-height:150px"></div>
         </div>
       </div>
+
+      <div class="card glass" style="margin-top:14px">
+        <div class="card-head">
+          <div>
+            <h2 data-i18n="sc_cfg_title" style="margin:0">Настройки AgyScout</h2>
+            <div class="muted small" data-i18n="sc_cfg_hint">Источники фонового чтения (строго read-only), уведомления и опциональные скриншоты с локальным OCR.</div>
+          </div>
+          <button type="button" class="btn primary small-btn" onclick="triggerScoutScan()" data-i18n="sr_scan_now">Сканировать ПК</button>
+        </div>
+        <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px">
+          <label class="inline-check small"><input type="checkbox" id="scoutPcToggle" checked onchange="toggleScoutSource('scoutPcScanEnabled', this.checked)" /> <span data-i18n="sr_tgl_pc">Анализ ПК</span></label>
+          <label class="inline-check small"><input type="checkbox" id="scoutNewsToggle" checked onchange="toggleScoutSource('scoutNewsEnabled', this.checked)" /> <span data-i18n="sr_tgl_news">Новости по темам</span></label>
+          <label class="inline-check small"><input type="checkbox" id="scoutPushToggle" checked onchange="toggleScoutPush(this.checked)" /> <span data-i18n="sr_tgl_push">Push</span></label>
+          <label class="inline-check small" title="Периодические скриншоты + локальный OCR (до 5 кадров в data/scout_screens; окна паролей и приватные вкладки пропускаются)"><input type="checkbox" id="scoutScreenshotsToggle" onchange="toggleScoutSource('scoutScreenshotsEnabled', this.checked)" /> <span data-i18n="sr_tgl_screens">Скриншоты</span></label>
+        </div>
+      </div>
+
+      <div class="card glass" style="margin-top:14px">
+        <div class="card-head">
+          <div>
+            <h2 data-i18n="sc_conn_title" style="margin:0">Внешние коннекторы AgyScout</h2>
+            <div class="muted small" data-i18n="sc_conn_hint">RSS/Atom, календарь .ics (48 ч), почта IMAP (только заголовки), push в Telegram / Discord.</div>
+          </div>
+          <div class="row" style="gap:6px">
+            <button type="button" class="btn ghost small-btn" onclick="pollScoutConnectors()" data-i18n="sc_conn_poll">Проверить</button>
+            <button type="button" class="btn ghost small-btn" onclick="testScoutConnectorPush()" data-i18n="sc_conn_test">Тест push</button>
+          </div>
+        </div>
+        <div class="form-grid" style="margin-top:10px">
+          <div class="field">
+            <label data-i18n="sc_conn_type">Тип</label>
+            <select id="scConnType" onchange="renderScoutConnFields()">
+              <option value="rss">RSS / Atom</option>
+              <option value="ics">Calendar (.ics URL)</option>
+              <option value="imap">Email (IMAP read-only)</option>
+              <option value="telegram">Telegram Bot (push)</option>
+              <option value="discord">Discord Webhook (push)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label data-i18n="sc_conn_name">Название</label>
+            <input id="scConnName" maxlength="60" placeholder="Habr / Work Mail / Alerts" />
+          </div>
+        </div>
+        <div id="scConnFields" class="form-grid" style="margin-top:8px"></div>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn primary small-btn" onclick="addScoutConnector()" data-i18n="sc_conn_add">Добавить коннектор</button>
+        </div>
+        <div id="scConnList" class="timeline" style="margin-top:10px;max-height:220px"></div>
+      </div>
     </section>
 
     <!-- TAB 6: System -->
@@ -713,6 +741,6 @@
   <!-- Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=2.4.0beta2-radar"></script>
+  <script src="/static/app.js?v=2.4.0beta3"></script>
 </body>
 </html>

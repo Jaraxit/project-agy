@@ -239,12 +239,13 @@ class MainActivity : ComponentActivity() {
                             prefsStore.save(updated)
                             BridgeRepository.updateSettings(updated)
                             val voiceOpt = if (voiceEdited) VoiceOption.find(updated.voiceName) else null
+                            val nameChanged = updated.assistantName.isNotBlank() && updated.assistantName != settings.assistantName
                             BridgeConnectionService.updateRemoteSettings(
                                 this,
                                 voiceName = if (voiceEdited) updated.voiceName else null,
                                 ttsProvider = voiceOpt?.provider,
                                 target = updated.selectedTarget.takeUnless { it == "agyscout" },
-                                assistantName = updated.assistantName.takeIf { it.isNotBlank() }
+                                assistantName = if (nameChanged) updated.assistantName else null
                             )
                             if (!onlyThemeOrLang) {
                                 BridgeConnectionService.reconnect(this)

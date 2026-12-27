@@ -833,13 +833,14 @@ label { font-size: 12px; color: var(--muted); }
 /* Scout and agent preferences */
 #scoutUnread[hidden], #scoutPendingBadge[hidden] { display: none; }
 .tab-badge.warn-badge { background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.45); }
-#scoutBox { height: clamp(320px, 51vh, 690px); }
+#scoutBox { height: clamp(360px, 56vh, 720px); display: flex; flex-direction: column; justify-content: flex-start; }
 #scoutBox:empty::before { content: "AgyScout"; color: var(--muted); margin: auto; }
+.msg-actions { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-top: 9px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.msg-action-badge { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border-subtle); color: var(--muted); }
+.msg-action-badge.st-approved, .msg-action-badge.st-done, .msg-action-badge.st-running { border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.14); color: #86efac; }
+.msg-action-badge.st-rejected, .msg-action-badge.st-muted, .msg-action-badge.st-deleted { border-color: rgba(148, 163, 184, 0.35); background: rgba(148, 163, 184, 0.12); color: #cbd5e1; }
+.msg-action-badge.st-error { border-color: rgba(230, 28, 29, 0.45); background: rgba(230, 28, 29, 0.14); color: #fca5a5; }
 .scout-side { display: grid; gap: 14px; align-content: start; }
-.scout-radar-strip { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; padding: 12px 14px; }
-.scout-radar-metrics { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; }
-.radar-metric { display: grid; gap: 2px; min-width: 96px; }
-.radar-metric strong { font-size: 13.5px; color: var(--text); }
 .scout-topics-list { display: grid; gap: 8px; max-height: 240px; overflow-y: auto; }
 .scout-topic-item { display: grid; gap: 5px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border-subtle); background: rgba(255, 255, 255, 0.025); overflow-wrap: anywhere; }
 .scout-topic-item.proposed { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.08); }
@@ -849,6 +850,7 @@ label { font-size: 12px; color: var(--muted); }
 .scout-log-kind.k-storage { background: rgba(251, 146, 60, 0.18); color: #fdba74; }
 .scout-log-kind.k-registry { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
 .scout-log-kind.k-news { background: rgba(56, 189, 248, 0.2); color: #bae6fd; }
+.scout-log-kind.k-connector { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
 .scout-controls { display: grid; gap: 10px; margin: 10px 0 12px; padding: 10px 0; border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); }
 .scout-ctrl-group { display: grid; gap: 5px; }
 .scout-ctrl-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
@@ -892,4 +894,58 @@ label { font-size: 12px; color: var(--muted); }
   .model-choice label { grid-column: 1 / -1; }
   .scout-composer { flex-wrap: wrap; }
   .scout-log-row { grid-template-columns: 1fr; gap: 4px; }
+}
+
+.scout-chat-wrap {
+  position: relative;
+}
+.scout-jump-btn {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 197, 94, 0.55);
+  background: rgba(12, 16, 18, 0.92);
+  backdrop-filter: blur(8px);
+  color: #bbf7d0;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.scout-jump-btn[hidden] {
+  display: none;
+}
+.scout-jump-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(74, 222, 128, 0.85);
+  background: rgba(18, 28, 22, 0.96);
+}
+.scout-jump-btn.dir-up .jump-arrow {
+  animation: scoutJumpBounceUp 1.6s ease-in-out infinite;
+}
+.scout-jump-btn.dir-down .jump-arrow {
+  animation: scoutJumpBounceDown 1.6s ease-in-out infinite;
+}
+@keyframes scoutJumpBounceUp {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+@keyframes scoutJumpBounceDown {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2px); }
+}
+.msg.pending-flash {
+  animation: scoutPendingFlash 1.6s ease-out;
+}
+@keyframes scoutPendingFlash {
+  0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.85); border-color: rgba(74, 222, 128, 0.95); }
+  50% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0.25); border-color: rgba(74, 222, 128, 0.8); }
+  100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
 }

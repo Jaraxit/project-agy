@@ -242,6 +242,13 @@ class WakeWordDetector:
         self._triggers: list[tuple[tuple[str, ...], str, str]] = []
         self._rebuild_triggers()
 
+    @property
+    def assistant_name(self) -> str:
+        return self._assistant_name
+
+    def is_default_assistant_name(self) -> bool:
+        return self._use_default_nevada
+
     def set_assistant_name(self, name: str | None) -> str:
         """Hot-swap the assistant wake name (keeps actor ID ``'nevada'``)."""
         cleaned = " ".join(str(name or "").strip().split())[:32] or "Nevada"

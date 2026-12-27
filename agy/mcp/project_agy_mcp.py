@@ -2,10 +2,12 @@
 """Project AGY unified stdio MCP server (``mcp 2.3.0`` / ``MCPServer``).
 
 Exposes ALL 16 legacy AgyPhone tools (``phone_*`` + ``pc_*``), 8 Project AGY
-orchestration tools, PLUS 11 power tools (``ui_tree``, ``ui_action``,
-``screen_wait_change``, ``pc_ocr``, ``service_ctl``, ``system_diag``,
-``active_context``, ``pc_toast``, ``voice_speak``, ``shared_memory``,
-``pc_checkpoint``) = 35 tools total.
+orchestration tools, 11 core power tools, PLUS 17 new system/utility tools
+(``push_notify``, ``check-processes``, ``win_events``, ``net_diag``,
+``log_watch``, ``clipboard_history``, ``power_ctl``, ``audio_device_ctl``,
+``startup_audit``, ``winget_check``, ``gpu_sensors``, ``window_snap``,
+``archive_helper``, ``qr_tool``, ``diff_preview``, ``usb_devices``,
+``adb_quick``) = 52 tools total.
 """
 
 from __future__ import annotations
@@ -30,8 +32,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
 SERVER_INSTRUCTIONS = """
-Ты подключён к единой системе Project AGY (Antigravity + Nevada + AgyDive + AgyPhone).
-**ЗОЛОТОЕ ПРАВИЛО:** перед тем как гадать, просить пользователя нажать/посмотреть глазами или опрашивать экран скриншотами — проактивно используй `tester` и подходящий из 35 MCP-инструментов (`ui_tree`/`ui_action`, `pc_ocr`, `screen_wait_change`, `system_diag`, `active_context`, `service_ctl`, `shared_memory`, `pc_checkpoint`, `pc_run_admin`, `pc_toast`, `check-limit`)!
+Ты подключён к единой системе Project AGY (Antigravity + Nevada + AgyDive + AgyPhone + AgyScout).
+**ВАЖНО:** часть модулей и инструментов может быть отключена в `AgyHub → Модули` (отключённые вернут ошибку `disabled`).
+**ЗОЛОТОЕ ПРАВИЛО:** перед тем как гадать, просить пользователя нажать/посмотреть глазами или опрашивать экран скриншотами — проактивно используй `tester` и подходящий из 52 MCP-инструментов (`ui_tree`/`ui_action`, `pc_ocr`, `screen_wait_change`, `system_diag`, `check-processes`, `win_events`, `net_diag`, `log_watch`, `push_notify`, `active_context`, `service_ctl`, `shared_memory`, `pc_checkpoint`, `pc_run_admin`, `pc_toast`, `clipboard_history`, `power_ctl`, `audio_device_ctl`, `startup_audit`, `winget_check`, `gpu_sensors`, `window_snap`, `archive_helper`, `qr_tool`, `diff_preview`, `usb_devices`, `adb_quick`, `check-limit`)!
 
 ПОЛИТИКА ЗВОНКОВ ПОЛЬЗОВАТЕЛЮ (ВАЖНО — НЕ СТЕСНЯЙСЯ ЗВОНИТЬ!):
 1. НЕ стесняйся вызывать `phone_call`! Если пользователь далеко от ПК, задача долгая/заблокирована,
@@ -82,6 +85,11 @@ SERVER_INSTRUCTIONS = """
 - **`pc_toast`:** тихое Windows-уведомление (0 dB), когда пользователь за ПК и не нужен ни звонок, ни звук на колонках.
 - **`shared_memory`:** общая компактная память фактов/настроек между `Antigravity`, `AgyQuickTask` и `AgyDive` (`set` / `get` / `search` / `list` / `delete`) — сохраняй важные предпочтения и проверяй её перед вопросами пользователю!
 - **`pc_checkpoint`:** перед рискованной серией правок окон/буфера/конфигов сохрани снимок `save(name, paths=[...])`, при ошибке откати через `restore(name)`.
+- **`push_notify` + `check-processes`:** push-уведомления (PC toast + AgyHub + телефон) и полная проверка процессов (CPU, RAM, PID, порт, дубликаты, зависшие окна).
+- **`win_events` + `net_diag` + `log_watch`:** чтение ошибок/предупреждений Windows Event Log (`Application`/`System`), диагностика сети (IP, VPN, DNS, TCP, порты) и чтение/ожидание строк в лог-файлах без опроса.
+- **`clipboard_history` + `power_ctl`:** локальная история буфера (пропускает секреты) и схема питания/мониторы/яркость/keep-awake.
+- **`audio_device_ctl` + `startup_audit` + `winget_check` + `gpu_sensors`:** переключение устройств звука, аудит/отключение автозагрузки, проверка устаревших программ `winget` и датчики GPU/VRAM.
+- **`window_snap` + `archive_helper` + `qr_tool` + `diff_preview` + `usb_devices` + `adb_quick`:** раскладка окон по мониторам, ZIP-архивы (`create`/`extract` с защитой от zip-slip, `list` для ZIP/tar), QR-генерация/декодирование (через встроенный `bridge.qr`), diff файлов и директорий, список USB/Bluetooth/камер и быстрые команды Android ADB (`devices`/`info`/`screenshot`/`install`/`logcat`).
 - **`voice_speak` (ОСТОРОЖНО — НЕ ЗЛОУПОТРЕБЛЯЙ!):** озвучивает короткую фразу выбранным оффлайн-голосом (`Silero v5` / `Piper`). **НЕ вызывай `voice_speak` без реальной необходимости!** Используй ТОЛЬКО если пользователь сам попросил сказать что-то вслух или для редкой короткой важной подсказки, когда он точно за ПК.
 """.strip()
 
@@ -339,6 +347,7 @@ def _pc_call(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         "ocr": "pc_ocr",
         "toast": "pc_toast",
         "checkpoint": "pc_checkpoint",
+        "check_processes": "check-processes",
     }
     t_name = action_to_tool.get(action, action)
     blocked = _check_tool_allowed(t_name)
@@ -1454,6 +1463,228 @@ def pc_checkpoint(
             },
         )
     )
+
+
+@mcp.tool(
+    name="push_notify",
+    description=(
+        "Отправить push-уведомление по всем или выбранным каналам сразу: "
+        "Windows Toast (pc), нативный Web Push в AgyHub (hub), Android-уведомление в AgyPhone (phone, с оффлайн-очередью), "
+        "а также подключённые коннекторы Telegram и Discord (telegram, discord)."
+    ),
+)
+def push_notify(
+    message: str,
+    title: str = "Project AGY",
+    urgent: bool = False,
+    channels: Optional[list[str]] = None,
+    actor: str = "antigravity",
+) -> str:
+    blocked = _check_tool_allowed("push_notify")
+    if blocked is not None:
+        return _dump(blocked)
+    return _dump(
+        _pc_call(
+            "push_notify",
+            {
+                "title": title,
+                "message": message,
+                "urgent": urgent,
+                "channels": channels or ["all"],
+                "actor": actor,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    name="check-processes",
+    description=(
+        "Проверить запущенные процессы Windows (read-only): фильтр по имени/команде (query), "
+        "точному PID (pid) или владельцу слушающего TCP-порта (port, например 8765), сортировка "
+        "(ram/cpu/name/pid), поиск зависших (responding=false) и дублирующихся python/node/electron процессов. "
+        "Опционально include_cmdline=true (секреты автоматически редактируются)."
+    ),
+)
+def check_processes(
+    query: str = "",
+    pid: int = 0,
+    port: int = 0,
+    sort_by: Literal["ram", "cpu", "name", "pid"] = "ram",
+    limit: int = 25,
+    include_cmdline: bool = False,
+    detect_duplicates: bool = True,
+) -> str:
+    blocked = _check_tool_allowed("check-processes")
+    if blocked is not None:
+        return _dump(blocked)
+    return _dump(
+        _pc_call(
+            "check_processes",
+            {
+                "query": query,
+                "pid": pid,
+                "port": port,
+                "sort_by": sort_by,
+                "limit": limit,
+                "include_cmdline": include_cmdline,
+                "detect_duplicates": detect_duplicates,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Прочитать свежие ошибки и предупреждения из Журнала событий Windows (Application/System/Setup, read-only): "
+        "краши программ, вылеты драйвера GPU, ошибки python/electron за последние N минут."
+    )
+)
+def win_events(
+    log_name: Literal["Application", "System", "Setup"] = "Application",
+    minutes: int = 60,
+    level: Literal["critical", "error", "warning", "all"] = "error",
+    source: str = "",
+    limit: int = 20,
+) -> str:
+    blocked = _check_tool_allowed("win_events")
+    if blocked is not None:
+        return _dump(blocked)
+    return _dump(_pc_call("win_events", {"log_name": log_name, "minutes": minutes, "level": level, "source": source, "limit": limit}))
+
+
+@mcp.tool(
+    description=(
+        "Диагностика сети за 1 вызов (read-only): локальные IPv4, шлюзы, активные VPN-адаптеры, "
+        "DNS-серверы и тест разрешения имени, прокси-переменные, слушающие порты и опциональная TCP-проверка host:port."
+    )
+)
+def net_diag(host: str = "", port: int = 0, include_ports: bool = True) -> str:
+    blocked = _check_tool_allowed("net_diag")
+    if blocked is not None:
+        return _dump(blocked)
+    return _dump(_pc_call("net_diag", {"host": host, "port": port, "include_ports": include_ports}))
+
+
+@mcp.tool(
+    description=(
+        "Хвост или локальное ожидание строки/regex в лог-файле (без поллинга со стороны модели): "
+        "если pattern пуст или timeout_seconds=0 — сразу вернёт tail; иначе ждёт появления совпадения до timeout_seconds (макс. 120 с)."
+    )
+)
+def log_watch(
+    path: str,
+    pattern: str = "",
+    tail_lines: int = 40,
+    timeout_seconds: float = 0.0,
+    regex: bool = False,
+) -> str:
+    blocked = _check_tool_allowed("log_watch")
+    if blocked is not None:
+        return _dump(blocked)
+    return _dump(_pc_call("log_watch", {"path": path, "pattern": pattern, "tail_lines": tail_lines, "timeout_seconds": timeout_seconds, "regex": regex}))
+
+
+@mcp.tool(
+    description=(
+        "Локальная история буфера обмена (до 20 записей, автоматически пропускает токены/пароли): "
+        "list, capture (сохранить текущий буфер), get, restore, search, clear."
+    )
+)
+def clipboard_history(
+    action: Literal["list", "capture", "get", "restore", "search", "clear"] = "list",
+    index: int = 0,
+    query: str = "",
+) -> str:
+    blocked = _check_tool_allowed("clipboard_history")
+    if blocked is not None:
+        return _dump(blocked)
+    return _dump(_pc_call("clipboard_history", {"action": action, "index": index, "query": query}))
+
+
+@mcp.tool(
+    description=(
+        "Управление питанием и экраном Windows: status (план питания, батарея, мониторы/Hz, яркость), "
+        "set_plan (balanced/high/saver), keep_awake_on (не усыплять ПК на N минут при сборке/рендере), "
+        "keep_awake_off, set_brightness (0..100, если дисплей поддерживает WMI)."
+    )
+)
+def power_ctl(
+    action: Literal["status", "set_plan", "keep_awake_on", "keep_awake_off", "set_brightness"] = "status",
+    plan: str = "",
+    brightness: int = -1,
+    minutes: int = 0,
+    keep_display: bool = False,
+) -> str:
+    blocked = _check_tool_allowed("power_ctl")
+    if blocked is not None:
+        return _dump(blocked)
+    return _dump(
+        _pc_call(
+            "power_ctl",
+            {"action": action, "plan": plan, "brightness": brightness, "minutes": minutes, "keep_display": keep_display},
+        )
+    )
+
+
+@mcp.tool(description="Список аудиоустройств Windows и переключение устройства вывода/микрофона по умолчанию (list, set_default).")
+def audio_device_ctl(action: Literal["list", "set_default"] = "list", device_name: str = "", role: Literal["output", "input"] = "output") -> str:
+    blocked = _check_tool_allowed("audio_device_ctl")
+    return _dump(blocked if blocked is not None else _pc_call("audio_device_ctl", {"action": action, "device_name": device_name, "role": role}))
+
+
+@mcp.tool(description="Аудит автозагрузки Windows (Run, Startup, LogonTask) и безопасное обратимое вкл/выкл через StartupApproved (list, enable, disable).")
+def startup_audit(action: Literal["list", "enable", "disable"] = "list", name: str = "", scope: Literal["HKCU", "HKLM"] = "HKCU") -> str:
+    blocked = _check_tool_allowed("startup_audit")
+    return _dump(blocked if blocked is not None else _pc_call("startup_audit", {"action": action, "name": name, "scope": scope}))
+
+
+@mcp.tool(description="Read-only список устаревших программ на ПК через winget upgrade (без автообновления).")
+def winget_check(limit: int = 25) -> str:
+    blocked = _check_tool_allowed("winget_check")
+    return _dump(blocked if blocked is not None else _pc_call("winget_check", {"limit": limit}))
+
+
+@mcp.tool(description="Температура, загрузка, VRAM, кулер, питание GPU и топ VRAM-процессов (nvidia-smi / WMI).")
+def gpu_sensors() -> str:
+    blocked = _check_tool_allowed("gpu_sensors")
+    return _dump(blocked if blocked is not None else _pc_call("gpu_sensors", {}))
+
+
+@mcp.tool(description="Раскладка и перенос окон между мониторами: left, right, top, bottom, center, maximize на монитор N.")
+def window_snap(layout: Literal["left", "right", "top", "bottom", "center", "maximize"] = "left", title: str = "", monitor: int = 0) -> str:
+    blocked = _check_tool_allowed("window_snap")
+    return _dump(blocked if blocked is not None else _pc_call("window_snap", {"layout": layout, "title": title, "monitor": monitor}))
+
+
+@mcp.tool(description="Архивы: list, create (zip) и безопасный extract (zip, защита от zip-slip).")
+def archive_helper(action: Literal["list", "create", "extract"] = "list", archive_path: str = "", target_path: str = "") -> str:
+    blocked = _check_tool_allowed("archive_helper")
+    return _dump(blocked if blocked is not None else _pc_call("archive_helper", {"action": action, "archive_path": archive_path, "target_path": target_path}))
+
+
+@mcp.tool(description="Генерация QR-кода в PNG (generate) или чтение QR с картинки (decode).")
+def qr_tool(action: Literal["generate", "decode"] = "generate", data: str = "", image_path: str = "", output_path: str = "") -> str:
+    blocked = _check_tool_allowed("qr_tool")
+    return _dump(blocked if blocked is not None else _pc_call("qr_tool", {"action": action, "data": data, "image_path": image_path, "output_path": output_path}))
+
+
+@mcp.tool(description="Сравнение двух файлов (unified diff) или двух папок (SHA-256 сводка: same/onlyA/onlyB/different).")
+def diff_preview(path_a: str, path_b: str, max_lines: int = 120) -> str:
+    blocked = _check_tool_allowed("diff_preview")
+    return _dump(blocked if blocked is not None else _pc_call("diff_preview", {"path_a": path_a, "path_b": path_b, "max_lines": max_lines}))
+
+
+@mcp.tool(description="Список подключённых USB, Bluetooth, камер, аудио и Android-устройств (read-only).")
+def usb_devices(filter_class: str = "") -> str:
+    blocked = _check_tool_allowed("usb_devices")
+    return _dump(blocked if blocked is not None else _pc_call("usb_devices", {"filter_class": filter_class}))
+
+
+@mcp.tool(description="Android ADB-помощник: devices, info (модель/Android/батарея), screenshot, install (APK), logcat (ошибки).")
+def adb_quick(action: Literal["devices", "info", "screenshot", "install", "logcat"] = "devices", apk_path: str = "", output_path: str = "", log_filter: str = "", serial: str = "") -> str:
+    blocked = _check_tool_allowed("adb_quick")
+    return _dump(blocked if blocked is not None else _pc_call("adb_quick", {"action": action, "apk_path": apk_path, "output_path": output_path, "log_filter": log_filter, "serial": serial}))
 
 
 def main() -> None:

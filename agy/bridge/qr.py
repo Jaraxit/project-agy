@@ -216,14 +216,14 @@ def _write_format_bits(grid: List[List[int]], mask: int) -> None:
     size = len(grid)
     bits = _bch_format_bits(0b00, mask)  # ECC M = 00
 
-    # Around top-left finder
+    # Around top-left finder (ISO/IEC 18004: bit 0 LSB at (0,8) .. bit 14 MSB at (8,0))
     for i in range(6):
-        grid[8][i] = (bits >> i) & 1
-    grid[8][7] = (bits >> 6) & 1
+        grid[i][8] = (bits >> i) & 1
+    grid[7][8] = (bits >> 6) & 1
     grid[8][8] = (bits >> 7) & 1
-    grid[7][8] = (bits >> 8) & 1
+    grid[8][7] = (bits >> 8) & 1
     for i in range(9, 15):
-        grid[14 - i][8] = (bits >> i) & 1
+        grid[8][14 - i] = (bits >> i) & 1
 
     # Bottom-left & top-right strips
     for i in range(8):

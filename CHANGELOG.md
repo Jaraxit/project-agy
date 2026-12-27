@@ -4,6 +4,99 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.0beta3] - 2026-12-27
+
+### Added — AgyScout Omniscient Read-Only Layer, Opt-In Screenshots, Connectors & Memory
+- **Omniscient Read-Only Inspector (`bridge/scout_reader.py`, `bridge/scout.py`):**
+  - Expanded `AgyScout` with **35 strictly read-only actions** (`fs_list`, `fs_stat`, `fs_read`, `fs_search`, `binary_meta`, `archive_list`, `diff_preview`, `log_tail`, `registry_read` `KEY_READ`, `processes`, `services`, `scheduled_tasks`, `startup_items`, `installed_apps`, `win_events`, `gpu_sensors`, `power_status`, `audio_devices`, `usb_devices`, `net_diag`, `windows`, `ui_tree`, `screen_ocr`, `screen_capture`, `clipboard_read`, `env_vars`, `git_read`, `github_read`, `web_read`, `sqlite_read` `?mode=ro`, `adb_read`, `memory_read`, `connectors_read`, `agy_state`, `winget_updates`).
+  - Added up to **2 follow-up `readRequests` rounds** per turn (`read_result` mode preserving `origin_mode` and `self.current`) so Scout gathers facts quietly itself instead of creating approval prompts for read-only checks.
+  - Hard read-only guarantee: Scout can never edit, delete, install, kill, modify the Registry, or run mutating commands; every side-effecting change still requires an explicit user-approved `delegateProposal` to **`Antigravity`**.
+- **Opt-In Periodic Screen Observations (`scoutScreenshotsEnabled: false` by default):**
+  - Added toggle under **`AgyHub → Settings → AgyScout Settings → Screenshots`** with interval scaled by monitoring power (`180 s` Eco / `90 s` Standard / `45 s` Max).
+  - Skips unchanged frames (`diff < 1.8`), password managers, banking/crypto windows, and private/incognito tabs (including a post-grab TOCTOU recheck).
+  - Runs local Windows WinRT OCR (`ru` + `en`), redacts secrets, extracts error lines (`error`, `traceback`, `failed`, `ошибка`, `сбой`, ...), retains up to **8** rolling observations and local JPEGs (`≤ 1280 px`) in `data/scout_screens/` (wiped on `clear()`), and sends only redacted OCR text, window title, error lines, and local filename to the prompt.
+- **External Read/Push Connectors & Preference Memory (`bridge/scout_connectors.py`, `bridge/scout.py`):**
+  - Added optional connectors for **RSS/Atom**, **ICS calendars** (`TZID` timezone support via `ZoneInfo`, skips nested `VALARM`), **IMAP mail headers** (`timeout=15`, `select()` `"OK"` check), and **Telegram / Discord** push webhooks (strict HTTPS/host/path validation and `types=` channel isolation).
+  - Added persistent user preference memory (`SharedMemoryStore` integration) and chat commands `/remember`, `/forget`, `/memory`, `/connectors`.
+- **17 New MCP Tools (`35` → `52` total in `mcp/project_agy_mcp.py`, `core/power_tools.py`, `core/extra_tools.py`):**
+  - Added `push_notify`, `check-processes`, `win_events`, `net_diag`, `log_watch`, `clipboard_history`, `power_ctl`, `audio_device_ctl`, `startup_audit`, `winget_check`, `gpu_sensors`, `window_snap`, `archive_helper`, `qr_tool`, `diff_preview`, `usb_devices`, and `adb_quick`.
+  - Updated all modular system prompts (`core/prompt_builder.py`, `mcp/project_agy_mcp.py`, `bridge/agy_runner.py`, `mcp/ANTIGRAVITY_CALL_RULE.md`, `GEMINI.md`, `INSTALL_WITH_ANTIGRAVITY.md`, `SCOUT.md`) from **`35` → `52` tools** with accurate `archive_helper` wording (ZIP create/extract with zip-slip protection; list ZIP/tar).
+- **AgyConsole Regular Subagents Support (`agy-console/sidecars/pulse/backend.mjs`):**
+  - Added `scanTranscriptSubagents()` reading compact `transcript.jsonl` (cached by `size`/`mtime`, correctly unescaping JSON quotes inside `step.content` and `args.Role`/`args.TypeName`).
+  - Added `mergeSubagents()` and prioritized recently active non-Swarm subagents over stale killed Swarm `members.json` so `AgyConsole` shows live subagent consoles outside `/swarm` too.
+
+### Changed — AgyScout UX, Non-CCleaner Persona & Soft Language Defaults
+- **Anti-CCleaner Persona:** Rewrote `AgyScout`'s prompt and `context()` order to focus on active projects, git/GitHub, real bugs/crashes/logs/screen errors, connectors, preferences, and approved news — ignoring routine temp/cache/`Downloads`/RAM/CPU/registry clutter unless critically broken (`< 10 GB` free) or explicitly requested.
+- **Chat Order, Pending-Approval Arrow & Settings Cleanup (`AgyHub`, `AgyPhone`):**
+  - `AgyScout` chat now flows **oldest top → newest bottom** and opens at the **latest (bottom)** messages on both `AgyHub` and `AgyPhone`.
+  - Added floating **`#scoutJumpPending`** arrow button in `AgyHub` that scrolls smoothly to the nearest pending approval (delegation or topic) and hides automatically when all pending cards are visible.
+  - Removed the top `Disk / RAM / CPU` radar strip (`#scoutPcStrip`) from the `AgyScout` tab; moved Scout toggles (`PC analysis`, `Topic news`, `Push`, `Screenshots`, `Scan PC now`) into **`AgyHub → Settings → AgyScout Settings`**.
+  - Unified topic proposals and approvals inline inside the chat stream (removed the separate side Topic Subscriptions card), added inline markdown rendering (`**bold**`, `` `code` ``), and added `Read` / `Screen` log filter chips.
+- **Antigravity → AgyScout Reply Routing & Calmer Topic Proposals:**
+  - `Antigravity` responses to Scout-delegated tasks now return to `AgyScout` (`delegation_result` mode) instead of posting raw output straight to the user, with fallback summary when `ok=True` and `answer is None`.
+  - Reduced topic proposal frequency to `MAX_PENDING_TOPICS=1`, `6 h` (`Balanced`) / `2 h` (`Active`) / disabled (`Quiet`), quietly with `notify=False`.
+  - Added opt-in `scoutPushEnabled` push delivery toggle.
+- **Soft Default Language Propagation (`nevada`, `commentator`, `agydive`, `prompt_builder`, `scout`):**
+  - Propagated `ui_language` cleanly on startup (`project_agy.py` → `agydive.set_language`, `nevada/brain.py` → `ScreenCommentator` init & lazy creation, plus snake_case/camelCase `_cfg_get` fallback) and synced custom `assistant_name` into `ScreenCommentator`.
+  - Converted **every** English prompt instruction from strict lock (`ONLY in natural English` / `Reply in en`) to a **soft default**: modules default to English when Project AGY is set to English, while still replying in the user's language if the user writes/speaks in or asks for another language.
+- **AgyPhone `2.4.0beta3` (`versionCode = 25`):**
+  - Bumped version and fallback string (`2.2.8` → `2.4.0beta3`).
+  - `PrefsStore` defaults `assistantName` to empty string so server name wins on fresh pairing; `MainActivity` sends `assistantName` only when actually changed.
+  - `BridgeConnectionService` adds HTTP fallback on `CMD_SCOUT_TOPIC_ACTION` plus `!isAppInForeground` and `notify` gates on WebSocket/HTTP notifications.
+  - `ChatScreen` localizes inline delegation statuses and auto-scrolls to the latest message on opening the Scout tab.
+
+### Fixed — 7-Audit Critical, Security & Legacy Bugfix Sweep
+- **Core (`core/config.py`, `updater.py`, `models_downloader.py`, `state.py`, `load_monitor.py`, `tunnel.py`, `chimes.py`):**
+  - Fixed critical bool-coercion bug where string `'False'` evaluated truthy for `scoutPcScanEnabled`, `scoutNewsEnabled`, `scoutPushEnabled`, and `scoutScreenshotsEnabled` (+ explicit `bool(...)` in `to_dict()`).
+  - `updater.py`: `_SafeAuthRedirect` strips `Authorization` headers on cross-origin 302 redirects and uses non-interactive `GIT_TERMINAL_PROMPT=0` / `GCM_INTERACTIVE=never` for `git pull`.
+  - `models_downloader.py`: extracts `tar.bz2` inside `models/.downloads` (fixes cross-drive `WinError 17`), discards/retries HTTP `416`, and fails on truncated downloads (`read < total`).
+  - `state.py`: catches `TimeoutExpired` around graceful `taskkill` so `/F` always runs, and guards PID `int()` parsing.
+  - `load_monitor.py`: added `_override_gen` race guard between manual override and `tick()`, updating `_auto_active` only after `_set_gaming_fn` succeeds.
+  - `tunnel.py`: serialized `on_url` with `stop()` via `_cb_lock` and used per-generation `.part` temp files.
+  - `chimes.py`: bracketed `OutputStream` with `register_output_stream_active(+1/-1)`.
+- **Power & Extra Tools (`core/power_tools.py`, `core/extra_tools.py`):**
+  - Prefixed `_run_ps_json` with UTF-8 `[Console]::OutputEncoding` (fixes garbled Cyrillic across PowerShell tools).
+  - Loaded `[Windows.Globalization.Language]` WinRT type in `pc_ocr`; guarded `port_pid <= 0` in `check_processes`; made `ClipboardHistoryStore._save` atomic; consolidated `keep_awake` onto a single dedicated `agy-keep-awake` thread owning `SetThreadExecutionState`.
+  - `audio_device_ctl(set_default)`: fixed flow filter, regex escaping, and `Groups[1].Value`.
+  - `winget_check` & `gpu_sensors`: added returncode checks and guarded WMI fallback.
+  - `window_snap`: uses monitor work area (`GetMonitorInfoW().rcWork`).
+  - `archive_helper`: non-empty path checks, skips self-zipping, UTF-8 `tar` handling.
+  - `qr_tool`: `generate` now reuses pure-Python `bridge.qr`; `decode` uses `np.fromfile` + `cv2.imdecode` for Unicode/Cyrillic paths.
+  - `diff_preview`: non-empty path checks and streaming SHA-256 hashing.
+  - `adb_quick`: explicit UTF-8 subprocess decoding.
+- **Bridge, Security & QR (`bridge/qr.py`, `pc_fast.py`, `agy_runner.py`, `call_manager.py`, `scout_connectors.py`, `scout_reader.py`, `scout.py`, `server.py`):**
+  - `qr.py`: fixed transposed ISO/IEC 18004 copy-1 format bits around top-left finder pattern.
+  - `pc_fast.py`: escapes Unicode curly quotes `\u2018`–`\u201b` inside `_escape_ps()`.
+  - `agy_runner.py`: non-blocking `_kill_process_tree_async` and `_abort()` cleanup in `_runner()` `finally` when `proc.returncode is None`.
+  - `call_manager.py`: routes dashboard `user_to_agent` Web Call audio solely to that dashboard client instead of hijacking paired phones.
+  - `scout_connectors.py`: strict Discord HTTPS webhook check, `_mask_connector` masks RSS/ICS URLs to hostname + `urlSet`, dedups `poll_readers` under `_lock`, and prevents Telegram/Discord cross-leak via `broadcast_push(..., types=...)`.
+  - `scout_reader.py`: redacts `webhookUrl`, `updateGithubToken`, `user:pass@`, and partial PEM blocks; blocks `config.json`, `scout_connectors.json`, and `keystore.properties` in `fs_read`; `_is_public_url` blocks all non-global IPs including CGNAT/Tailscale `100.64.0.0/10` (with safe `getattr(ip, "ipv4_mapped", None)`); `_SafePublicRedirect`; rejects leading `-` and adds `--end-of-options` in `git_read`; SQLite 4 s `set_progress_handler` deadline; redacts `log_tail`, `ui_tree`, `clipboard_read`, and `_fs_read` before slicing; fixes `startLine > len(lines)`; typed Win32 `HWND` ctypes; post-grab sensitive-window recheck.
+  - `scout.py`: serialized `step()` with `_step_lock`; `clear()` cancels `_delegate_tasks` and clears `inspections`/`last_scan`/cooldowns; `rev` guards across `readRequests` loop and `scan_screen`; safe `self.tasks.get(key)`; skips false cooldown on failed `scan()`.
+  - `server.py`: inverted `allowPcCommands=false` to strict read-only allowlist; `push_notify` enforces `types=allowed_types`; `voice_speak` checks `agyQuickTask` module gate; Android WS dedup by `device_id`; `_restore_timers()` re-persists pruned list; case-insensitive `diveDeepModel` normalization; live `ui_language` propagation to `nevada` & `agydive`.
+- **AgyHub Web UI & Desktop Shell (`bridge/public/*`, `desktop-hub/main.js`):**
+  - `withTokenUrl()` blocks `javascript:`/`data:` URLs and appends tokens only to same-origin requests; replaced inline `deleteTimer` handler (removes XSS vector); `scoutPendingBadge` sums delegations + topics; HTTP `/api/config` fallback on `toggleScoutSource`; `applyConfigToUi()` syncs Scout toggles; `scout_status` preserves scroll offset when user scrolls up.
+  - `desktop-hub/main.js`: edition-aware `Start Project AGYstorm.vbs`, guarded tray `Reload` + `restore()`, popup `did-create-window` guards, `try/catch` around `loadURL` → `errorHtml()`.
+- **Legacy Nevada, Voice & AgyDive Fixes:**
+  - `voice/stt_unified.py`: added missing `logging`/`log`, tracked `_ACTIVE_INPUT_STREAMS` in `reinit_portaudio_if_idle`, initialized `_stream_samplerate`/`_resampler` and flushed queue before `s.start()`.
+  - `voice/tts_unified.py`: guarded `stream.abort()` with `AUDIO_IO_LOCK`, skips Russian Piper for English text (SAPI fallback), handles `RPC_E_CHANGED_MODE`.
+  - `voice/engine.py`: added missing `import re`, gated `known_greetings` behind `tts_recent`, derived `_gigaam_corroborates` word-prefix stems from active `assistant_name`.
+  - `voice/wake.py`: added `assistant_name` property and `is_default_assistant_name()` method (fixing `AttributeError` in GigaAM cross-check).
+  - `nevada/router.py`: removed bare `"не X, а Y"` vocab-poisoning regex, expanded `_WIN_ALL_STOP_RE`, checked `has_pending_confirm` before `_STOP_RE` (`"отмена"` cancels confirmation instead of stopping everything).
+  - `nevada/extras.py`: hardened destructive delete check with `re.DOTALL` and `ri`/`del`/`erase`/`-r`/`-rec*`.
+  - `nevada/brain.py`: `set_models()` updates `commentator`, `set_language()` & `assistant_name` sync with `ScreenCommentator`, snake_case/camelCase `_cfg_get`.
+  - `nevada/acp_client.py`: `_cancelled` flag stops cancelled calls escalating to `fallback_model` or re-running empty `exit 0`.
+  - `agydive/overlay/controller.py`: `elif self.config.on_pause_toggle:` stops `GUIDE`/`ACTION` snapping back to `Auto`.
+  - `agydive/overlay/hud_window.py`: handles `WM_CAPTURECHANGED` (`0x0215`) to clear `_dragging`.
+  - `agydive/overlay/theme.py`: mutates `DIVE_THEME` in place and updates `STATE_COLORS`.
+  - `agydive/facade.py`: normalizes `diveDeepModel` (`off`/`none`/`""`), updates backend model without requiring `fallback_model`, restores `self._silent` in `exit_session()`, adds `set_language()`.
+  - `agydive/engine/input_ctl.py`: retries `PostThreadMessageW` in `UserOverrideGuard.stop()`.
+  - `project_agy.py`: `_on_interrupt` stops TTS only (no longer triggers full `panic_stop` killing `AgyDive`), maps HUD mode strings to `agydive_<mode>`, calls `set_wake_enabled()`, syncs `assistantName`, `uiLanguage` (including startup `agydive.set_language`), and `agydive.set_models()`.
+- **MCP & Test Suite (`mcp/project_agy_mcp.py`, `core/test_core.py`, `bridge/test_bridge.py`, `bridge/test_scout.py`):**
+  - Added `action_to_tool["check_processes"]` mapping in `mcp/project_agy_mcp.py`.
+  - Updated tests for `52` MCP tools, TTS-only `_on_interrupt`, and `FakeImap.select` tuple return.
+
+---
+
 ## [2.4.0beta2] - 2026-12-27
 
 ### Added — AgyScout Whole-PC Radar, Opt-In Topic Subscriptions & Audit Log

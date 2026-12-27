@@ -53,10 +53,13 @@ function checkHealth(url, timeoutMs = 1500) {
   });
 }
 
-function spawnBackendIfAvailable() {
+function spawnBackendIfAvailable(theme) {
   try {
-    if (process.platform === "win32" && fs.existsSync(START_VBS)) {
-      const child = spawn("wscript.exe", [START_VBS], {
+    const scriptName = theme === "agystorm" ? "Start Project AGYstorm.vbs" : "Start Project AGY.vbs";
+    const vbsPath = path.join(PROJECT_ROOT, scriptName);
+    const chosen = fs.existsSync(vbsPath) ? vbsPath : START_VBS;
+    if (process.platform === "win32" && fs.existsSync(chosen)) {
+      const child = spawn("wscript.exe", [chosen], {
         cwd: PROJECT_ROOT,
         detached: true,
         stdio: "ignore",
@@ -132,7 +135,13 @@ function createTray(hub) {
       {
         label: "Reload",
         click: () => {
-          if (mainWindow) mainWindow.loadURL(hub.url);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.loadURL(hub.url).catch(() => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.loadURL(errorHtml(hub.accent, hub.url)).catch(() => {});
+              }
+            });
+          }
         },
       },
       { type: "separator" },
@@ -146,7 +155,8 @@ function createTray(hub) {
     ]);
     tray.setContextMenu(menu);
     tray.on("click", () => {
-      if (!mainWindow) return;
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
       if (mainWindow.isVisible()) mainWindow.focus();
       else mainWindow.show();
     });
@@ -155,7 +165,7 @@ function createTray(hub) {
 
 async function waitForBackend(hub, maxWaitMs = 15000) {
   if (await checkHealth(hub.healthUrl, 1200)) return true;
-  spawnBackendIfAvailable();
+  spawnBackendIfAvailable(hub.theme);
   const start = Date.now();
   while (Date.now() - start < maxWaitMs) {
     await new Promise((r) => setTimeout(r, 600));
@@ -205,17 +215,20 @@ async function createMainWindow() {
     } catch {}
   };
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isLocalOrigin(url)) return { action: "allow" };
-    openSafeExternal(url);
-    return { action: "deny" };
-  });
-
-  mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (isLocalOrigin(url) || url.startsWith("data:")) return;
-    event.preventDefault();
-    openSafeExternal(url);
-  });
+  const attachGuards = (wc) => {
+    wc.setWindowOpenHandler(({ url }) => {
+      if (isLocalOrigin(url)) return { action: "allow" };
+      openSafeExternal(url);
+      return { action: "deny" };
+    });
+    wc.on("will-navigate", (event, url) => {
+      if (isLocalOrigin(url) || url.startsWith("data:")) return;
+      event.preventDefault();
+      openSafeExternal(url);
+    });
+    wc.on("did-create-window", (childWin) => attachGuards(childWin.webContents));
+  };
+  attachGuards(mainWindow.webContents);
 
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
@@ -243,14 +256,25 @@ async function createMainWindow() {
 
   const online = await checkHealth(hub.healthUrl, 1000);
   if (online) {
-    await mainWindow.loadURL(hub.url);
-    return;
+    try {
+      await mainWindow.loadURL(hub.url);
+      return;
+    } catch {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await mainWindow.loadURL(errorHtml(hub.accent, hub.url)).catch(() => {});
+      }
+      return;
+    }
   }
 
-  await mainWindow.loadURL(splashHtml(hub.accent, "Launching Project AGY backend..."));
+  await mainWindow.loadURL(splashHtml(hub.accent, "Launching Project AGY backend...")).catch(() => {});
   const ready = await waitForBackend(hub, 15000);
   if (mainWindow && !mainWindow.isDestroyed()) {
-    await mainWindow.loadURL(ready ? hub.url : errorHtml(hub.accent, hub.url));
+    try {
+      await mainWindow.loadURL(ready ? hub.url : errorHtml(hub.accent, hub.url));
+    } catch {
+      await mainWindow.loadURL(errorHtml(hub.accent, hub.url)).catch(() => {});
+    }
   }
 }
 

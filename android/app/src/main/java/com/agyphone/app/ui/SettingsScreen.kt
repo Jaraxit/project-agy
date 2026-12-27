@@ -670,8 +670,8 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(s.updatesTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
-                    val verName = updateState.currentVersionName.ifBlank { "2.2.1" }
-                    val verCode = if (updateState.currentVersionCode > 0L) updateState.currentVersionCode else 15L
+                    val verName = updateState.currentVersionName.ifBlank { "2.4.0beta3" }
+                    val verCode = if (updateState.currentVersionCode > 0L) updateState.currentVersionCode else 25L
                     Text(
                         text = s.updateCurrentVersion(verName, verCode),
                         color = TextSecondary,

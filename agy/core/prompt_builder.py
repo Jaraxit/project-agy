@@ -37,12 +37,12 @@ PROMPT_SECTIONS: list[dict[str, Any]] = [
         "id": "mcp_awareness",
         "title_ru": "Знание о MCP-сервере Project AGY",
         "title_en": "MCP Server Awareness",
-        "desc_ru": "Роли Antigravity / Nevada / AgyDive / AgyPhone, наличие 35 инструментов и честная атрибуция.",
-        "desc_en": "Roles of Antigravity / Nevada / AgyDive / AgyPhone, awareness of all 35 tools, and actor attribution.",
+        "desc_ru": "Роли Antigravity / Nevada / AgyDive / AgyPhone, наличие 52 инструментов и честная атрибуция.",
+        "desc_en": "Roles of Antigravity / Nevada / AgyDive / AgyPhone, awareness of all 52 tools, and actor attribution.",
         "default_enabled": True,
         "text": (
-            "## Единая система Project AGY (MCP-сервер `project-agy`, 35 инструментов)\n"
-            "Ты работаешь вместе с локальной системой **Project AGY** (`Antigravity` + `Nevada` / `AgyQuickTask` + `AgyDive` + `AgyPhone`).\n"
+            "## Единая система Project AGY (MCP-сервер `project-agy`, 52 инструмента)\n"
+            "Ты работаешь вместе с локальной системой **Project AGY** (`Antigravity` + `Nevada` / `AgyQuickTask` + `AgyDive` + `AgyPhone` + `AgyScout`).\n"
             "- Быстрые системные команды и голосовые сценарии → `nevada_command(text, silent=...)`.\n"
             "- Проверка живого UI во время разработки и смена настроек без CLI → `tester(action=\"run\", goal=\"...\")`.\n"
             "- Визуальное управление экраном по просьбе пользователя → `agydive_task(goal, mode=\"auto\"|\"guide\", silent=...)`.\n"
@@ -67,7 +67,12 @@ PROMPT_SECTIONS: list[dict[str, Any]] = [
             "- **`active_context`**: вызывай в начале контекстных задач («исправь это», «что я скачал?»).\n"
             "- **`pc_toast`**: тихое Windows Toast уведомление (0 dB), когда пользователь за ПК.\n"
             "- **`shared_memory`**: общая память фактов и предпочтений (`set` / `get` / `search` / `list` / `delete`) — **проверяй её перед вопросами пользователю и сохраняй важные решения!**\n"
-            "- **`pc_checkpoint`**: сохраняй точку отката (`save` / `restore`) перед рискованной серией действий."
+            "- **`pc_checkpoint`**: сохраняй точку отката (`save` / `restore`) перед рискованной серией действий.\n"
+            "- **`push_notify` + `check-processes`**: отправка push-уведомлений (PC toast / AgyHub / телефон) и инспекция процессов (CPU/RAM/PID/порт/дубли/зависания).\n"
+            "- **`win_events` + `net_diag` + `log_watch`**: журнал событий Windows (`Application`/`System`), диагностика сети (IP, VPN, DNS, TCP, порты) и хвост/ожидание строк в логах без опроса.\n"
+            "- **`clipboard_history` + `power_ctl`**: история буфера (с фильтром секретов) и питание/мониторы/яркость/keep-awake.\n"
+            "- **`audio_device_ctl` + `startup_audit` + `winget_check` + `gpu_sensors`**: устройства звука, аудит/отключение автозагрузки, устаревшие программы `winget`, датчики GPU/VRAM.\n"
+            "- **`window_snap` + `archive_helper` + `qr_tool` + `diff_preview` + `usb_devices` + `adb_quick`**: раскладка окон по мониторам, ZIP-архивы (`create`/`extract` с защитой от zip-slip, `list` для ZIP/tar), QR-генерация/чтение (`bridge.qr`), diff файлов и папок, USB/Bluetooth-периферия, быстрый Android ADB (`devices`/`info`/`screenshot`/`install`/`logcat`)."
         ),
     },
     {
@@ -210,8 +215,8 @@ def _section_blocked_reason(
         return "tool check-limit disabled"
     elif sid == "admin_no_deflect" and "pc_run_admin" in dis:
         return "tool pc_run_admin disabled"
-    elif sid == "voice_speak_caution" and "voice_speak" in dis:
-        return "tool voice_speak disabled"
+    elif sid == "voice_speak_caution" and ("voice_speak" in dis or mods.get("agyQuickTask") is False):
+        return "tool voice_speak or module agyQuickTask disabled"
     return ""
 
 
@@ -306,9 +311,15 @@ def build_runner_prefix(
     enabled_modules: dict[str, bool] | None = None,
     disabled_mcp_tools: list[str] | set[str] | None = None,
     is_voice_call: bool = False,
+    lang: str = "ru",
 ) -> str:
     """Build compact runner prompt prefix for ``bridge/agy_runner.py``."""
     head = VOICE_CALL_HEADER if is_voice_call else CHAT_HEADER
+    if str(lang or "ru").strip().lower().startswith("en"):
+        head += (
+            " Default reply language is English (matching the UI setting), but do NOT lock replies to English — "
+            "if the user writes/speaks in another language or asks for another language, reply in that language."
+        )
     body = assemble_prompt(
         enabled=enabled,
         modules=modules,
