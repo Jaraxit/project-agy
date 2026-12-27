@@ -162,6 +162,10 @@ _ALIAS_MAP: dict[str, str] = {
     "scoutmodel": "scoutModel",
     "scout_deep_model": "scoutDeepModel",
     "scoutdeepmodel": "scoutDeepModel",
+    "scout_activity_level": "scoutActivityLevel",
+    "scoutactivitylevel": "scoutActivityLevel",
+    "scout_monitoring_power": "scoutMonitoringPower",
+    "scoutmonitoringpower": "scoutMonitoringPower",
     "call_model": "callModel",
     "callmodel": "callModel",
     "chat_model": "chatModel",
@@ -322,6 +326,8 @@ class ProjectAgyConfig:
     diveDeepModel: str = ""
     scoutModel: str = "gemini-helium-low"
     scoutDeepModel: str = "gemini-helium-xhigh"
+    scoutActivityLevel: str = "medium"
+    scoutMonitoringPower: str = "medium"
     callModel: str = ""
     chatModel: str = "gemini-helium-low"
     agyMode: str = "auto"
@@ -411,6 +417,8 @@ class ProjectAgyConfig:
                 "diveDeepModel": self.diveDeepModel,
                 "scoutModel": self.scoutModel,
                 "scoutDeepModel": self.scoutDeepModel,
+                "scoutActivityLevel": self.scoutActivityLevel,
+                "scoutMonitoringPower": self.scoutMonitoringPower,
                 "callModel": self.callModel,
                 "chatModel": self.chatModel,
                 "agyMode": self.agyMode,

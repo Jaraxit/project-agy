@@ -33,8 +33,16 @@ class ScoutTest(unittest.IsolatedAsyncioTestCase):
         self.deliver = AsyncMock()
         self.scout = self.make()
 
-    def make(self):
-        return AgyScout(self.root, lambda: self.cfg, lambda: [], self.deliver, AsyncMock())
+    def make(self, *, on_log=None, delegate_fn=None):
+        return AgyScout(
+            self.root,
+            lambda: self.cfg,
+            lambda: [],
+            self.deliver,
+            AsyncMock(),
+            on_log=on_log,
+            delegate_fn=delegate_fn,
+        )
 
     async def test_deep_pass_cooldown_and_storm(self):
         with patch("bridge.scout.run_agy_prompt", side_effect=[
@@ -105,11 +113,74 @@ class ScoutTest(unittest.IsolatedAsyncioTestCase):
         def response(rows):
             from io import BytesIO
             return BytesIO(json.dumps(rows).encode())
-        with patch("urllib.request.urlopen", side_effect=[response(commits), response(issues)]):
+        with patch("urllib.request.urlopen", side_effect=[response(commits), response(issues)]) as http:
             data = github_snapshot("a/b", "secret-value")
             self.assertNotIn("private body", str(data))
             self.assertNotIn("secret-value", str(data))
+            self.assertIsNotNone(http.call_args.kwargs.get("context"))
         self.assertEqual(excerpt("password=abc"), "[redacted]")
+
+    async def test_empty_repo_scan_skips_and_logs(self):
+        seen_logs = []
+        async def _cap(entry):
+            seen_logs.append(entry)
+        self.cfg["repo"] = ""
+        s = self.make(on_log=_cap)
+        await s.scan()
+        self.assertEqual(s.github_status, "No repo")
+        self.assertTrue(s.path.exists())
+        self.assertTrue(any(e["kind"] == "scan" and e["status"] == "warn" for e in seen_logs))
+        self.assertEqual(self.make().audit_log[-1]["kind"], "scan")
+
+    async def test_audit_log_redacts_secrets_and_persists(self):
+        s = self.make()
+        fake_tok = "gh" + "p_" + "0" * 24
+        await s.record_log("scan", f"Fetched token={fake_tok}", detail="password=hunter2")
+        restored = self.make()
+        entry = restored.get_logs(5)[-1]
+        self.assertEqual(entry["summary"], "[redacted]")
+        self.assertEqual(entry["detail"], "[redacted]")
+
+    async def test_delegation_requires_explicit_approval(self):
+        ran = []
+        async def _delegate(prompt, did, title):
+            ran.append((did, title, prompt))
+            return "patched successfully"
+        s = self.make(delegate_fn=_delegate)
+        s.think = AsyncMock(return_value={
+            "message": "Found a typo",
+            "done": False,
+            "delegateProposal": {
+                "title": "Fix typo",
+                "prompt": "Fix README typo",
+                "reason": "Requires file edit",
+            },
+        })
+        await s.step("scan", "scan", "check")
+        self.assertEqual(ran, [])
+        self.assertEqual(s.pending_delegation_count(), 1)
+        did = s.get_delegations()[0]["id"]
+        # Declining another request must NEVER execute
+        prop2 = await s.propose_delegation("Drop me", "Do nothing", reason="test")
+        rej = await s.reject_delegation(prop2["id"], rejected_by="phone")
+        self.assertTrue(rej["ok"])
+        self.assertEqual(ran, [])
+        # Approving executes exactly once; double-approve is blocked
+        ok1 = await s.approve_delegation(did, approved_by="dashboard")
+        self.assertTrue(ok1["ok"])
+        ok2 = await s.approve_delegation(did, approved_by="dashboard")
+        self.assertFalse(ok2["ok"])
+        for _ in range(50):
+            if s.get_delegations()[0]["status"] == "done":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(ran[0][0], did)
+        # /log and /delegate chat commands work cleanly
+        await s.submit("/delegate Run full audit")
+        await s.submit("/log")
+        self.assertEqual(s.pending_delegation_count(), 1)
+        await s.close()
 
     def test_older_watched_issue_in_context(self):
         from io import BytesIO
@@ -212,3 +283,92 @@ class BridgeRoundTrip(unittest.TestCase):
             self.assertFalse(self.srv.storage.get_pending())
             self._req("/api/modules", "POST", {"modules": {"agyScout": False}})
             self.assertFalse(self.srv.scout.worker)
+
+    def test_scout_log_and_approval_round_trip(self):
+        url = f"ws://127.0.0.1:{self.PORT}/ws?token={self.token}&client="
+
+        async def receive(ws, kind):
+            async with asyncio.timeout(5):
+                while True:
+                    event = json.loads(await ws.recv())
+                    if event["type"] == kind:
+                        return event
+
+        async def run_ws():
+            async with websockets.connect(url + "dashboard") as hub, websockets.connect(url + "android") as phone:
+                w_hub = await receive(hub, "welcome")
+                await receive(phone, "welcome")
+                self.assertIn("logs", w_hub["scout"])
+                self.assertIn("delegations", w_hub["scout"])
+                await hub.send(json.dumps(dict(type="chat_send", target="agyscout", text="/delegate Fix issue")))
+                log_ev = await receive(hub, "scout_log")
+                self.assertEqual(log_ev["entry"]["kind"], "delegate")
+                st = await receive(phone, "scout_status")
+                self.assertEqual(st["pendingDelegations"], 1)
+                did = st["delegations"][0]["id"]
+                await phone.send(json.dumps(dict(type="scout_delegation_decision", id=did, decision="approve")))
+                for _ in range(50):
+                    if any(d["id"] == did and d["status"] == "done" for d in self.srv.scout.get_delegations()):
+                        break
+                    await asyncio.sleep(0.02)
+
+        with patch("bridge.scout.github_snapshot", return_value={}), \
+                patch("bridge.server.run_agy_prompt", side_effect=lambda **kw: answer(message="done-by-agy")) as run_agy, \
+                patch("core.power_tools.pc_toast", return_value={"ok": True}), \
+                patch("core.prompt_builder.default_gemini_md_path", return_value=Path(self.tmp.name) / "no.md"):
+            self._req("/api/modules", "POST", {"modules": {"agyScout": True}})
+            asyncio.run(run_ws())
+            code, data = self._req("/api/scout/log?limit=50")
+            self.assertEqual(code, 200)
+            self.assertTrue(data["ok"])
+            self.assertTrue(any(e["kind"] == "delegate" for e in data["logs"]))
+            self.assertEqual(run_agy.call_count, 1)
+            # REST reject flow
+            prop = asyncio.run(self.srv.scout.propose_delegation("Skip", "Never run", reason="unit"))
+            code2, rej = self._req(f"/api/scout/delegations/{prop['id']}/reject", "POST", {"by": "hub"})
+            self.assertEqual(code2, 200)
+            self.assertEqual(rej["status"], "rejected")
+            self.assertEqual(run_agy.call_count, 1)
+            self._req("/api/modules", "POST", {"modules": {"agyScout": False}})
+
+    def test_scout_activity_and_monitoring_levels(self):
+        self.srv._apply_config_patch({"scoutActivityLevel": "low", "scoutMonitoringPower": "high"})
+        sc = self.srv._scout_config()
+        self.assertEqual(sc["activityLevel"], "low")
+        self.assertEqual(sc["monitoringPower"], "high")
+        st = self.srv.scout.status()
+        self.assertEqual(st["scanSeconds"], 60)
+        self.assertEqual(st["suggestSeconds"], 7200)
+        # Invalid level values are safely ignored
+        self.srv._apply_config_patch({"scoutActivityLevel": "turbo", "scoutMonitoringPower": "extreme"})
+        self.assertEqual(self.srv._scout_config()["activityLevel"], "low")
+        self.assertEqual(self.srv._scout_config()["monitoringPower"], "high")
+        # Independent behavior: monitoring=high analyzes, activity=low suppresses proactive push
+        async def check_suppress():
+            s = AgyScout(
+                Path(self.tmp.name) / "sc_lvl",
+                lambda: {
+                    "repo": "a/b", "lang": "en", "token": "", "exe": "",
+                    "primary": "m1", "deep": "m2", "high": False,
+                    "activityLevel": "low", "monitoringPower": "high",
+                },
+                lambda: [],
+                AsyncMock(),
+                AsyncMock(),
+            )
+            s.state["suggestedAt"] = time.time()
+            s.think = AsyncMock(return_value={"message": "minor note", "done": False})
+            await s.step("scan", "scan", "check")
+            self.assertFalse(s.history)
+            self.assertTrue(any(e["kind"] == "skip" and "activity=low" in e["summary"] for e in s.audit_log))
+            # Raising activity to high sends proactive note promptly
+            s.config = lambda: {
+                "repo": "a/b", "lang": "en", "token": "", "exe": "",
+                "primary": "m1", "deep": "m2", "high": False,
+                "activityLevel": "high", "monitoringPower": "low",
+            }
+            s.state["suggestedAt"] = time.time() - 700
+            s.think = AsyncMock(return_value={"message": "new note", "done": False})
+            await s.step("scan", "scan", "check")
+            self.assertEqual(s.history[-1]["text"], "new note")
+        asyncio.run(check_suppress())

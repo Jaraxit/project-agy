@@ -26,6 +26,24 @@
       tab_modules: "Модули",
       agy_models: "Модели агентов",
       scout_task: "Долгая задача", scout_tasks: "Активные поручения",
+      scout_delegate_opt: "Запрос → Antigravity",
+      scout_del_title: "Запросы в Antigravity",
+      scout_del_hint: "Запускается только после явного нажатия «Разрешить».",
+      scout_log_title: "Лог действий AgyScout",
+      scout_f_all: "Все",
+      scout_f_scan: "Сканы",
+      scout_f_model: "Модель",
+      scout_f_task: "Задачи",
+      scout_f_delegate: "Делегирование",
+      scout_f_error: "Ошибки",
+      scout_act_lbl: "Активность сообщений",
+      scout_act_low: "Тихий",
+      scout_act_med: "Обычный",
+      scout_act_high: "Активный",
+      scout_mon_lbl: "Мощность мониторинга",
+      scout_mon_low: "Эконом",
+      scout_mon_med: "Стандарт",
+      scout_mon_high: "Максимум",
       scout_ph: "Спроси или дай поручение…",
       scout_desc: "Фоновый анализ AGY и GitHub",
       scout_privacy: "Отправляет выбранной модели выдержки текстовых команд AGY и заголовки GitHub, включая приватные.",
@@ -214,6 +232,24 @@
       tab_modules: "Modules",
       agy_models: "Agent models",
       scout_task: "Long task", scout_tasks: "Active tasks",
+      scout_delegate_opt: "Request → Antigravity",
+      scout_del_title: "Antigravity Requests",
+      scout_del_hint: "Runs only after you explicitly click Approve.",
+      scout_log_title: "AgyScout Activity Log",
+      scout_f_all: "All",
+      scout_f_scan: "Scans",
+      scout_f_model: "Model",
+      scout_f_task: "Tasks",
+      scout_f_delegate: "Delegation",
+      scout_f_error: "Errors",
+      scout_act_lbl: "Message activity",
+      scout_act_low: "Quiet",
+      scout_act_med: "Balanced",
+      scout_act_high: "Active",
+      scout_mon_lbl: "Monitoring power",
+      scout_mon_low: "Eco",
+      scout_mon_med: "Standard",
+      scout_mon_high: "Max",
       scout_ph: "Ask or assign a task…",
       scout_desc: "Background AGY and GitHub analysis",
       scout_privacy: "Sends AGY text command excerpts and GitHub titles, including private ones, to the selected model.",
@@ -430,6 +466,223 @@
   }
 
   let scoutInfo = {};
+  let scoutLogs = [];
+  let scoutLogFilter = "all";
+
+  function renderScoutLog() {
+    const list = document.getElementById("scoutLogList");
+    const cnt = document.getElementById("scoutLogCount");
+    if (!list) return;
+    const en = uiLang === "en";
+    const rows = scoutLogs.filter((entry) => {
+      if (scoutLogFilter === "all") return true;
+      if (scoutLogFilter === "error") return entry.kind === "error" || entry.status === "error";
+      return entry.kind === scoutLogFilter;
+    });
+    if (cnt) cnt.textContent = String(scoutLogs.length);
+    list.replaceChildren();
+    for (const entry of rows.slice().reverse()) {
+      const row = document.createElement("div");
+      row.className = `scout-log-row st-${entry.status || "ok"}`;
+      const tm = document.createElement("span");
+      tm.className = "scout-log-time";
+      tm.textContent = entry.ts ? new Date(entry.ts).toLocaleTimeString(en ? "en-US" : "ru-RU", { hour12: false }) : "—";
+      const kind = document.createElement("span");
+      kind.className = `scout-log-kind k-${entry.kind || "info"}`;
+      kind.textContent = entry.kind || "info";
+      const body = document.createElement("div");
+      const head = document.createElement("div");
+      head.textContent = entry.summary || "";
+      body.append(head);
+      const meta = [entry.model, entry.target, entry.status && entry.status !== "ok" ? entry.status : ""].filter(Boolean).join(" · ");
+      if (meta || entry.detail) {
+        const det = document.createElement("div");
+        det.className = "scout-log-detail";
+        det.textContent = [meta, entry.detail].filter(Boolean).join("\n");
+        body.append(det);
+      }
+      row.append(tm, kind, body);
+      list.append(row);
+    }
+    if (!list.childElementCount) {
+      const empty = document.createElement("div");
+      empty.className = "muted small";
+      empty.textContent = en ? "No actions recorded yet" : "Записей пока нет";
+      list.append(empty);
+    }
+  }
+
+  function renderScoutDelegations(items) {
+    const list = document.getElementById("scoutDelegations");
+    const cnt = document.getElementById("scoutDelCount");
+    const badge = document.getElementById("scoutPendingBadge");
+    const en = uiLang === "en";
+    const all = Array.isArray(items) ? items : [];
+    const pendingCount = all.filter((d) => d.status === "pending").length;
+    if (cnt) cnt.textContent = pendingCount ? `${pendingCount} pending` : String(all.length);
+    if (badge) {
+      badge.hidden = pendingCount === 0;
+      badge.textContent = pendingCount ? `!${pendingCount}` : "";
+    }
+    if (!list) return;
+    list.replaceChildren();
+    const statusLabels = en
+      ? { pending: "Awaiting approval", running: "Running…", done: "Done", rejected: "Declined", error: "Error", cancelled: "Cancelled" }
+      : { pending: "Ждёт разрешения", running: "Выполняется…", done: "Готово", rejected: "Отклонено", error: "Ошибка", cancelled: "Отменено" };
+    for (const d of all.slice().sort((a, b) => (a.status === "pending" ? -1 : b.status === "pending" ? 1 : (b.updatedAt || 0) - (a.updatedAt || 0)))) {
+      const card = document.createElement("div");
+      card.className = `scout-del-item ${d.status || "pending"}`;
+      const head = document.createElement("div");
+      head.className = "scout-del-head";
+      const title = document.createElement("strong");
+      title.className = "small";
+      title.textContent = d.title || d.id;
+      const st = document.createElement("span");
+      st.className = "badge";
+      st.textContent = `${statusLabels[d.status] || d.status} · ${d.id}`;
+      head.append(title, st);
+      card.append(head);
+      if (d.reason) {
+        const reason = document.createElement("div");
+        reason.className = "muted small";
+        reason.textContent = d.reason;
+        card.append(reason);
+      }
+      const promptBox = document.createElement("div");
+      promptBox.className = "scout-del-prompt";
+      promptBox.textContent = d.prompt || "";
+      card.append(promptBox);
+      if (d.result) {
+        const res = document.createElement("div");
+        res.className = "small muted";
+        res.textContent = d.result;
+        card.append(res);
+      }
+      if (d.status === "pending") {
+        const actions = document.createElement("div");
+        actions.className = "row";
+        const okBtn = document.createElement("button");
+        okBtn.type = "button";
+        okBtn.className = "btn success small-btn";
+        okBtn.textContent = en ? "Approve (Antigravity)" : "Разрешить (Antigravity)";
+        okBtn.onclick = () => window.decideScoutDelegation(d.id, "approve");
+        const noBtn = document.createElement("button");
+        noBtn.type = "button";
+        noBtn.className = "btn danger small-btn";
+        noBtn.textContent = en ? "Decline" : "Отклонить";
+        noBtn.onclick = () => window.decideScoutDelegation(d.id, "reject");
+        actions.append(okBtn, noBtn);
+        card.append(actions);
+      }
+      list.append(card);
+    }
+    if (!list.childElementCount) {
+      const empty = document.createElement("div");
+      empty.className = "muted small";
+      empty.textContent = en ? "No delegation requests" : "Запросов нет";
+      list.append(empty);
+    }
+  }
+
+  window.setScoutLogFilter = function (filter) {
+    scoutLogFilter = filter || "all";
+    document.querySelectorAll("#scoutLogFilters .chip").forEach((b) => {
+      b.classList.toggle("active", b.dataset.filter === scoutLogFilter);
+    });
+    renderScoutLog();
+  };
+
+  window.refreshScoutLog = async function () {
+    try {
+      const headers = {};
+      const tok = urlToken || statusData?.pairingToken || "";
+      if (tok) headers.Authorization = "Bearer " + tok;
+      const res = await fetch("/api/scout/log?limit=200", { headers });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.logs)) scoutLogs = data.logs;
+      renderScoutLog();
+      if (Array.isArray(data.delegations)) renderScoutDelegations(data.delegations);
+    } catch {}
+  };
+
+  window.decideScoutDelegation = async function (id, decision) {
+    const en = uiLang === "en";
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "scout_delegation_decision", id, decision }));
+      showToast(decision === "approve"
+        ? (en ? "Approved — sending to Antigravity" : "Разрешено — передаю в Antigravity")
+        : (en ? "Delegation declined" : "Запрос отклонён"));
+      return;
+    }
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const tok = urlToken || statusData?.pairingToken || "";
+      if (tok) headers.Authorization = "Bearer " + tok;
+      const res = await fetch(`/api/scout/delegations/${encodeURIComponent(id)}/${decision}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ by: "dashboard" }),
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      window.refreshScoutLog();
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  };
+
+  window.setScoutLevel = async function (field, level) {
+    const en = uiLang === "en";
+    if (!["scoutActivityLevel", "scoutMonitoringPower"].includes(field)) return;
+    if (!["low", "medium", "high"].includes(level)) return;
+    const patch = { [field]: level };
+    scoutInfo = {
+      ...scoutInfo,
+      ...(field === "scoutActivityLevel" ? { activityLevel: level } : { monitoringPower: level }),
+    };
+    renderScoutLevels(scoutInfo);
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "update_settings", ...patch }));
+      showToast(en ? "AgyScout level saved" : "Уровень AgyScout обновлён");
+      return;
+    }
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const tok = urlToken || statusData?.pairingToken || "";
+      if (tok) headers.Authorization = "Bearer " + tok;
+      const res = await fetch("/api/config", { method: "POST", headers, body: JSON.stringify(patch) });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      showToast(en ? "AgyScout level saved" : "Уровень AgyScout обновлён");
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  };
+
+  function renderScoutLevels(info) {
+    const en = uiLang === "en";
+    const act = ["low", "medium", "high"].includes(info?.activityLevel) ? info.activityLevel : "medium";
+    const mon = ["low", "medium", "high"].includes(info?.monitoringPower) ? info.monitoringPower : "medium";
+    document.querySelectorAll("#scoutActSeg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.level === act);
+    });
+    document.querySelectorAll("#scoutMonSeg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.level === mon);
+    });
+    const actHintMap = en
+      ? { low: "≤ 2 h · important only", medium: "≤ 30 min", high: "≤ 10 min · proactive" }
+      : { low: "≤ 2 ч · только важное", medium: "≤ 30 мин", high: "≤ 10 мин · чаще" };
+    const monHintMap = en
+      ? { low: "scan 15 min · eco", medium: "scan 5 min", high: "scan 1 min · intensive" }
+      : { low: "скан 15 мин · эконом", medium: "скан 5 мин", high: "скан 1 мин · интенсивно" };
+    const scanBadgeMap = { low: "15 min", medium: "5 min", high: "1 min" };
+    const ah = document.getElementById("scoutActHint");
+    const mh = document.getElementById("scoutMonHint");
+    const sb = document.getElementById("scoutScanBadge");
+    if (ah) ah.textContent = actHintMap[act];
+    if (mh) mh.textContent = monHintMap[mon];
+    if (sb) sb.textContent = scanBadgeMap[mon];
+  }
+
   function renderScout(info) {
     scoutInfo = info || {};
     const el = (id) => document.getElementById(id);
@@ -439,6 +692,12 @@
     el("scoutRepo").textContent = [info.repo, info.github, info.lastScan && stamp(info.lastScan)].filter(Boolean).join(" · ");
     el("scoutHint").textContent = !info.github || ["OK", "…"].includes(info.github) ? "" :
       (en ? "Check repository and token in System. Local monitoring continues." : "Проверь репозиторий и токен в разделе «Система». Локальный анализ продолжается.");
+    renderScoutLevels(scoutInfo);
+    if (Array.isArray(info.logs)) {
+      scoutLogs = info.logs;
+    }
+    renderScoutLog();
+    renderScoutDelegations(info.delegations || []);
     const list = el("scoutTasks");
     list.replaceChildren();
     for (const job of info.tasks || []) {
@@ -464,7 +723,8 @@
     const mode = document.getElementById("scoutMode");
     if (!command && !input.value.trim()) return;
     if (!ws || ws.readyState !== 1) return showToast(t("ws_off"), "err");
-    const text = command || (mode.value === "task" ? "/task " : "") + input.value.trim();
+    const prefix = mode.value === "task" ? "/task " : mode.value === "delegate" ? "/delegate " : "";
+    const text = command || prefix + input.value.trim();
     ws.send(JSON.stringify({ type: "chat_send", target: "agyscout", text }));
     if (!command) { input.value = ""; mode.value = "chat"; input.focus(); }
   };
@@ -633,6 +893,7 @@
       badge.textContent = "";
       const box = document.getElementById("scoutBox");
       box.scrollTop = box.scrollHeight;
+      window.refreshScoutLog();
     }
     if (id === "settings") { loadAgyModels(); loadVocab(); loadModels(); }
     if (id === "system") { refreshHealth(); loadTimers(); loadLogs(); loadUpdateMeta(); }
@@ -979,12 +1240,21 @@
           document.getElementById("scoutBox").replaceChildren();
           d.messages.forEach(appendMessage);
         }
+      } else if (d.type === "scout_log" && d.entry) {
+        if (!scoutLogs.some((e) => e.id === d.entry.id)) {
+          scoutLogs.push(d.entry);
+          if (scoutLogs.length > 300) scoutLogs.splice(0, scoutLogs.length - 300);
+          renderScoutLog();
+        }
       } else if (d.type === "scout_error") {
         showToast(d.message, "err");
       } else if (d.type === "history_cleared") {
         document.getElementById("scoutBox").replaceChildren();
         document.getElementById("scoutUnread").hidden = true;
         document.getElementById("scoutUnread").textContent = "";
+        scoutLogs = [];
+        renderScoutLog();
+        renderScoutDelegations([]);
         const box = document.getElementById("chatBox");
         if (box) box.innerHTML = "";
         const ch = document.getElementById("callHistoryList");

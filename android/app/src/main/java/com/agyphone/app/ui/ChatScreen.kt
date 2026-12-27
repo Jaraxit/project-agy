@@ -12,6 +12,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,6 +110,8 @@ import com.agyphone.app.data.ChatAttachment
 import com.agyphone.app.data.ChatMessage
 import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.PendingImage
+import com.agyphone.app.data.ScoutDelegation
+import com.agyphone.app.data.ScoutLogEntry
 import com.agyphone.app.data.ServerRuntimeSettings
 import com.agyphone.app.data.UpdateState
 import com.agyphone.app.data.UpdateStatus
@@ -140,6 +145,10 @@ fun ChatScreen(
     agentStatus: String,
     isDictating: Boolean,
     pendingImages: List<PendingImage> = emptyList(),
+    scoutLogs: List<ScoutLogEntry> = emptyList(),
+    scoutDelegations: List<ScoutDelegation> = emptyList(),
+    onDecideScoutDelegation: (String, Boolean) -> Unit = { _, _ -> },
+    onRefreshScoutLog: () -> Unit = {},
     needsCallReadinessFix: Boolean,
     updateState: UpdateState,
     onInstallUpdate: () -> Unit,
@@ -159,6 +168,12 @@ fun ChatScreen(
     val scout = selectedTarget == "agyscout"
     var inputText by remember(scout) { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showScoutLogDialog by remember { mutableStateOf(false) }
+    var showScoutRequestsDialog by remember { mutableStateOf(false) }
+    var scoutLogFilter by remember { mutableStateOf("all") }
+    val pendingDelegations = remember(scoutDelegations) {
+        scoutDelegations.filter { it.status == "pending" }
+    }
     val listState = rememberLazyListState()
     val visibleMessages = remember(messages, scout, runtimeSettings.agyDiveEnabled, runtimeSettings.agyQuickTaskEnabled) {
         messages.filter { msg ->
@@ -280,14 +295,73 @@ fun ChatScreen(
         )
 
         if (scout) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 val en = s.langCode == "en"
-                Text(if (en) "+ Long task" else "+ Долгая задача", color = targetAccent,
+                Text(if (en) "+ Task" else "+ Задача", color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable { inputText = "/task " + inputText.removePrefix("/task ") }.padding(vertical = 8.dp))
-                Text(if (en) "Tasks" else "Задачи", color = targetAccent,
+                Text(s.scoutDelegateChip, color = WarnAmber, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { inputText = "/delegate " + inputText.removePrefix("/delegate ") }.padding(vertical = 8.dp))
+                Text(s.scoutLogBtn, color = targetAccent, fontSize = 13.sp,
+                    modifier = Modifier.clickable {
+                        onRefreshScoutLog()
+                        showScoutLogDialog = true
+                    }.padding(vertical = 8.dp))
+                Text(
+                    s.scoutRequestsBtn(pendingDelegations.size),
+                    color = if (pendingDelegations.isNotEmpty()) WarnAmber else targetAccent,
+                    fontSize = 13.sp,
+                    fontWeight = if (pendingDelegations.isNotEmpty()) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.clickable {
+                        onRefreshScoutLog()
+                        showScoutRequestsDialog = true
+                    }.padding(vertical = 8.dp)
+                )
+                Text(if (en) "Tasks" else "Задачи", color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable { onSendMessage("/tasks") }.padding(vertical = 8.dp))
-                Text(if (en) "Stop by ID" else "Стоп по ID", color = targetAccent,
+                Text(if (en) "Stop ID" else "Стоп ID", color = targetAccent, fontSize = 13.sp,
                     modifier = Modifier.clickable { inputText = "/stop " }.padding(vertical = 8.dp))
+            }
+            val topPending = pendingDelegations.firstOrNull()
+            if (topPending != null) {
+                Surface(
+                    color = WarnAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .border(1.dp, WarnAmber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "${topPending.title} [${topPending.id}]",
+                            color = WarnAmber,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = topPending.prompt.take(180),
+                            color = TextPrimary,
+                            fontSize = 11.5.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onDecideScoutDelegation(topPending.id, true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color(0xFF041B0B)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(s.scoutApproveBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                onClick = { onDecideScoutDelegation(topPending.id, false) }
+                            ) {
+                                Text(s.scoutRejectBtn, color = HangupRed, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -747,6 +821,187 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
                     Text(s.cancelBtn, color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showScoutLogDialog) {
+        val en = s.langCode == "en"
+        val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+        val filteredLogs = remember(scoutLogs, scoutLogFilter) {
+            scoutLogs.filter { entry ->
+                when (scoutLogFilter) {
+                    "all" -> true
+                    "error" -> entry.kind == "error" || entry.status == "error"
+                    else -> entry.kind == scoutLogFilter
+                }
+            }.asReversed()
+        }
+        AlertDialog(
+            onDismissRequest = { showScoutLogDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text("${s.scoutLogTitle} (${scoutLogs.size})", color = TextPrimary, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val chips = listOf(
+                            "all" to (if (en) "All" else "Все"),
+                            "scan" to (if (en) "Scan" else "Сканы"),
+                            "model" to (if (en) "Model" else "Модель"),
+                            "task" to (if (en) "Task" else "Задачи"),
+                            "delegate" to (if (en) "Delegate" else "Делег."),
+                            "error" to (if (en) "Error" else "Ошибки")
+                        )
+                        chips.forEach { (key, label) ->
+                            val active = scoutLogFilter == key
+                            Surface(
+                                color = if (active) targetAccent.copy(alpha = 0.22f) else SurfaceDark,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .border(1.dp, if (active) targetAccent else BorderSubtle, RoundedCornerShape(999.dp))
+                                    .clickable { scoutLogFilter = key }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) TextPrimary else TextSecondary,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (filteredLogs.isEmpty()) {
+                        Text(s.scoutLogEmpty, color = TextSecondary, fontSize = 12.sp)
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().height(320.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filteredLogs.forEach { entry ->
+                                val tint = when {
+                                    entry.kind == "error" || entry.status == "error" -> HangupRed
+                                    entry.kind == "delegate" || entry.status == "pending" || entry.status == "warn" -> WarnAmber
+                                    else -> targetAccent
+                                }
+                                Surface(
+                                    color = SurfaceDark,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, tint.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(timeFmt.format(Date(entry.ts)), color = TextSecondary, fontSize = 10.sp)
+                                            Text(entry.kind.uppercase(), color = tint, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            if (entry.model.isNotBlank()) {
+                                                Text(entry.model, color = TextSecondary, fontSize = 10.sp)
+                                            }
+                                        }
+                                        Text(entry.summary, color = TextPrimary, fontSize = 12.sp)
+                                        if (entry.detail.isNotBlank()) {
+                                            Text(entry.detail, color = TextSecondary, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onRefreshScoutLog) {
+                    Text(s.retryBtn, color = targetAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScoutLogDialog = false }) {
+                    Text(s.closeBtn, color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showScoutRequestsDialog) {
+        val en = s.langCode == "en"
+        val ordered = remember(scoutDelegations) {
+            scoutDelegations.sortedWith(compareBy<ScoutDelegation> { if (it.status == "pending") 0 else 1 }.thenByDescending { it.updatedAt })
+        }
+        AlertDialog(
+            onDismissRequest = { showScoutRequestsDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text(s.scoutRequestsTitle, color = TextPrimary, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(s.scoutRequestsHint, color = TextSecondary, fontSize = 11.5.sp)
+                    if (ordered.isEmpty()) {
+                        Text(s.scoutRequestsEmpty, color = TextSecondary, fontSize = 12.sp)
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().height(320.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ordered.forEach { d ->
+                                val pending = d.status == "pending"
+                                val tint = when (d.status) {
+                                    "pending" -> WarnAmber
+                                    "error" -> HangupRed
+                                    "running", "done" -> CallGreen
+                                    else -> BorderSubtle
+                                }
+                                Surface(
+                                    color = SurfaceDark,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text("${d.title} · ${d.id}", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            when (d.status) {
+                                                "pending" -> if (en) "Awaiting approval" else "Ждёт разрешения"
+                                                "running" -> if (en) "Running…" else "Выполняется…"
+                                                "done" -> if (en) "Done" else "Готово"
+                                                "rejected" -> if (en) "Declined" else "Отклонено"
+                                                "error" -> if (en) "Error" else "Ошибка"
+                                                else -> d.status
+                                            },
+                                            color = tint,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        if (d.reason.isNotBlank()) {
+                                            Text(d.reason, color = TextSecondary, fontSize = 11.sp)
+                                        }
+                                        Text(d.prompt, color = TextPrimary, fontSize = 11.5.sp)
+                                        if (d.result.isNotBlank()) {
+                                            Text(d.result, color = TextSecondary, fontSize = 11.sp)
+                                        }
+                                        if (pending) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = { onDecideScoutDelegation(d.id, true) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color(0xFF041B0B)),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(s.scoutApproveBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                TextButton(onClick = { onDecideScoutDelegation(d.id, false) }) {
+                                                    Text(s.scoutRejectBtn, color = HangupRed, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showScoutRequestsDialog = false }) {
+                    Text(s.closeBtn, color = targetAccent)
                 }
             }
         )

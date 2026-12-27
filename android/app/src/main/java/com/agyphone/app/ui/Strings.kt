@@ -96,7 +96,17 @@ data class UiStrings(
     val retryBtn: String,
     val maxImagesToast: String,
     val multiImageFallback: (Int) -> String,
-    val stepsCountLabel: (Int) -> String
+    val stepsCountLabel: (Int) -> String,
+    val scoutLogBtn: String,
+    val scoutLogTitle: String,
+    val scoutLogEmpty: String,
+    val scoutRequestsBtn: (Int) -> String,
+    val scoutRequestsTitle: String,
+    val scoutRequestsHint: String,
+    val scoutRequestsEmpty: String,
+    val scoutApproveBtn: String,
+    val scoutRejectBtn: String,
+    val scoutDelegateChip: String
 )
 
 private val RU_STRINGS = UiStrings(
@@ -151,7 +161,7 @@ private val RU_STRINGS = UiStrings(
     themeStormSub = "чёрный · #7A14FF",
     iconTitle = "Иконка",
     iconNote = "Обновится на главном экране через пару секунд.",
-    footer = "AgyPhone 2.2.8 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.4.0beta2 · Project AGY / AGYstorm",
     connectingToast = "Подключаюсь к ПК...",
     invalidQrToast = "Неверный QR-код Project AGY",
     connectedFallback = "На связи",
@@ -199,7 +209,17 @@ private val RU_STRINGS = UiStrings(
     retryBtn = "Повторить",
     maxImagesToast = "Можно прикрепить не более 6 фото",
     multiImageFallback = { n -> "Посмотри эти $n изображения" },
-    stepsCountLabel = { n -> "$n шаг." }
+    stepsCountLabel = { n -> "$n шаг." },
+    scoutLogBtn = "Лог",
+    scoutLogTitle = "Лог действий AgyScout",
+    scoutLogEmpty = "Записей пока нет",
+    scoutRequestsBtn = { n -> if (n > 0) "Запросы ($n)" else "Запросы" },
+    scoutRequestsTitle = "Запросы в Antigravity",
+    scoutRequestsHint = "Задача запускается только после нажатия «Разрешить».",
+    scoutRequestsEmpty = "Нет запросов на делегирование",
+    scoutApproveBtn = "Разрешить",
+    scoutRejectBtn = "Отклонить",
+    scoutDelegateChip = "→ Antigravity"
 )
 
 private val EN_STRINGS = UiStrings(
@@ -254,7 +274,7 @@ private val EN_STRINGS = UiStrings(
     themeStormSub = "black · #7A14FF",
     iconTitle = "App icon",
     iconNote = "Updates on your launcher in a few seconds.",
-    footer = "AgyPhone 2.2.8 · Project AGY / AGYstorm",
+    footer = "AgyPhone 2.4.0beta2 · Project AGY / AGYstorm",
     connectingToast = "Connecting to PC...",
     invalidQrToast = "Invalid Project AGY QR code",
     connectedFallback = "Connected",
@@ -302,7 +322,17 @@ private val EN_STRINGS = UiStrings(
     retryBtn = "Retry",
     maxImagesToast = "Up to 6 photos per message",
     multiImageFallback = { n -> "Look at these $n images" },
-    stepsCountLabel = { n -> "$n steps" }
+    stepsCountLabel = { n -> "$n steps" },
+    scoutLogBtn = "Log",
+    scoutLogTitle = "AgyScout Activity Log",
+    scoutLogEmpty = "No actions recorded yet",
+    scoutRequestsBtn = { n -> if (n > 0) "Approvals ($n)" else "Approvals" },
+    scoutRequestsTitle = "Antigravity Requests",
+    scoutRequestsHint = "Runs only after you explicitly tap Approve.",
+    scoutRequestsEmpty = "No delegation requests",
+    scoutApproveBtn = "Approve",
+    scoutRejectBtn = "Decline",
+    scoutDelegateChip = "→ Antigravity"
 )
 
 fun stringsForLang(lang: String?): UiStrings =

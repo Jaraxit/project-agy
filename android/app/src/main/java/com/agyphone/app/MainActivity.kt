@@ -159,6 +159,8 @@ class MainActivity : ComponentActivity() {
                 val identity by BridgeRepository.identity.collectAsStateWithLifecycle()
                 val runtimeSettings by BridgeRepository.runtimeSettings.collectAsStateWithLifecycle()
                 val ttsReady by BridgeRepository.ttsReady.collectAsStateWithLifecycle()
+                val scoutLogs by BridgeRepository.scoutLogs.collectAsStateWithLifecycle()
+                val scoutDelegations by BridgeRepository.scoutDelegations.collectAsStateWithLifecycle()
                 val updateState by AppUpdater.state.collectAsStateWithLifecycle()
 
                 LaunchedEffect(connectionState, activeHost, settings.pairingToken) {
@@ -270,6 +272,14 @@ class MainActivity : ComponentActivity() {
                         } else agentStatus,
                         isDictating = isDictating,
                         pendingImages = if (settings.selectedTarget == "agyscout") emptyList() else pendingImages,
+                        scoutLogs = scoutLogs,
+                        scoutDelegations = scoutDelegations,
+                        onDecideScoutDelegation = { id, approve ->
+                            BridgeConnectionService.decideScoutDelegation(this, id, approve)
+                        },
+                        onRefreshScoutLog = {
+                            BridgeConnectionService.refreshScoutLog(this)
+                        },
                         needsCallReadinessFix = needsFix,
                         updateState = updateState,
                         onInstallUpdate = handleInstallUpdate,

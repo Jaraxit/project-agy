@@ -42,6 +42,12 @@ object BridgeRepository {
     private val _lastPollError = MutableStateFlow("")
     val lastPollError: StateFlow<String> = _lastPollError.asStateFlow()
 
+    private val _scoutLogs = MutableStateFlow<List<ScoutLogEntry>>(emptyList())
+    val scoutLogs: StateFlow<List<ScoutLogEntry>> = _scoutLogs.asStateFlow()
+
+    private val _scoutDelegations = MutableStateFlow<List<ScoutDelegation>>(emptyList())
+    val scoutDelegations: StateFlow<List<ScoutDelegation>> = _scoutDelegations.asStateFlow()
+
     @Volatile
     var isAppInForeground: Boolean = false
 
@@ -82,8 +88,25 @@ object BridgeRepository {
         _messages.update { current -> current.filterNot { it.actor == ActorId.AGYSCOUT } + list }
     }
 
+    fun setScoutLogs(list: List<ScoutLogEntry>) {
+        _scoutLogs.value = list.takeLast(300)
+    }
+
+    fun appendScoutLog(entry: ScoutLogEntry) {
+        _scoutLogs.update { cur ->
+            if (cur.any { it.id == entry.id }) cur
+            else (cur + entry).takeLast(300)
+        }
+    }
+
+    fun setScoutDelegations(list: List<ScoutDelegation>) {
+        _scoutDelegations.value = list
+    }
+
     fun clearHistory() {
         _messages.value = emptyList()
+        _scoutLogs.value = emptyList()
+        _scoutDelegations.value = emptyList()
         _streamingText.value = ""
         _agentStatus.value = ""
     }

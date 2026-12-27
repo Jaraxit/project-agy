@@ -317,7 +317,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.0beta1"
+    VERSION = "2.4.0beta2"
 
     def __init__(
         self,
@@ -406,8 +406,15 @@ class BridgeServer:
         )
         self.call_manager = self.calls
 
-        self.scout = AgyScout(data_dir, self._scout_config, self._scout_activity,
-                              self._scout_deliver, self._scout_status)
+        self.scout = AgyScout(
+            data_dir,
+            self._scout_config,
+            self._scout_activity,
+            self._scout_deliver,
+            self._scout_status,
+            on_log=self._scout_log,
+            delegate_fn=self._scout_delegate_to_antigravity,
+        )
         self.app = self._build_app()
 
     def _scout_config(self):
@@ -421,6 +428,8 @@ class BridgeServer:
             "deep": _cfg_get(self.config, "scout_deep_model", "scoutDeepModel", "gemini-helium-xhigh"),
             "high": not _cfg_get(self.config, "disable_xhigh", "disableXhigh", False)
                     and _cfg_get(self.config, "edition", default="agy") != "agystorm",
+            "activityLevel": _cfg_get(self.config, "scout_activity_level", "scoutActivityLevel", "medium") or "medium",
+            "monitoringPower": _cfg_get(self.config, "scout_monitoring_power", "scoutMonitoringPower", "medium") or "medium",
         }
 
     def _scout_activity(self):
@@ -436,6 +445,56 @@ class BridgeServer:
     def _scout_visible(self, client_type):
         return self._module_enabled("agyScout") and (
             client_type == "dashboard" or self._module_enabled("agyPhone"))
+
+    async def _scout_log(self, entry):
+        packet = {"type": "scout_log", "entry": entry}
+        for conn in list(self.clients.values()):
+            if self._scout_visible(conn.client_type):
+                await conn.send_json(packet)
+
+    async def _scout_delegate_to_antigravity(self, prompt: str, delegation_id: str, title: str) -> str:
+        """Execute an explicitly user-approved AgyScout proposal through Antigravity CLI."""
+        prev_actor = str(_cfg_get(self.config, "active_actor", "activeActor", "antigravity") or "antigravity")
+        prev_silent = bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))
+        self._set_identity(
+            actor="antigravity",
+            parent="agyscout",
+            silent=prev_silent,
+            state="thinking",
+            task=f"AgyScout [{delegation_id}]: {title[:60]}",
+            source="agyscout",
+        )
+        await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
+        delegated_prompt = (
+            f"[Delegated from AgyScout after EXPLICIT user approval · ID: {delegation_id}]\n"
+            f"Task: {title}\n\n{prompt}"
+        )
+        try:
+            job = run_agy_prompt(
+                prompt=delegated_prompt,
+                agy_path=str(_cfg_get(self.config, "agy_path", "agyPath", "")),
+                model=str(_cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low")),
+                agy_mode=str(_cfg_get(self.config, "agy_mode", "agyMode", "accept-edits")),
+                allow_pc_commands=bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)),
+                workspace_dir=str(_cfg_get(self.config, "workspace_dir", "workspaceDir", str(PROJECT_ROOT))),
+                is_voice_call=False,
+                conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
+                system_prompt_prefix=self._build_system_prompt(is_voice_call=False),
+                on_conversation_id=self._update_conversation_id,
+            )
+            result = await job.wait()
+            if result.exit_code and not (result.text or "").strip():
+                raise RuntimeError(f"agy exited with code {result.exit_code}")
+            return (result.text or "").strip() or "(empty response)"
+        finally:
+            self._set_identity(
+                actor=prev_actor,
+                parent=None,
+                silent=prev_silent,
+                state="idle",
+                task="",
+            )
+            await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
 
     async def _scout_status(self, status, *, sync=False):
         for conn in list(self.clients.values()):
@@ -589,6 +648,8 @@ class BridgeServer:
             "diveDeepModel": _cfg_get(self.config, "dive_deep_model", "diveDeepModel", ""),
             "scoutModel": _cfg_get(self.config, "scout_model", "scoutModel", "gemini-helium-low"),
             "scoutDeepModel": _cfg_get(self.config, "scout_deep_model", "scoutDeepModel", "gemini-helium-xhigh"),
+            "scoutActivityLevel": _cfg_get(self.config, "scout_activity_level", "scoutActivityLevel", "medium") or "medium",
+            "scoutMonitoringPower": _cfg_get(self.config, "scout_monitoring_power", "scoutMonitoringPower", "medium") or "medium",
             "callModel": _cfg_get(self.config, "call_model", "callModel", ""),
             "chatModel": _cfg_get(self.config, "chat_model", "chatModel", "gemini-helium-low"),
             "voiceModel": _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low"),
@@ -1640,6 +1701,8 @@ class BridgeServer:
             ("diveDeepModel", "dive_deep_model"),
             ("scoutModel", "scout_model"),
             ("scoutDeepModel", "scout_deep_model"),
+            ("scoutActivityLevel", "scout_activity_level"),
+            ("scoutMonitoringPower", "scout_monitoring_power"),
             ("callModel", "call_model"),
             ("fallbackModel", "fallback_model"),
             ("chatModel", "chat_model"),
@@ -1661,6 +1724,11 @@ class BridgeServer:
             if isinstance(val, str):
                 if snake.endswith("_model") and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", val.strip()):
                     continue
+                if snake in ("scout_activity_level", "scout_monitoring_power"):
+                    norm = val.strip().lower()
+                    if norm not in ("low", "medium", "high"):
+                        continue
+                    val = norm
                 _cfg_set(self.config, snake, val.strip(), camel)
                 changed_keys.add(snake)
 
@@ -1782,6 +1850,26 @@ class BridgeServer:
             except Exception:
                 pass
 
+        if "scout_activity_level" in changed_keys or "scout_monitoring_power" in changed_keys:
+            try:
+                scan_s = self.scout._monitoring_profile()["scanSeconds"]
+                self.scout.next_scan = min(self.scout.next_scan, time.time() + scan_s) if self.scout.next_scan else 0
+                self.scout.wake.set()
+                act_lvl = self.scout._activity_level()
+                mon_lvl = self.scout._monitoring_power()
+                loop = self._loop
+                if loop is not None and not loop.is_closed() and loop.is_running():
+                    loop.create_task(
+                        self.scout.record_log(
+                            "lifecycle",
+                            f"Levels updated: activity={act_lvl}, monitoring={mon_lvl}",
+                            status="info",
+                        )
+                    )
+                    loop.create_task(self._scout_status(self.scout.status()))
+            except Exception:
+                pass
+
         return self._config_summary()
 
     # -------- Starlette Routes --------
@@ -1797,6 +1885,9 @@ class BridgeServer:
             Route("/api/apk/info", self._route_apk_info, methods=["GET"]),
             Route("/api/history", self._route_history, methods=["GET"]),
             Route("/api/history/clear", self._route_history_clear, methods=["POST"]),
+            Route("/api/scout/log", self._route_scout_log, methods=["GET"]),
+            Route("/api/scout/delegations/{delegation_id}/approve", self._route_scout_delegation_approve, methods=["POST"]),
+            Route("/api/scout/delegations/{delegation_id}/reject", self._route_scout_delegation_reject, methods=["POST"]),
             Route("/api/agy-models", self._route_agy_models, methods=["GET"]),
             Route("/api/modules", self._route_modules_get, methods=["GET"]),
             Route("/api/modules", self._route_modules_post, methods=["POST"]),
@@ -1897,6 +1988,44 @@ class BridgeServer:
             '</svg>'
         )
         return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
+
+    async def _route_scout_log(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        try:
+            limit = int(request.query_params.get("limit") or 120)
+        except ValueError:
+            limit = 120
+        return JSONResponse(
+            {
+                "ok": True,
+                "enabled": self._module_enabled("agyScout"),
+                "logs": self.scout.get_logs(limit),
+                "delegations": self.scout.get_delegations(),
+                "pendingDelegations": self.scout.pending_delegation_count(),
+                "status": self.scout.status(),
+            }
+        )
+
+    async def _route_scout_delegation_approve(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not self._module_enabled("agyScout"):
+            return JSONResponse({"ok": False, "error": "AgyScout disabled"}, status_code=403)
+        did = str(request.path_params.get("delegation_id") or "").strip()
+        body = await self._json_body(request)
+        by = str(body.get("by") or "api")[:40]
+        res = await self.scout.approve_delegation(did, approved_by=by)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+    async def _route_scout_delegation_reject(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        did = str(request.path_params.get("delegation_id") or "").strip()
+        body = await self._json_body(request)
+        by = str(body.get("by") or "api")[:40]
+        res = await self.scout.reject_delegation(did, rejected_by=by)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
     async def _route_test_chain(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -3220,6 +3349,21 @@ class BridgeServer:
             if mtype == "chat_send":
                 await self.scout.submit(str(data.get("text") or ""), bool(data.get("fromVoice")))
                 return
+        if mtype == "scout_delegation_decision":
+            if not self._scout_visible(conn.client_type):
+                await conn.send_json({"type": "scout_error", "message": "AgyScout disabled"})
+                return
+            did = str(data.get("id") or "").strip()
+            decision = str(data.get("decision") or "").strip().lower()
+            if decision == "approve":
+                res = await self.scout.approve_delegation(did, approved_by=conn.client_type)
+            elif decision == "reject":
+                res = await self.scout.reject_delegation(did, rejected_by=conn.client_type)
+            else:
+                res = {"ok": False, "error": "Invalid decision"}
+            if not res.get("ok"):
+                await conn.send_json({"type": "scout_error", "message": str(res.get("error") or "Error")})
+            return
         if mtype == "ping":
             await conn.send_json({"type": "pong", "ts": _now_ms()})
         elif mtype == "pong":

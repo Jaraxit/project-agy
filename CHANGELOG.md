@@ -4,6 +4,31 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.0beta2] - 2026-12-27
+
+### Added — AgyScout Action Log & Explicit-Approval Delegation to Antigravity
+- **Persistent, Live-Streaming AgyScout Audit Log (`bridge/scout.py`, `bridge/server.py`, `AgyHub`, `AgyPhone`):**
+  - Records every `lifecycle`, `scan` (repo, commit SHAs/titles, issue/PR refs, latency, or HTTP error), `context`, `model` (pass, escalation, elapsed ms, failures), `reply`, `skip`, `task`, `chat`, `error`, and `delegate` event in `data/scout.json` (`auditLog`, capped at 300 entries, every text field redacted through `excerpt()`).
+  - Streams live entries over WebSocket (`scout_log`) and exposes authenticated `GET /api/scout/log?limit=200`.
+  - Added filterable **Activity Log** cards/dialogs in both **AgyHub** (`#tab-scout` → `Лог действий AgyScout`) and **AgyPhone** (`Лог` / `Log` button with category chips: `All`, `Scan`, `Model`, `Task`, `Delegate`, `Error`).
+- **Explicit User-Permission-Gated Delegation (`AgyScout` → `Antigravity`):**
+  - `AgyScout` itself stays strictly in `--sandbox --mode plan` (`allow_pc_commands=False`) and can **never** run Antigravity automatically.
+  - Model `delegateProposal` JSON suggestions or user `/delegate <task>` commands create a `pending` request (`data/scout.json` → `delegations`, max 5 pending) and send an urgent notification to AgyHub & AgyPhone.
+  - Added `Approve` / `Decline` controls in **AgyHub** (side card + amber tab badge) and **AgyPhone** (inline top banner + `Approvals (N)` dialog), chat commands `/approve <id>`, `/reject <id>`, `/log`, `/delegate <task>`, WS `scout_delegation_decision`, and REST `POST /api/scout/delegations/{id}/approve|reject`.
+  - Atomic `pending → running` transition prevents double-dispatch; declining never executes anything; runs approved tasks via `run_agy_prompt` respecting `allowPcCommands`, `agyMode`, `chatModel`, and `workspaceDir`.
+- **Independent AgyScout Activity & Monitoring Power Levels (`core/config.py`, `bridge/scout.py`, `bridge/server.py`, `AgyHub`):**
+  - **Message Activity (`scoutActivityLevel`)** — `low` (`Quiet`, ≤ 2 h), `medium` (`Balanced`, ≤ 30 min), `high` (`Active`, ≤ 10 min). Controls how often Scout messages the user proactively (suppressed findings still get recorded in the Activity Log).
+  - **Monitoring Power (`scoutMonitoringPower`)** — `low` (`Eco`: 15 min scan / 15 min analysis / 3 h deep cooldown), `medium` (`Standard`: 5 min / 5 min / 1 h), `high` (`Max`: 1 min / 2 min / 20 min). Controls how aggressively Scout actually scans GitHub, runs background analysis, escalates, and steps tasks.
+  - Exposed as two 3-way segmented controls in **AgyHub → AgyScout** with a dynamic GitHub interval badge (`15 min` / `5 min` / `1 min`) and live hot-apply.
+
+### Fixed — AgyScout Baseline Audit (`2.4.0beta1` Follow-Up)
+- Added `core.ssl_utils.get_ssl_context()` (`certifi`) to `github_snapshot()`.
+- Added empty-`repo` guard (`"No repo"`) so unconfigured repos skip gracefully instead of throwing `ValueError` every 5 minutes.
+- Persisted `data/scout.json` immediately on `scan()` (`self.save()`).
+- Stopped `AgyScout.close()` from writing spurious `"AgyScout stopped"` logs when Scout was never started.
+- Added an actionable HTTP `401`/`404` hint in the Activity Log when a private repo lacks GitHub access.
+- Updated **AgyPhone** to **`2.4.0beta2` (`versionCode = 24`)** and fixed stale `2.2.8` settings footer string.
+
 ## [2.4.0beta1] - 2026-12-27
 
 - AgyHub now shows all five modules in one row with a shorter Scout description. The desktop app bypasses the HTTP cache so upgrades load the current interface.

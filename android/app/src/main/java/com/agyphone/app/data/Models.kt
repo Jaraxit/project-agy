@@ -198,8 +198,33 @@ data class ServerRuntimeSettings(
     val agyPhoneEnabled: Boolean = true,
     val agyConsoleEnabled: Boolean = true,
     val scoutBusy: Boolean = false,
+    val scoutPendingDelegations: Int = 0,
     val agyScoutEnabled: Boolean = false,
     val agyQuickTaskEnabled: Boolean = true
+)
+
+data class ScoutLogEntry(
+    val id: String,
+    val ts: Long,
+    val kind: String,
+    val status: String,
+    val summary: String,
+    val detail: String = "",
+    val target: String = "",
+    val model: String = ""
+)
+
+data class ScoutDelegation(
+    val id: String,
+    val title: String,
+    val prompt: String,
+    val reason: String = "",
+    val source: String = "scout",
+    val status: String = "pending",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val decidedBy: String = "",
+    val result: String = ""
 )
 
 data class VoiceOption(
