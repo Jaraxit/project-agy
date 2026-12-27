@@ -27,7 +27,8 @@
       agy_models: "Модели агентов",
       scout_task: "Долгая задача", scout_tasks: "Активные поручения",
       scout_ph: "Спроси или дай поручение…",
-      scout_desc: "Фоновый анализ. Отправляет выбранной модели выдержки текстовых команд AGY и заголовки GitHub, включая приватные.",
+      scout_desc: "Фоновый анализ AGY и GitHub",
+      scout_privacy: "Отправляет выбранной модели выдержки текстовых команд AGY и заголовки GitHub, включая приватные.",
       scout_help: "Выбери «Долгая задача», чтобы следить за изменениями или продолжать анализ после перезапуска AGY. Пример — сообщи, когда закроют issue #12. Для паузы выключи модуль.",
       kpi_modules: "Модули",
       kpi_mcp: "MCP-инструменты",
@@ -214,7 +215,8 @@
       agy_models: "Agent models",
       scout_task: "Long task", scout_tasks: "Active tasks",
       scout_ph: "Ask or assign a task…",
-      scout_desc: "Background analysis. Sends AGY text command excerpts and GitHub titles, including private ones, to the selected model.",
+      scout_desc: "Background AGY and GitHub analysis",
+      scout_privacy: "Sends AGY text command excerpts and GitHub titles, including private ones, to the selected model.",
       scout_help: "Choose Long task to track changes or continue analysis after AGY restarts. For example, tell me when issue #12 closes. Disable the module to pause.",
       kpi_modules: "Modules",
       kpi_mcp: "MCP Tools",
@@ -1735,15 +1737,14 @@
     ];
     el.innerHTML = defs.map(([k, title, desc]) => {
       const on = _modState.modules[k] !== false;
-      return `<label class="mod-card${on ? " enabled" : ""}">` +
-        `<div class="mod-card-left">` +
-          `<div class="mod-icon">${MOD_ICONS[k] || ""}</div>` +
-          `<div>` +
-            `<div class="mod-title-row"><strong>${esc(title)}</strong><span class="mod-state">${esc(on ? t("mod_on") : t("mod_off"))}</span></div>` +
-            `<div class="mod-desc">${esc(desc)}</div>` +
-          `</div>` +
-        `</div>` +
-        `<input class="switch" type="checkbox" ${on ? "checked" : ""} onchange="toggleModule('${k}', this.checked)" />` +
+      const hint = k === "agyScout" ? esc(t("scout_privacy")) : "";
+      return `<label class="mod-card${on ? " enabled" : ""}"${hint ? ` title="${hint}"` : ""}>` +
+        `<span class="mod-icon" aria-hidden="true">${MOD_ICONS[k] || ""}</span>` +
+        `<span class="mod-state">${esc(on ? t("mod_on") : t("mod_off"))}</span>` +
+        `<input class="switch sm" type="checkbox" aria-label="${esc(title)}"` +
+        `${hint ? ` aria-description="${hint}"` : ""} ${on ? "checked" : ""} onchange="toggleModule('${k}', this.checked)" />` +
+        `<span class="mod-title-row"><strong>${esc(title)}</strong></span>` +
+        `<span class="mod-desc">${esc(desc)}</span>` +
         `</label>`;
     }).join("");
   }

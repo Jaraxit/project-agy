@@ -6,6 +6,10 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 
+// AgyHub serves local UI assets at stable URLs across upgrades.
+// Avoid restoring an earlier release from Chromium's HTTP cache.
+app.commandLine.appendSwitch("disable-http-cache");
+
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 const CONFIG_PATH = path.join(PROJECT_ROOT, "data", "config.json");
 const START_VBS = path.join(PROJECT_ROOT, "Start Project AGY.vbs");
@@ -216,7 +220,7 @@ async function createMainWindow() {
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
     if (input.key === "F5" || (input.control && input.key.toLowerCase() === "r")) {
-      mainWindow.reload();
+      mainWindow.webContents.reloadIgnoringCache();
       event.preventDefault();
     } else if (input.key === "F12") {
       mainWindow.webContents.toggleDevTools();
