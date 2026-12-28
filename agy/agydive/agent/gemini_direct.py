@@ -23,14 +23,16 @@ class GeminiDirectClient:
         self,
         *,
         api_key: str | None = None,
-        model: str = "gemini-2.5-flash-lite",
-        max_output_tokens: int = 256,
+        model: str = "gemini-3.5-flash-lite",
+        max_output_tokens: int = 2048,
         temperature: float = 0.1,
+        thinking_level: str | None = "low",
     ) -> None:
         self._api_key = get_gemini_api_key(api_key)
         self.model = model
         self.max_output_tokens = int(max_output_tokens)
         self.temperature = float(temperature)
+        self.thinking_level = thinking_level
         self.needs_system_prompt = True
 
         self._lock = threading.RLock()
@@ -55,7 +57,10 @@ class GeminiDirectClient:
             from google.genai import types
 
             self._types = types
-            self._client = genai.Client(api_key=self._api_key)
+            self._client = genai.Client(
+                api_key=self._api_key,
+                http_options=types.HttpOptions(timeout=15000),
+            )
 
     def set_model(self, model_id: str) -> None:
         with self._lock:
@@ -123,12 +128,12 @@ class GeminiDirectClient:
                 "temperature": self.temperature,
                 "max_output_tokens": self.max_output_tokens,
             }
-            try:
-                cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-                config = types.GenerateContentConfig(**cfg_kwargs)
-            except Exception:
-                cfg_kwargs.pop("thinking_config", None)
-                config = types.GenerateContentConfig(**cfg_kwargs)
+            if self.thinking_level and ("gemini-3" in use_model.lower()):
+                try:
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=self.thinking_level)
+                except Exception:
+                    pass
+            config = types.GenerateContentConfig(**cfg_kwargs)
 
             t0 = time.perf_counter()
             first_ts: float | None = None

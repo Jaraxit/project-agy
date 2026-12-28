@@ -101,12 +101,12 @@ class DiveConfig:
     agy_path: str = field(default_factory=find_default_agy_path)
     acp_cwd: str = field(default_factory=default_runtime_dir)
     session_rotate_turns: int = 30
-    session_max_images: int = 12
-    acp_timeout_s: float = 20.0
+    session_max_images: int = 10
+    acp_timeout_s: float = 10.0
     escalation_timeout_s: float = 60.0
 
     direct_gemini: bool = False
-    direct_gemini_model: str = "gemini-2.5-flash-lite"
+    direct_gemini_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str | None = field(default=None, repr=False)
 
     overlay_enabled: bool = True
@@ -128,8 +128,8 @@ class DiveConfig:
     trace_logs: bool = True
     move_threshold_px: int = 14
     esc_stops: bool = True
-    cursor_glide_ms: int = 40
-    settle_delay_ms: int = 55
+    cursor_glide_ms: int = 25
+    settle_delay_ms: int = 35
     extra_system_prompt: str = ""
     hotkey_toggle: str = "ctrl+alt+space"
 

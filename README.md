@@ -31,7 +31,7 @@
 
 ---
 
-> **Project AGY v2.4.0** · **112 bug fixes** across AgyPhone, AgyHub, AgyConsole, AgyDive, Nevada, AgyScout, and MCP tools (full list in [CHANGELOG.md](CHANGELOG.md) and [Release Notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.0)), **Antigravity Limits** card in AgyPhone (`GET /api/limits`), faster AgyDive keyboard & UIA workflows, full multi-line thinking in AgyConsole, and optional [Gemini Web](#en-geminiweb) (MIT, off by default, pure Vanilla UI).
+> **Project AGY v2.4.1** · Faster, steadier **AgyDive** universal engine (**−19.5% in-game / −23.8% wall time** vs clean `v2.4.0` in back-to-back A/B: `244.22 s` vs `303.52 s` on 30 checks, `3` vs `8` stalls, `60` vs `71` steps), instant `TYPECHK` (`minimal=True`, `41–48 ms`, zero double-typing), UIA DOM fast-bail + request-ID cooldown, `CLICK_TEXT` / `SCROLL_TO` macros (UIA + warm WinRT OCR), `;`-chained DSL support, capped `WATCH`/`DONE` loops (`14.59 s` post-win tail vs `62.75 s`), fast ACP session rotation on timeout, updated `gemini_direct.py` (`thinking_level="low"`), and safe mocked unit tests. *(AgyPhone remains `2.4.0`, `versionCode=27` — unchanged.)* Full details in [CHANGELOG.md](CHANGELOG.md) and [Release Notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.1).
 
 <a name="en-geminiweb"></a>
 ## Gemini Web (Optional · MIT)
@@ -268,7 +268,7 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 
 | Folder | Description |
 |---|---|
-| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.0`, including `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.1`, including `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Unified **AgyPhone 2.4.0** (`versionCode=27`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
@@ -334,7 +334,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 ---
 
-> **Project AGY v2.4.0** · **112 исправленных багов** во всех модулях: AgyPhone, AgyHub, AgyConsole, AgyDive, Nevada, AgyScout и MCP (подробный список в [CHANGELOG.md](CHANGELOG.md) и [описании релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.0)), карточка **«Лимиты Antigravity»** в AgyPhone (`GET /api/limits`), ускоренный AgyDive, полный многострочный вывод мыслей в AgyConsole и опциональный [Gemini Web](#ru-geminiweb) (MIT, по умолчанию выключен, чистый Vanilla UI).
+> **Project AGY v2.4.1** · Ускоренный и стабильный универсальный движок **AgyDive** (**−19.5% игрового / −23.8% общего времени** против чистой `v2.4.0` в прямом A/B: `244.22 s` против `303.52 s` на 30 проверках, `3` вместо `8` зависаний, `60` вместо `71` шага), мгновенная проверка печати `TYPECHK` (`minimal=True`, `41–48 ms`, ноль двойного ввода), защита UIA от подвисаний на тяжёлых сайтах, макросы `CLICK_TEXT` / `SCROLL_TO` (UIA + кэшированный WinRT OCR), `;`-цепочки в DSL, жёсткие лимиты `WATCH`/`DONE` (хвост после победы `14.59 s` вместо `62.75 s`), быстрый `rotate_session()` при таймауте ACP, исправленный `gemini_direct.py` (`thinking_level="low"`) и безопасные юнит-тесты без запуска Настроек Windows. *(AgyPhone остался `2.4.0`, `versionCode=27` — APK не менялся.)* Подробности в [CHANGELOG.md](CHANGELOG.md) и [описании релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.1).
 
 <a name="ru-geminiweb"></a>
 ## Gemini Web (Опционально · MIT)
@@ -571,7 +571,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 | Папка | Описание |
 |---|---|
-| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.0`, включая `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.1`, включая `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Единый клиент **AgyPhone 2.4.0** (`versionCode=27`) на Kotlin и Jetpack Compose. |
 | `agy-console/` | Опциональный sidecar-плагин **AgyConsole** (бывший `Pulse Console`). |
 | `docs/assets/` | Изолированные скриншоты, анимированные GIF-демонстрации и превью иконок. |

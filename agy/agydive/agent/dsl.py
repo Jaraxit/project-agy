@@ -41,6 +41,9 @@ _KNOWN_VERBS: frozenset[str] = frozenset(
         "INFINITY",
         "PATH",
         "SCROLL",
+        "SCROLL_TO",
+        "CLICK_TEXT",
+        "WEB_SEARCH",
         "TYPE",
         "KEY",
         "ZOOM",
@@ -119,25 +122,40 @@ def _tokenize_coord_args(rest: str) -> list[str]:
 
 
 def _split_inline_pipe_segments(line: str) -> list[str]:
-    """Split echoed inline `|` DSL lines (e.g. `SAY ... | DONE`) into individual lines.
+    """Split echoed inline `|` or `;` DSL lines (e.g. `KEY ctrl+b; DCLICK 330 407`) into individual lines.
 
-    Never splits `TYPE ...` or `LAUNCH ...` so literal pipes in typed text or
-    `LAUNCH target | args` remain completely intact.
+    Never splits `TYPE ...` or `LAUNCH ...` (nor `SAY`/`ASK` for `;`) so literal delimiters
+    in typed text, spoken text, or `LAUNCH target | args` remain completely intact.
     """
     stripped = line.strip()
-    if not stripped or "|" not in stripped:
+    if not stripped or ("|" not in stripped and ";" not in stripped):
         return [line]
     m_head = _VERB_RE.match(stripped)
-    if m_head and m_head.group(1).upper() in ("TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH"):
+    head_tok = m_head.group(1).upper() if m_head else ""
+    if head_tok in ("TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "CLICK_TEXT", "SCROLL_TO"):
         return [line]
 
-    raw_parts = line.split("|")
-    segments: list[str] = [raw_parts[0]]
-    for part in raw_parts[1:]:
-        if _INLINE_PIPE_VERB_RE.match(part):
-            segments.append(part.strip())
-        else:
-            segments[-1] = segments[-1] + "|" + part
+    def _split_delim(chunk: str, delim: str) -> list[str]:
+        if delim not in chunk:
+            return [chunk]
+        mc = _VERB_RE.match(chunk.strip())
+        ct = mc.group(1).upper() if mc else ""
+        if ct in ("TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "CLICK_TEXT", "SCROLL_TO"):
+            return [chunk]
+        if delim == ";" and ct in ("SAY", "ASK"):
+            return [chunk]
+        raw_parts = chunk.split(delim)
+        segs: list[str] = [raw_parts[0]]
+        for part in raw_parts[1:]:
+            if _INLINE_PIPE_VERB_RE.match(part):
+                segs.append(part.strip())
+            else:
+                segs[-1] = segs[-1] + delim + part
+        return segs
+
+    segments: list[str] = []
+    for p in _split_delim(line, "|"):
+        segments.extend(_split_delim(p, ";"))
     return [s for s in segments if s.strip() and not (_is_meta_leak_line(s) and s.strip().upper().rstrip(".") != "DONE")]
 
 
@@ -423,6 +441,44 @@ def parse_dsl_line(
             turn_id=turn_id,
             coord_mode=coord_mode,
         )
+
+    if verb == "CLICK_TEXT":
+        txt = rest.strip()
+        if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
+            txt = txt[1:-1].strip()
+        if not txt:
+            return None
+        return DslAction(verb="CLICK_TEXT", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
+
+    if verb == "SCROLL_TO":
+        if not rest.strip():
+            return None
+        m_xy = re.match(r"^\s*\(?\s*(?:x=)?(\d+)[\s,;]+(?:y=)?(\d+)\)?\s+(.+)$", rest, re.I)
+        if m_xy:
+            sx = _clamp_coord(int(m_xy.group(1)), coord_mode)
+            sy = _clamp_coord(int(m_xy.group(2)), coord_mode)
+            txt = m_xy.group(3).strip()
+            if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
+                txt = txt[1:-1].strip()
+            if not txt:
+                return None
+            return DslAction(
+                verb="SCROLL_TO", x=sx, y=sy, text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode
+            )
+        txt = rest.strip()
+        if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
+            txt = txt[1:-1].strip()
+        if not txt:
+            return None
+        return DslAction(verb="SCROLL_TO", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
+
+    if verb == "WEB_SEARCH":
+        txt = rest.strip()
+        if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
+            txt = txt[1:-1].strip()
+        if not txt:
+            return None
+        return DslAction(verb="WEB_SEARCH", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
 
     if verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK"):
         if len(parts) < 2:

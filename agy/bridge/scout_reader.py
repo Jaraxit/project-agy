@@ -906,7 +906,7 @@ def _web_read(req: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "url": url, "error": why}
     max_chars = max(200, min(MAX_TEXT_BYTES, int(req.get("maxChars") or 8000)))
     try:
-        r = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-ScoutReader/2.4.0"})
+        r = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-ScoutReader/2.4.1"})
         opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=get_ssl_context()),
             _SafePublicRedirect(max_hops=5),

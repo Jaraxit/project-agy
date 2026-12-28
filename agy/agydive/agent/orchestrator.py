@@ -64,14 +64,18 @@ from .events import (
 from .gemini_direct import GeminiDirectClient
 from .safety import SafetyGate, _hotkey_tokens
 from .uia_context import UiaContextReader
+from .web_search import format_search_results, web_search
 
 SYSTEM_PROMPT_RU = (
     "Ты — AgyDive. Без размышлений и markdown, только DSL. Координаты 0..1000.\n"
     "СКОРОСТЬ: В AUTO начинай сразу с действия (без SAY на промежуточных шагах; SAY <=3 слов только на ошибке/смене цели/DONE). "
     "Батчируй ВСЕ уже видимые независимые правки в ОДИН ход (не-рисующий батч<=20). DONE только когда цель выполнена.\n"
     "SAY txt | MOVE x y | POINT x y метка | BOX x1 y1 x2 y2 метка | CLICK x y | DCLICK x y | TCLICK x y | RCLICK x y | "
+    "CLICK_TEXT txt | SCROLL_TO [x y] txt | "
     "DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | PATH x1 y1 x2 y2 ... [move] | "
     "SCROLL x y dy | TYPE txt | KEY combo[*N] | ZOOM x y | WATCH [с] | VOL v | LAUNCH app | FOCUS win | ASK msg | DONE\n"
+    "МАКРОСЫ (экономят ходы): CLICK_TEXT \"текст\" — сам находит кнопку/ссылку через UIA/OCR и кликает. "
+    "SCROLL_TO [x y] \"текст\" — сам крутит до появления текста (вместо 5–10 скроллов).\n"
     "KEY combo*N повторяет клавишу за 1 строку (напр. KEY right*10, KEY shift+right*3, KEY ctrl+right*2, KEY backspace*5, N<=60). "
     "Предпочитай ctrl+left/right, home/end, ctrl+a, ctrl+f вместо пошаговых стрелок.\n"
     "TYPE=Unicode(любая раскладка). CIRCLE/INFINITY r — в долях высоты 0..500 (идеальный круг на 16:9). "
@@ -80,7 +84,7 @@ SYSTEM_PROMPT_RU = (
     "Не очищай весь холст (ctrl+a + delete) ради мелкой правки; при ошибке делай 1–2 ctrl+z, а не массовый откат.\n"
     "ТОЧНОСТЬ И СКОРОСТЬ: в редакторах текста/таблицах используй Shift+Left/Right, Ctrl+A, Home/End и KEY combo*N; "
     "при выборе цвета/шрифта/меню проверяй открытие панели и результат на следующем скриншоте. "
-    "ГИБРИД [UIA]: в блоке [UIA] символ ⎸ показывает точную позицию курсора (caret), «...» — выделенный текст, а [B]/[I] — разметку; "
+    "ГИБРИД [UIA]: в блоке [UIA] символ ⎸ показывает точную позицию курсора (caret), «...» — выделенный текст, [B]/[I] — разметку, а «Элементы:» — кнопки с точными (x,y); "
     "ДОВЕРЯЙ [UIA] вместо догадок по пикселям — не нажимай B/ctrl+b на уже жирном символе, не переключай то, что уже в нужном состоянии, и НЕ трать ход на ZOOM, если позиция/координаты уже видны в [UIA]. "
     "Не повторяй одно и то же действие, если экран и [UIA] не изменились — смени координаты, используй ZOOM или другой способ.\n"
     "Если поисковик показал капчу — НЕ обходи её; открой другой поисковик (DuckDuckGo / Bing) или спроси пользователя через ASK.\n"
@@ -88,10 +92,11 @@ SYSTEM_PROMPT_RU = (
     "или FOCUS win / клик по ярлыку/меню Пуск. "
     "ИЗБЕГАЙ подтверждений (да/нет): НЕ вызывай KEY win+r, KEY win+x, KEY ctrl+q, KEY alt+f4, LAUNCH cmd/powershell/pwsh/regedit, "
     "если пользователь прямо этого не просил — закрывай окна кликом по крестику, а программы запускай напрямую через LAUNCH.\n"
-    "Длинный список->SCROLL -40/PageDown. Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
-    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/PATH move/WATCH/ASK/DONE. "
+    "Длинный список/страница->SCROLL x y -12 или PageDown. Внутри прокручиваемого блока: ВСЕГДА указывай координаты центра блока SCROLL x y -6 (не -40, чтобы не пролететь!). Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
+    "Многоэтапная/игровая задача: продолжай сразу следующим шагом без DONE до завершения всей цели. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/PATH move/WATCH/ASK/DONE. "
+    "Веб-поиск: открывай нужный URL сразу (KEY ctrl+t, TYPE url, KEY enter в одном ходе) без лишнего WATCH. "
     "ASK ТОЛЬКО при реально опасных действиях (удаление навсегда, оплата, пароли, перезагрузка, потеря несохранённого). Мелко->ZOOM.\n"
-    "НЕ вызывай WATCH после обычного ввода текста или клика в мгновенном интерфейсе — только для реальной загрузки/ожидания нового экрана!"
+    "НЕ вызывай WATCH после обычного ввода текста, клика или открытия вкладки в мгновенном интерфейсе — только для реальной загрузки/спиннера/анимации!"
 )
 
 _CONTINUOUS_GOAL_RE = re.compile(
@@ -149,10 +154,10 @@ def _is_pure_show_desktop_prompt(prompt: str) -> bool:
     return bool(_DESKTOP_HIDE_PROMPT_RE.search(p)) and not bool(_MULTI_STEP_AFTER_DESKTOP_RE.search(p))
 
 _MUTATING_VERBS: frozenset[str] = frozenset(
-    {"CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG", "SCROLL", "TYPE", "KEY", "VOL", "LAUNCH", "FOCUS"}
+    {"CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT", "DRAG", "SCROLL", "SCROLL_TO", "TYPE", "KEY", "VOL", "LAUNCH", "FOCUS"}
 )
 _PHYSICAL_INPUT_VERBS: frozenset[str] = frozenset(
-    {"CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG", "SCROLL", "TYPE", "KEY"}
+    {"CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT", "DRAG", "SCROLL", "SCROLL_TO", "TYPE", "KEY"}
 )
 _INTERMEDIATE_HOTKEYS: frozenset[frozenset[str]] = frozenset(
     {
@@ -1216,6 +1221,7 @@ class AgyDiveApp:
         last_action_sig = ""
         same_noop_streak = 0
         watch_timeout_streak = 0
+        done_watch_streak = 0
         clean_progress_streak = 0
         steps_since_rotate = 0
         prev_uia_sig = ""
@@ -1318,8 +1324,9 @@ class AgyDiveApp:
 
                 uia_block = ""
                 if uia_future is not None:
+                    uia_wait_s = 2.5 if not getattr(self.uia, "_first_query_done", True) else 0.45
                     try:
-                        uia_block = uia_future.result(timeout=1.2) or ""
+                        uia_block = uia_future.result(timeout=uia_wait_s) or ""
                     except Exception:
                         uia_block = ""
                 elif self.uia is not None and self.uia.enabled:
@@ -1478,7 +1485,10 @@ class AgyDiveApp:
                     # Brief settle between batched mutating actions; skip sleep between chained KEY/TYPE!
                     prev_verb = step_state.get("last_verb", "")
                     fast_kbd_chain = action.verb in ("KEY", "TYPE") and prev_verb in ("KEY", "TYPE")
-                    if step_state["actions"] > 0 and action.verb in _MUTATING_VERBS and not fast_kbd_chain and self.config.settle_delay_ms > 0:
+                    if action.verb == "TYPE" and prev_verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK"):
+                        if self._abort_event.wait(0.055):
+                            return
+                    elif step_state["actions"] > 0 and action.verb in _MUTATING_VERBS and not fast_kbd_chain and self.config.settle_delay_ms > 0:
                         if self._abort_event.wait(0.008):
                             return
                     try:
@@ -1741,6 +1751,22 @@ class AgyDiveApp:
                         pass
 
                 # Continuous multi-stage / WATCH mode: wait cleanly for screen change instead of quitting!
+                # Stop cleanly if the model confirms DONE twice in a row with no mutating actions (prevents
+                # post-completion watch loops caused by tiny clock ticks or toast fade animations).
+                pure_done_turn = bool(
+                    step_state["saw_done"]
+                    and not step_state["saw_watch"]
+                    and not step_state["mutated"]
+                    and not step_state["force_continue"]
+                )
+                if pure_done_turn:
+                    done_watch_streak += 1
+                    if is_continuous and done_watch_streak >= 2:
+                        self._trace("DONE", "confirmed DONE twice with no new work — finishing cleanly")
+                        break
+                else:
+                    done_watch_streak = 0
+
                 wants_watch = (
                     (is_continuous and (step_state["saw_done"] or step_state["saw_watch"] or (not step_state["mutated"] and not step_state["force_continue"])))
                     or (step_state["saw_watch"] and not step_state["saw_done"])
@@ -1753,11 +1779,12 @@ class AgyDiveApp:
                     and error_streak < 3
                     and (step_idx + 1) < max_steps_limit
                 ):
-                    wait_cap = (
-                        float(self.config.watch_timeout_s)
-                        if is_continuous
-                        else min(float(self.config.watch_timeout_s), max(0.5, step_state["watch_ms"] / 1000.0))
-                    )
+                    if step_state["saw_watch"]:
+                        wait_cap = min(float(self.config.watch_timeout_s), max(0.5, step_state["watch_ms"] / 1000.0))
+                    elif pure_done_turn:
+                        wait_cap = min(float(self.config.watch_timeout_s), 4.0)
+                    else:
+                        wait_cap = float(self.config.watch_timeout_s)
                     if guard is not None and step_state["guard_armed"]:
                         try:
                             guard.disarm()
@@ -1769,6 +1796,7 @@ class AgyDiveApp:
                         poll_s=float(self.config.watch_poll_interval_s),
                         settle_s=float(self.config.watch_settle_s),
                         guard=guard,
+                        require_hash_jump=pure_done_turn,
                     )
                     if woke and (self._steer_event.is_set() or not self._abort_event.is_set()) and not self._shutdown_event.is_set():
                         if self._steer_event.is_set():
@@ -1836,10 +1864,43 @@ class AgyDiveApp:
                 if not step_state["mutated"] and not step_state["force_continue"]:
                     break
 
-                # Wait for UI settle before next capture (longer for win+d / LAUNCH / FOCUS / DCLICK)
-                settle_ms = max(self.config.settle_delay_ms, 220) if step_state["slow_settle"] else self.config.settle_delay_ms
-                if settle_ms > 0:
-                    if self._abort_event.wait(settle_ms / 1000.0) and not self._steer_event.is_set():
+                # Wait for UI settle before next capture (longer for win+d / LAUNCH / FOCUS / DCLICK / TYPE).
+                # Adaptive UIA check verifies typed text landed early (35-120ms) instead of blindly sleeping 160-360ms!
+                typed_n = int(step_state.get("typed_chars", 0))
+                typed_tail = str(step_state.get("last_typed_tail") or "")
+                type_settle_ms = min(360, max(160, 90 + typed_n * 6)) if typed_n > 0 else 0
+                verified_early = False
+                if (
+                    typed_n > 0
+                    and typed_tail
+                    and not step_state["slow_settle"]
+                    and self.uia is not None
+                    and self.uia.enabled
+                    and getattr(self.uia, "_cooldown_until", 0.0) <= time.monotonic()
+                ):
+                    t_chk0 = time.monotonic()
+                    for _ in range(3):
+                        if self._abort_event.wait(0.035):
+                            break
+                        snap_chk = self.uia.snapshot(last_screen_wh[0], last_screen_wh[1], minimal=True)
+                        if not isinstance(snap_chk, dict):
+                            break
+                        cur_txt = str(snap_chk.get("text") or snap_chk.get("value") or "")
+                        if cur_txt and typed_tail in cur_txt:
+                            verified_early = True
+                            self._trace("TYPECHK", f"UIA verified '{typed_tail}' in {(time.monotonic()-t_chk0)*1000:.0f}ms")
+                            break
+                if not verified_early:
+                    settle_ms = max(
+                        self.config.settle_delay_ms,
+                        type_settle_ms,
+                        220 if step_state["slow_settle"] else 0,
+                    )
+                    if settle_ms > 0:
+                        if self._abort_event.wait(settle_ms / 1000.0) and not self._steer_event.is_set():
+                            break
+                elif self.config.settle_delay_ms > 0:
+                    if self._abort_event.wait(min(self.config.settle_delay_ms, 20) / 1000.0) and not self._steer_event.is_set():
                         break
                 # Disarm guard between steps while thinking on the next frame
                 if guard is not None and step_state["guard_armed"]:
@@ -1904,6 +1965,7 @@ class AgyDiveApp:
         poll_s: float,
         settle_s: float,
         guard: Any | None,
+        require_hash_jump: bool = False,
     ) -> bool:
         """Lightweight non-spinning watch loop waiting for next quest/level/UI transition."""
         with self._lock:
@@ -1913,6 +1975,7 @@ class AgyDiveApp:
             self.overlay.set_status("Жду следующее задание…", action="WATCH")
         self._trace("WATCH", f"entering watch loop (timeout={max_wait_s:.1f}s, poll={poll_s:.2f}s)")
         base_dhash = getattr(baseline_frame, "dhash", None)
+        base_title = str(getattr(baseline_frame, "foreground_title", "") or "").strip()
         deadline = time.monotonic() + max(0.1, float(max_wait_s))
         eff_poll = max(0.05, min(2.5, float(poll_s)))
         edge, q = self.config.scout_profile()
@@ -1939,7 +2002,9 @@ class AgyDiveApp:
                     cand = self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
                 except Exception:
                     continue
-                if bool(getattr(cand, "changed", False)):
+                cur_title = str(getattr(cand, "foreground_title", "") or "").strip()
+                title_changed = bool(not require_hash_jump and base_title and cur_title and cur_title != base_title)
+                if title_changed or bool(getattr(cand, "changed", False)):
                     d_score = float(getattr(cand, "diff_score", 0.0))
                     c_hash = getattr(cand, "dhash", None)
                     hash_jump = (
@@ -1947,8 +2012,8 @@ class AgyDiveApp:
                         and isinstance(c_hash, int)
                         and (c_hash ^ base_dhash).bit_count() > 3
                     )
-                    if hash_jump or d_score > 4.0:
-                        self._trace("WATCH", f"screen changed (mse={d_score:.1f}, hash_jump={hash_jump}) — resuming")
+                    if title_changed or hash_jump or (not require_hash_jump and d_score > 4.0):
+                        self._trace("WATCH", f"screen changed (mse={d_score:.1f}, hash_jump={hash_jump}, title_changed={title_changed}) — resuming")
                         if settle_s > 0 and self._abort_event.wait(settle_s):
                             return bool(self._steer_event.is_set())
                         return True
@@ -2388,6 +2453,11 @@ class AgyDiveApp:
             if inp_err is not None:
                 self._surface_input_error("TYPE", inp_err, step_state)
                 return False
+            if step_state is not None:
+                step_state["typed_chars"] = int(step_state.get("typed_chars", 0)) + len(action.text)
+                tail = action.text.replace("\r", "").replace("\n", "").strip()
+                if tail:
+                    step_state["last_typed_tail"] = tail[-6:]
             self._note_step_action(step_state, f"{t_summary} ok")
             self._record_action(t_summary)
             return True
@@ -2506,6 +2576,117 @@ class AgyDiveApp:
                 step_state["slow_settle"] = True
             self._record_action(f"FOCUS {action.text[:32]}")
             return True
+
+        if verb == "WEB_SEARCH":
+            self._set_state("acting", "SEARCH")
+            if self.overlay is not None:
+                self.overlay.set_status(f"Ищу: {action.text[:24]}", action="SEARCH")
+            self._trace("EXEC", f"WEB_SEARCH {action.text!r}")
+            res = web_search(action.text, max_results=5, timeout_s=4.5)
+            formatted = format_search_results(res)
+            self._trace("WEB", f"ok={res.get('ok')} len={len(formatted)} n={len(res.get('results') or [])}")
+            self._note_step_action(step_state, formatted)
+            if step_state is not None:
+                step_state["force_continue"] = True
+                step_state["non_visual_step"] = True
+                if not res.get("ok"):
+                    step_state["last_error"] = formatted
+            self._record_action(f"WEB_SEARCH {action.text[:32]}")
+            return bool(res.get("ok"))
+
+        if verb == "CLICK_TEXT":
+            if frame is None or self.uia is None or not self.uia.enabled:
+                self._note_step_action(step_state, f"CLICK_TEXT '{action.text[:24]}' err (UIA/OCR unavailable)")
+                if step_state is not None:
+                    step_state["force_continue"] = True
+                return False
+            self._set_state("acting", "CLICK_TEXT")
+            if self.overlay is not None:
+                self.overlay.set_status(f"Ищу «{action.text[:20]}»", action="CLICK")
+            hit = self.uia.find_text_target(action.text, frame.orig_width, frame.orig_height)
+            if not hit:
+                msg = f"CLICK_TEXT не нашёл «{action.text[:32]}» на экране — попробуй SCROLL_TO или координаты"
+                self._trace("ERR", msg)
+                self._note_step_action(step_state, msg)
+                if step_state is not None:
+                    step_state["last_error"] = msg
+                    step_state["force_continue"] = True
+                return False
+            px, py = int(hit["px"]), int(hit["py"])
+            nx, ny = int(hit.get("nx", 500)), int(hit.get("ny", 500))
+            src = str(hit.get("source") or "uia")
+            self._dodge_hud_point(px, py)
+            self._set_hud_passthrough(True)
+            if self.overlay is not None:
+                self.overlay.move_cursor(px, py, instant=is_batched, trail=not is_batched)
+                self.overlay.set_status("Клик по тексту", action="CLICK")
+            clear_last_input_error()
+            try:
+                self._trace("EXEC", f"CLICK_TEXT {action.text!r} -> {src} ({px},{py}) norm=({nx},{ny})")
+                self.input.click(px, py, button="left", duration_ms=glide_ms, abort_event=self._abort_event)
+            finally:
+                self._set_hud_passthrough(False)
+            inp_err = last_input_error()
+            if inp_err is not None:
+                self._surface_input_error("CLICK_TEXT", inp_err, step_state)
+                return False
+            if self.overlay is not None:
+                self.overlay.trigger_click(px, py, button="left", label="CLICK")
+            self._note_step_action(step_state, f"CLICK_TEXT '{action.text[:24]}' ok ({src} {nx},{ny})")
+            self._record_action(f"CLICK_TEXT {action.text[:28]}")
+            return True
+
+        if verb == "SCROLL_TO":
+            if frame is None or self.uia is None or not self.uia.enabled:
+                self._note_step_action(step_state, f"SCROLL_TO '{action.text[:24]}' err (UIA/OCR unavailable)")
+                if step_state is not None:
+                    step_state["force_continue"] = True
+                return False
+            sx, sy = (p1[0], p1[1]) if p1 is not None else (frame.orig_left + frame.orig_width // 2, frame.orig_top + frame.orig_height // 2)
+            self._set_state("acting", "SCROLL_TO")
+            if self.overlay is not None:
+                self.overlay.set_status(f"Листаю до «{action.text[:18]}»", action="SCROLL")
+            self._trace("EXEC", f"SCROLL_TO {action.text!r} at ({sx},{sy})")
+            ocr_region = (
+                max(frame.orig_left, sx - 520),
+                max(frame.orig_top, sy - 340),
+                min(frame.orig_left + frame.orig_width, sx + 520),
+                min(frame.orig_top + frame.orig_height, sy + 340),
+            )
+            found_hit = None
+            for attempt in range(7):
+                if self._abort_event.is_set():
+                    return False
+                hit = self.uia.find_text_target(action.text, frame.orig_width, frame.orig_height, region=ocr_region)
+                if hit:
+                    found_hit = hit
+                    break
+                if attempt < 6:
+                    self._set_hud_passthrough(True)
+                    try:
+                        self.input.scroll(-8, x=sx, y=sy, duration_ms=scroll_ms, abort_event=self._abort_event)
+                    finally:
+                        self._set_hud_passthrough(False)
+                    if self._abort_event.wait(0.14):
+                        return False
+            if found_hit:
+                px, py = int(found_hit["px"]), int(found_hit["py"])
+                nx, ny = int(found_hit.get("nx", 500)), int(found_hit.get("ny", 500))
+                src = str(found_hit.get("source") or "uia")
+                if self.overlay is not None:
+                    self.overlay.move_cursor(px, py, instant=False, trail=True)
+                self._note_step_action(step_state, f"SCROLL_TO '{action.text[:24]}' found ({src} {nx},{ny})")
+                if step_state is not None:
+                    step_state["force_continue"] = True
+                self._record_action(f"SCROLL_TO {action.text[:24]} ({nx},{ny})")
+                return True
+            msg = f"SCROLL_TO не нашёл «{action.text[:32]}» за 6 прокруток"
+            self._trace("ERR", msg)
+            self._note_step_action(step_state, msg)
+            if step_state is not None:
+                step_state["last_error"] = msg
+                step_state["force_continue"] = True
+            return False
 
         return False
 

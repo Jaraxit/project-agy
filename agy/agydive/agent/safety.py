@@ -13,11 +13,11 @@ from .events import DslAction, Mode
 RiskLevel = Literal["none", "low", "medium", "high"]
 
 GUIDE_ALLOWED_VERBS: frozenset[str] = frozenset(
-    {"SAY", "MOVE", "POINT", "BOX", "ZOOM", "WAIT", "WATCH", "ASK", "DONE"}
+    {"SAY", "MOVE", "POINT", "BOX", "ZOOM", "WAIT", "WATCH", "WEB_SEARCH", "ASK", "DONE"}
 )
 
 NON_MUTATING_VERBS: frozenset[str] = frozenset(
-    {"SAY", "MOVE", "POINT", "BOX", "ZOOM", "WAIT", "WATCH", "DONE"}
+    {"SAY", "MOVE", "POINT", "BOX", "ZOOM", "WAIT", "WATCH", "WEB_SEARCH", "DONE"}
 )
 
 _KEY_ALIASES: dict[str, str] = {

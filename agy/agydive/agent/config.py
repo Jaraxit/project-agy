@@ -60,12 +60,12 @@ class AppConfig:
     agy_path: str = field(default_factory=find_default_agy_path)
     acp_cwd: str = field(default_factory=default_runtime_dir)
     session_rotate_turns: int = 24
-    session_max_images: int = 12
-    acp_timeout_s: float = 20.0
+    session_max_images: int = 10
+    acp_timeout_s: float = 10.0
 
     # Optional BYO direct Gemini Flash streaming backend
     direct_gemini: bool = False
-    direct_gemini_model: str = "gemini-2.5-flash-lite"
+    direct_gemini_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str | None = field(default=None, repr=False)
 
     # Behavior & safety
@@ -73,18 +73,18 @@ class AppConfig:
     extra_system_prompt: str = ""
     max_steps: int = 16
     continuous_max_steps: int = 100
-    watch_poll_interval_s: float = 0.35
-    watch_timeout_s: float = 180.0
-    watch_settle_s: float = 0.20
+    watch_poll_interval_s: float = 0.25
+    watch_timeout_s: float = 20.0
+    watch_settle_s: float = 0.12
     move_threshold_px: int = 14
     esc_stops: bool = True
-    settle_delay_ms: int = 55
-    cursor_glide_ms: int = 40
+    settle_delay_ms: int = 35
+    cursor_glide_ms: int = 25
     fast_path_enabled: bool = True
     uia_context_enabled: bool = True
     trace_logs: bool = True
 
-    # Adaptive capture profiles (v2: 800x450@q52 = -25% faster vs 960p; --turbo = 640x360@q52)
+    # Adaptive capture profiles (v2: 800x450@q52 = crisp text & compact payload; --turbo = 640x360@q52)
     scout_max_edge: int = 800
     scout_quality: int = 52
     turbo: bool = False

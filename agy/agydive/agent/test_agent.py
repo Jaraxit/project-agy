@@ -441,7 +441,7 @@ class TestConfigAndEvents(unittest.TestCase):
         self.assertGreaterEqual(default_cfg.escalation_timeout_s, 60.0)
         self.assertEqual(default_cfg.max_steps, 16)
         self.assertEqual(default_cfg.session_rotate_turns, 24)
-        self.assertEqual(default_cfg.session_max_images, 12)
+        self.assertEqual(default_cfg.session_max_images, 10)
         self.assertIsNone(default_cfg.stt_model)
         self.assertEqual(cfg.dense_profile(), (1280, 68))
         sd = cfg.safe_dict()
@@ -506,8 +506,16 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         bridge = _InputBridge(
             click=lambda x, y, button="left", **kw: clicks_called.append((x, y, button)),
             double_click=lambda x, y, **kw: clicks_called.append((x, y, "double")),
+            triple_click=lambda x, y, **kw: clicks_called.append((x, y, "triple")),
             right_click=lambda x, y, **kw: clicks_called.append((x, y, "right")),
             hotkey=lambda combo, **kw: keys_called.append(combo),
+            launch=lambda target, args="", **kw: {"ok": True, "target": target, "args": args},
+            focus_window=lambda title, **kw: {"ok": True, "title": title},
+            window_action=lambda *a, **kw: {"ok": True},
+            type_text=lambda text, **kw: None,
+            move=lambda x, y, **kw: None,
+            drag=lambda *a, **kw: None,
+            scroll=lambda *a, **kw: None,
         )
         app = AgyDiveApp(cfg, engine=eng, overlay=ov, backend=be, input_bridge=bridge)
         app.start(start_worker=False, register_hotkey=False)
@@ -557,6 +565,8 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             mode="action",
             delay_s=0.04,
         )
+        # Disable fast-path so this test exercises LLM streaming cancellation, never launching OS apps.
+        app.config.fast_path_enabled = False
         try:
             t = threading.Thread(target=app.run_turn, args=("Открой настройки",))
             t.start()
@@ -870,8 +880,22 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         parser.feed("CLICK 100 200 | KEY enter\n")
         parser.feed("TYPE a | b | c\n")
         parser.feed("LAUNCH app.exe | --flag 1\n")
+        parser.feed("KEY ctrl+b; DCLICK 330 407; KEY ctrl+b\n")
+        parser.feed("TYPE a; CLICK 100 200\n")
         parser.flush()
-        self.assertEqual([a.verb for a in actions], ["SAY", "DONE", "CLICK", "KEY", "TYPE", "LAUNCH"])
+        self.assertEqual([a.verb for a in actions], ["SAY", "DONE", "CLICK", "KEY", "TYPE", "LAUNCH", "KEY", "DCLICK", "KEY", "TYPE"])
+        self.assertEqual(actions[6].text, "ctrl+b")
+        self.assertEqual(actions[7].x, 330)
+        self.assertEqual(actions[9].text, "a; CLICK 100 200")
+        a_ct = parse_dsl_line('CLICK_TEXT "Confirm Read"')
+        a_st = parse_dsl_line('SCROLL_TO 500 700 "Confirm Read"')
+        a_st2 = parse_dsl_line('SCROLL_TO Confirm Read')
+        a_ws = parse_dsl_line('WEB_SEARCH "wordle answer; today"')
+        assert a_ct and a_st and a_st2 and a_ws
+        self.assertEqual((a_ct.verb, a_ct.text), ("CLICK_TEXT", "Confirm Read"))
+        self.assertEqual((a_st.verb, a_st.x, a_st.y, a_st.text), ("SCROLL_TO", 500, 700, "Confirm Read"))
+        self.assertEqual((a_st2.verb, a_st2.x, a_st2.y, a_st2.text), ("SCROLL_TO", None, None, "Confirm Read"))
+        self.assertEqual((a_ws.verb, a_ws.text), ("WEB_SEARCH", "wordle answer; today"))
         self.assertEqual(actions[0].text, "Вот часы")
         self.assertEqual(actions[4].text, "a | b | c")
         self.assertEqual(actions[5].text, "app.exe | --flag 1")
@@ -1473,6 +1497,94 @@ class TestUiaContext(unittest.TestCase):
             self.assertTrue(any('[UIA] Выделение[0..1]: "a" B=ON' in p for p in seen))
         finally:
             app.stop()
+
+    def test_uia_timeout_cooldown_and_stale_id_filter(self) -> None:
+        from agydive.agent.uia_context import UiaContextReader
+        import io
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                self.stdin = io.StringIO()
+                self.killed = False
+
+            def poll(self):
+                return 1 if self.killed else None
+
+            def kill(self) -> None:
+                self.killed = True
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+        r = UiaContextReader(enabled=True, query_timeout_s=0.08, first_query_timeout_s=0.08, cooldown_s=5.0)
+        proc = _FakeProc()
+        r._proc = proc  # type: ignore[assignment]
+        r._ready = True
+        r._first_query_done = True
+
+        # 1st timeout enters cooldown WITHOUT killing the worker immediately.
+        self.assertIsNone(r.snapshot(1920, 1080))
+        self.assertFalse(proc.killed)
+        self.assertEqual(r._timeout_streak, 1)
+        # During cooldown, snapshot returns None immediately without writing stdin.
+        pos_before = proc.stdin.tell()
+        self.assertIsNone(r.snapshot(1920, 1080))
+        self.assertEqual(proc.stdin.tell(), pos_before)
+
+        # After cooldown, stale reply (id=1) arriving before matching reply (id=2) is skipped & resets streak.
+        r._cooldown_until = 0.0
+        orig_write = proc.stdin.write
+
+        def _write_then_reply(s: str) -> int:
+            n = orig_write(s)
+            r._out_q.put(json.dumps({"id": 1, "ok": True, "controlType": "Edit", "name": "stale"}))
+            r._out_q.put(json.dumps({"id": 2, "ok": True, "controlType": "Edit", "name": "fresh"}))
+            return n
+
+        proc.stdin.write = _write_then_reply  # type: ignore[method-assign]
+        snap = r.snapshot(1920, 1080)
+        proc.stdin.write = orig_write  # type: ignore[method-assign]
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["name"], "fresh")  # type: ignore[index]
+        self.assertEqual(r._timeout_streak, 0)
+
+        # Two consecutive timeouts kill the worker for respawn.
+        self.assertIsNone(r.snapshot(1920, 1080))
+        self.assertFalse(proc.killed)
+        r._cooldown_until = 0.0
+        self.assertIsNone(r.snapshot(1920, 1080))
+        self.assertTrue(proc.killed)
+
+    def test_web_search_parser_captcha_and_macro_safety(self) -> None:
+        from agydive.agent.web_search import _parse_bing_rss, _parse_wiki_json, format_search_results
+        from agydive.agent.uia_context import format_uia_snapshot
+
+        sample_rss = (
+            "<rss><channel><item><title>Example &amp; Title</title>"
+            "<link>https://example.com/a</link>"
+            "<description>&lt;b&gt;Hello&lt;/b&gt;   world snippet.</description></item></channel></rss>"
+        )
+        items = _parse_bing_rss(sample_rss, max_results=3)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Example & Title")
+        self.assertEqual(items[0]["url"], "https://example.com/a")
+        self.assertIn("Hello world snippet.", format_search_results({"ok": True, "source": "bing_rss", "query": "q", "results": items}))
+        wiki_items = _parse_wiki_json('{"query":{"search":[{"title":"Test Page","snippet":"<span>Hi</span> there"}]}}')
+        self.assertEqual(wiki_items[0]["snippet"], "Hi there")
+        self.assertIn("err", format_search_results({"ok": False, "error": "bing_http_429"}))
+
+        gate = SafetyGate(mode="guide")
+        self.assertTrue(gate.evaluate(parse_dsl_line("WEB_SEARCH test")).allowed)  # type: ignore[arg-type]
+        self.assertFalse(gate.evaluate(parse_dsl_line('CLICK_TEXT "OK"')).allowed)  # type: ignore[arg-type]
+        self.assertFalse(gate.evaluate(parse_dsl_line('SCROLL_TO "End"')).allowed)  # type: ignore[arg-type]
+
+        ui_txt = format_uia_snapshot({
+            "ok": True,
+            "controlType": "Window",
+            "name": "App",
+            "controls": [{"type": "Button", "name": "OK", "x": 500, "y": 600}],
+        })
+        self.assertIn('[UIA] Элементы: Button "OK"(500,600)', ui_txt)
 
 
 if __name__ == "__main__":

@@ -537,17 +537,27 @@ class AgyAcpClient:
                         cancelled=True,
                         rotated=rotated,
                     )
-                # Restart process once ONLY on EOF/crash/timeout; retry primary model FIRST after restart
-                # so transient timeouts/EOFs on helium-low don't prematurely bounce into slow xhigh.
+                # Recover fast on TimeoutError by rotating the warm session (~53 ms) when process is alive;
+                # fall back to full process restart (~2.8 s) on EOF/crash or failed rotation.
                 should_restart = (not self.is_alive) or isinstance(exc, TimeoutError) or ("EOF" in str(exc))
                 if not restarted and should_restart:
-                    if self.on_status:
-                        self.on_status("Перезапускаю ACP…")
                     try:
-                        self.close()
-                        with self._lock:
-                            self._closing = False
-                        self.start()
+                        recovered_fast = False
+                        if isinstance(exc, TimeoutError) and self.is_alive and self._session_id:
+                            try:
+                                if self.on_status:
+                                    self.on_status("Обновляю сессию ACP…")
+                                self.rotate_session(select_model=use_model)
+                                recovered_fast = True
+                            except Exception:
+                                recovered_fast = False
+                        if not recovered_fast:
+                            if self.on_status:
+                                self.on_status("Перезапускаю ACP…")
+                            self.close()
+                            with self._lock:
+                                self._closing = False
+                            self.start()
                         restarted = True
                         rotated = True
                         if attempt_idx == 0 and use_model == self.model:
@@ -773,6 +783,8 @@ class AgyAcpClient:
                 if not isinstance(msg, dict):
                     continue
                 self._handle_message(msg)
+        except (OSError, ValueError):
+            pass
         finally:
             with self._lock:
                 if self._proc is proc:

@@ -4,6 +4,48 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.1] - 2026-12-28
+
+**Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
+
+### English
+
+#### AgyDive Universal Speed & Reliability Upgrades
+- **Adaptive `TYPE` verification (`orchestrator.py`, `uia_context.py`):** Added `minimal=True` UIA polling (`TYPECHK`) right after typing, confirming typed characters landed in **`41–48 ms`** instead of blindly sleeping `160–360 ms`, plus a `55 ms` `CLICK → TYPE` settle — completely eliminating mid-render half-typed screenshots and double-typing.
+- **No more UIA kill/respawn stalls on heavy web pages (`uia_context.py`, `orchestrator.py`):** Bounded `GetText` on selection/pre-selection ranges, fast-bailed read-only Chromium `Document` nodes, lowered query timeout `0.55 s → 0.35 s` (`uia_future` wait `1.2 s → 0.45 s`), added per-request `id` echoing with stale-reply filtering, a `6.0 s` cooldown on single timeout, and respawn only after 2 consecutive timeouts (eliminating `+1.50–1.54 s/step` PowerShell recompile loops).
+- **Macro verbs `CLICK_TEXT` & `SCROLL_TO` (`events.py`, `dsl.py`, `safety.py`, `uia_context.py`, `orchestrator.py`):** Added warm UIA search with cached Windows WinRT OCR fallback (region-cropped around `(x, y)` for `SCROLL_TO`) to locate buttons/text directly with zero extra LLM turns.
+- **Compact `[UIA] Элементы:` map (`uia_context.py`):** Strictly bounded (`<=5` controls, `<=35 ms`) and automatically skipped inside `Edit`/`Group`/`Document` nodes so prompts stay lean (`~162–192c`).
+- **Semicolon-chained DSL parsing (`dsl.py`):** Safely splits inline `;`-separated actions (e.g. `KEY ctrl+b; DCLICK 330 407; KEY ctrl+b`) while preserving literal `;` inside `TYPE`, `SAY`, `ASK`, `LAUNCH`, `CLICK_TEXT`, `SCROLL_TO`, and `WEB_SEARCH`.
+- **Tighter `WATCH` & `DONE` control (`orchestrator.py`, `config.py`):** Lowered default `watch_timeout_s` `180 s → 20 s`, respected explicit `WATCH 1s/2s/3s` even in `continuous=True` mode, added foreground window-title wake, and capped post-`DONE` auto-watch to `4.0 s` (exiting cleanly after 2 consecutive `DONE` turns; post-win tail dropped from `62.75 s` → **`14.59 s`**).
+- **Faster ACP timeout recovery (`acp_client.py`, `config.py`, `facade.py`):** Lowered normal `acp_timeout_s` `20 s → 10 s` (escalation remains `60 s`), recovers from `TimeoutError` via fast `rotate_session()` (`~53 ms`) instead of full process restart (`~2.8 s`), silenced benign `_reader_loop` `ValueError`/`OSError` tracebacks on shutdown, and tuned `session_max_images=10`, `scout_max_edge=800`, `settle_delay_ms=35`, `cursor_glide_ms=25`, `watch_poll_interval_s=0.25`, `watch_settle_s=0.12`.
+- **Optional `WEB_SEARCH` helper (`web_search.py`):** Clean stdlib Bing RSS + Wikipedia JSON API search verb (zero anti-bot bypass); intentionally kept out of `SYSTEM_PROMPT_RU` so `gemini-helium-low` doesn't waste extra turns on homepage snippets for breaking queries.
+- **Direct Gemini API client fix (`gemini_direct.py`, `config.py`, `facade.py`):** Removed invalid `thinking_budget=0` (caused `400 INVALID_ARGUMENT` on Gemini 2.5/3.x Flash-Lite), enabled `thinking_level="low"` only on `gemini-3*`, raised `max_output_tokens` to `2048`, added `15 s` HTTP timeout, and updated `direct_gemini_model` default to `gemini-3.5-flash-lite` (`direct_gemini=False` by default so free-tier `15 RPM` limits never break normal runs).
+- **Safe unit tests (`test_agent.py`):** Mocked `launch` and all mutating `_InputBridge` calls in `_make_app` and disabled `fast_path_enabled` in `test_user_override_cancels_and_pauses` so tests never open Windows Settings; added tests for UIA cooldown/stale-`id` filtering, `;` DSL chaining, macro verbs, and `SafetyGate` permissions (`35/35` passing).
+
+#### Back-to-Back A/B Benchmark (30 checks, `gemini-helium-low`, `800×450@q52`)
+- **Clean `v2.4.0`:** `30/30`, `elapsedSec = 303.52 s`, `wallSec = 366.27 s`, `71` steps, `8` stalls (`avg_llm = 4214 ms`, `post-win tail = 62.75 s`).
+- **`v2.4.1` winning config (`AB-patched`):** `30/30`, **`elapsedSec = 244.22 s` (`-59.30 s` / `-19.5%`)**, **`wallSec = 279.28 s` (`-86.99 s` / `-23.8%`)**, **`60` steps**, **`3` stalls** (`avg_llm = 3785 ms`). *(Follow-up `AB-macros-v2` verified `TYPECHK` at `41–48 ms`, `SCROLL_TO "Confirm Read"` with cropped OCR, and `14.59 s` post-win tail.)*
+
+### Русский
+
+#### Универсальное ускорение и надёжность AgyDive
+- **Быстрая проверка печати `TYPECHK` (`orchestrator.py`, `uia_context.py`):** опрос UIA с `minimal=True` подтверждает ввод за **`41–48 ms`** вместо слепой паузы `160–360 ms`, плюс пауза `55 ms` между `CLICK` и `TYPE` — полностью убрало скриншоты посреди печати и двойной ввод.
+- **Устранены зависания UIA на тяжёлых сайтах (`uia_context.py`, `orchestrator.py`):** ограничены `GetText` для выделения, мгновенный выход на read-only `Document` в Chromium, таймаут `0.55 s → 0.35 s` (ожидание `uia_future`: `1.2 s → 0.45 s`), фильтрация устаревших ответов по `id`, кулдаун `6.0 s` и перезапуск воркера только после 2 подряд таймаутов (убраны циклы `+1.50–1.54 s/шаг`).
+- **Макросы `CLICK_TEXT` и `SCROLL_TO` (`events.py`, `dsl.py`, `safety.py`, `uia_context.py`, `orchestrator.py`):** поиск текста через UIA с кэшированным Windows WinRT OCR (с обрезкой области вокруг `(x, y)` для `SCROLL_TO`) — меньше лишних обращений к LLM.
+- **Компактная карта `[UIA] Элементы:` (`uia_context.py`):** до 5 видимых элементов (`<=35 ms`), автоматически отключается внутри `Edit`/`Group`/`Document`, чтобы не раздувать промпт (`~162–192c`).
+- **`;`-цепочки в DSL (`dsl.py`):** корректно разделяет команды через `;` (`KEY ctrl+b; DCLICK 330 407; KEY ctrl+b`), не трогая `;` внутри обычного текста в `TYPE`, `SAY`, `ASK`, `LAUNCH`, `CLICK_TEXT`, `SCROLL_TO`, `WEB_SEARCH`.
+- **Точные лимиты `WATCH` и `DONE` (`orchestrator.py`, `config.py`):** `watch_timeout_s` снижен `180 s → 20 s`, явные `WATCH 1s/2s/3s` уважаются в `continuous=True`, пробуждение по смене заголовка окна, авто-`WATCH` после `DONE` ограничен `4.0 s` (выход после 2 подряд `DONE`; хвост после победы снижен с `62.75 s` до **`14.59 s`**).
+- **Быстрое восстановление ACP (`acp_client.py`, `config.py`, `facade.py`):** `acp_timeout_s=10.0` (эскалация `60 s`), восстановление через `rotate_session()` (~`53 ms`) вместо перезапуска процесса (~`2.8 s`), тихое закрытие `_reader_loop`, оптимальные `session_max_images=10`, `scout_max_edge=800`, `settle_delay_ms=35`, `cursor_glide_ms=25`, `watch_poll_interval_s=0.25`, `watch_settle_s=0.12`.
+- **Опциональный `WEB_SEARCH` (`web_search.py`):** лёгкий поиск через публичный Bing RSS + Wikipedia API (без обхода капч); намеренно не указан в `SYSTEM_PROMPT_RU`, чтобы `gemini-helium-low` не тратила ходы на общие сниппеты для свежих запросов.
+- **Фикс `gemini_direct.py` (`config.py`, `facade.py`):** убран несовместимый `thinking_budget=0` (`400 INVALID_ARGUMENT`), `thinking_level="low"` включается только на `gemini-3*`, `max_output_tokens=2048`, таймаут HTTP `15 s`, дефолт `direct_gemini_model="gemini-3.5-flash-lite"` (`direct_gemini=False` по умолчанию из-за лимита `15 RPM` на Free Tier).
+- **Безопасные юнит-тесты (`test_agent.py`):** замоканы `launch` и все действия `_InputBridge` (Настройки Windows больше не открываются), добавлены тесты на кулдаун/`id` UIA, `;` в DSL, макросы и `SafetyGate` (`35/35` OK).
+
+#### Прямое A/B-сравнение (30 проверок, `gemini-helium-low`, `800×450@q52`)
+- **Чистая `v2.4.0`:** `30/30`, `elapsedSec = 303.52 s`, `wallSec = 366.27 s`, `71` шаг, `8` сталов (`avg_llm = 4214 ms`, хвост после победы `62.75 s`).
+- **`v2.4.1` (`AB-patched`):** `30/30`, **`elapsedSec = 244.22 s` (`−59.30 s` / `−19.5%`)**, **`wallSec = 279.28 s` (`−86.99 s` / `−23.8%`)**, **`60` шагов**, **`3` стала** (`avg_llm = 3785 ms`). *(В прогоне `AB-macros-v2` также подтверждены `TYPECHK` `41–48 ms`, `SCROLL_TO "Confirm Read"` с обрезанным OCR и хвост после победы `14.59 s`.)*
+
+---
+
 ## [2.4.0] - 2026-12-28
 
 **Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, `13,667,993 bytes`) · **SHA-256:** `918f4718e66eafcc49b6bf92a1c7b56e5f5ef30e02d585a75285ed1f9041dd6f`
