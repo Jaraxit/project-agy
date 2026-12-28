@@ -473,7 +473,8 @@ class TestProjectAgyApp(unittest.TestCase):
                 finally:
                     app.voice = v
 
-                # _on_speech_start must NOT cancel queued/synthesizing TTS when not audibly speaking!
+                # _on_speech_start must NOT cancel queued OR audibly playing TTS (raw 60 ms energy onset
+                # self-aborts laptop speakers with no AEC). Verified wake/PTT/interrupt cancel TTS instead!
                 class _PendingTtsVoice(_MockSubsystem):
                     def __init__(self) -> None:
                         super().__init__()
@@ -481,6 +482,8 @@ class TestProjectAgyApp(unittest.TestCase):
                         self.is_speaking = False
                     def on_speech_start(self, cb):
                         cap_voice["speech_start"] = cb
+                    def on_wake(self, cb):
+                        cap_voice["wake"] = cb
                     def stop_speaking(self):
                         self.stopped_calls += 1
 
@@ -492,6 +495,9 @@ class TestProjectAgyApp(unittest.TestCase):
                     self.assertEqual(pv.stopped_calls, 0)
                     pv.is_speaking = True
                     cap_voice["speech_start"]()
+                    self.assertEqual(pv.stopped_calls, 0)
+                    from voice.wake import WakeResult as _WR
+                    cap_voice["wake"](_WR(matched=True, actor="nevada", wake_word="невада", command=""))
                     self.assertEqual(pv.stopped_calls, 1)
                 finally:
                     app.voice = v
@@ -1469,6 +1475,92 @@ class V234WakeAntiFalsePositiveTests(unittest.TestCase):
         cfg.apply_dict({"wakeActors": ["nevada", "antigravity"], "wakeEngine": "gigaam"})
         self.assertEqual(cfg.wake_actors, ["nevada", "antigravity"])
         self.assertEqual(cfg.wake_engine, "gigaam")
+
+    def test_self_echo_barge_in_guard_and_silero_warmup(self) -> None:
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        import project_agy
+        from core.config import ProjectAgyConfig
+        from voice.engine import UnifiedVoiceEngine, VoiceConfig
+        from voice.tts_unified import TTSConfig, UnifiedTTS
+        from voice.wake import WakeResult
+
+        # 1) Default energy_barge_in=False: raw EnergyVAD speech_start must NOT abort active TTS.
+        eng = UnifiedVoiceEngine(VoiceConfig())
+        self.assertFalse(eng.config.energy_barge_in)
+        eng.tts._speaking = True
+        with patch.object(eng.tts, "stop", return_value=5.0) as mock_stop:
+            eng._handle_speech_start()
+            mock_stop.assert_not_called()
+            # Explicit PTT MUST still interrupt active TTS.
+            eng.start_ptt()
+            mock_stop.assert_called_once()
+        eng.tts._speaking = False
+
+        # 2) Opt-in energy_barge_in=True keeps legacy behavior if requested.
+        eng_opt = UnifiedVoiceEngine(VoiceConfig(energy_barge_in=True))
+        eng_opt.tts._speaking = True
+        with patch.object(eng_opt.tts, "stop", return_value=4.0) as mock_stop:
+            eng_opt._handle_speech_start()
+            mock_stop.assert_called_once()
+
+        # 3) ProjectAgyApp: raw _on_speech_start does NOT kill TTS, while verified _on_wake DOES.
+        with tempfile.TemporaryDirectory() as td:
+            cfg = ProjectAgyConfig(port=18998, trayEnabled=False, overlayEnabled=False)
+            captured: dict[str, object] = {}
+
+            class _FakeTtsVoice(_MockSubsystem):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.is_speaking = True
+                    self.stop_calls = 0
+
+                def on_wake(self, cb):
+                    captured["wake"] = cb
+
+                def on_speech_start(self, cb):
+                    captured["speech_start"] = cb
+
+                def stop_speaking(self):
+                    self.stop_calls += 1
+                    self.is_speaking = False
+
+            fv = _FakeTtsVoice()
+            app = project_agy.ProjectAgyApp(
+                cfg=cfg,
+                no_tray=True,
+                no_overlay=True,
+                voice=fv,
+                agydive=_MockSubsystem(),
+                nevada=_MockSubsystem(),
+                bridge=_MockSubsystem(),
+                write_runtime_file=False,
+                console_log=False,
+            )
+            app._wire_callbacks()
+            captured["speech_start"]()  # type: ignore[operator]
+            self.assertEqual(fv.stop_calls, 0)
+            self.assertTrue(fv.is_speaking)
+            captured["wake"](WakeResult(matched=True, actor="nevada", wake_word="невада", command=""))  # type: ignore[operator]
+            self.assertEqual(fv.stop_calls, 1)
+            self.assertFalse(fv.is_speaking)
+
+        # 4) Silero warmup respects local cache (no unexpected download when v5_ru.pt is missing).
+        tts = UnifiedTTS(TTSConfig(provider="silero", voice="baya"))
+        with patch("core.ssl_utils.find_silero_v5_pt", return_value=None), patch.object(
+            tts, "_ensure_silero_loaded"
+        ) as mock_load:
+            self.assertFalse(tts.warmup(provider="silero"))
+            mock_load.assert_not_called()
+
+        fake_model = MagicMock()
+        with patch("core.ssl_utils.find_silero_v5_pt", return_value=Path("fake_v5_ru.pt")), patch.object(
+            tts, "_ensure_silero_loaded", return_value=fake_model
+        ) as mock_load:
+            self.assertTrue(tts.warmup(provider="silero"))
+            mock_load.assert_called_once()
+            fake_model.apply_tts.assert_called_once()
 
 
 if __name__ == "__main__":

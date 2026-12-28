@@ -520,6 +520,17 @@ class ProjectAgyApp:
                     if wake_actor == "antigravity"
                     else identity.Actor.NEVADA
                 )
+                # Verified wake interrupts any currently playing TTS cleanly before chime.
+                tts_obj = getattr(self.voice, "tts", None)
+                is_audible = bool(
+                    getattr(self.voice, "is_speaking", False)
+                    or getattr(tts_obj, "is_speaking", False)
+                )
+                if is_audible and hasattr(self.voice, "stop_speaking"):
+                    try:
+                        self.voice.stop_speaking()
+                    except Exception:
+                        pass
                 if not self.cfg.nevada_silent:
                     if hasattr(self.voice, "suppress_echo"):
                         try:
@@ -552,19 +563,8 @@ class ProjectAgyApp:
                     )
 
             def _on_speech_start() -> None:
-                # Only interrupt audibly playing TTS (real barge-in is already gated by
-                # UnifiedVoiceEngine.barge_in_guard). Calling stop_speaking() unconditionally
-                # here previously cancelled queued TTS synthesis during chimes/noise.
-                tts_obj = getattr(self.voice, "tts", None)
-                is_audible = bool(
-                    getattr(self.voice, "is_speaking", False)
-                    or getattr(tts_obj, "is_speaking", False)
-                )
-                if is_audible and hasattr(self.voice, "stop_speaking"):
-                    try:
-                        self.voice.stop_speaking()
-                    except Exception:
-                        pass
+                # Do NOT abort TTS on raw 60 ms energy onset (laptop speakers self-trigger echo barge-in).
+                # Verified wake / non-echo speech / PTT / Stop interrupt TTS safely instead.
                 if self._in_agydive_session() and hasattr(self.agydive, "on_voice_speech_start"):
                     try:
                         self.agydive.on_voice_speech_start()

@@ -209,7 +209,7 @@ def _parse_ics_upcoming(raw_text: str, *, hours: int = 48, limit: int = 8) -> li
 
 def _fetch_rss(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str, str]]:
     url = _valid_http_url(cfg.get("url", ""))
-    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.2"})
     with opener(req, timeout=10, context=get_ssl_context()) as res:
         raw = res.read(1_000_000)
     return _parse_feed_bytes(raw, limit=5)
@@ -217,7 +217,7 @@ def _fetch_rss(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str
 
 def _fetch_ics(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str, str]]:
     url = _valid_http_url(cfg.get("url", ""))
-    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.2"})
     with opener(req, timeout=10, context=get_ssl_context()) as res:
         raw = res.read(1_500_000).decode("utf-8", errors="replace")
     return _parse_ics_upcoming(raw, hours=48, limit=8)
@@ -294,7 +294,7 @@ def _push_discord(cfg: dict[str, Any], text: str, opener: Callable[..., Any]) ->
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.1"},
+        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.2"},
         method="POST",
     )
     with opener(req, timeout=10, context=get_ssl_context()) as res:

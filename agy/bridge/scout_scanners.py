@@ -566,7 +566,7 @@ def fetch_topic_updates(
             "https://news.google.com/rss/search?"
             + urllib.parse.urlencode({"q": query, "hl": hl, "gl": gl, "ceid": ceid})
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.1"})
+        req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.2"})
         try:
             with opener(req, timeout=10, context=ssl_ctx) as res:
                 raw = res.read(1_000_000)

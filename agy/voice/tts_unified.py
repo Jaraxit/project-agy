@@ -335,13 +335,37 @@ class UnifiedTTS:
 
     def warmup(self, *, provider: str | None = None, background: bool = False) -> bool:
         target = self._normalize_provider(provider or self._provider)
-        if target not in ("auto", "local_piper"):
+        if target not in ("auto", "local_piper", "silero"):
             return True
+
+        def _do_warm() -> bool:
+            ok = True
+            if target in ("auto", "silero"):
+                from core.ssl_utils import find_silero_v5_pt
+
+                # Pre-warm Silero v5_ru when already downloaded locally (never trigger an unexpected download).
+                if find_silero_v5_pt(getattr(self.config, "models_dir", None)) is not None:
+                    try:
+                        model = self._ensure_silero_loaded()
+                        with self._silero_lock:
+                            model.apply_tts(text="ок.", speaker="baya", sample_rate=48000)
+                    except Exception as exc:
+                        log.warning("Silero v5 warmup failed: %s", exc)
+                        ok = False
+                elif target == "silero":
+                    ok = False
+            if target in ("auto", "local_piper"):
+                if target == "local_piper":
+                    ok = self._ensure_piper_loaded()
+                elif not ok:
+                    ok = self._ensure_piper_loaded()
+            return ok
+
         if background:
-            t = threading.Thread(target=self._ensure_piper_loaded, name="agy-voice-tts-warmup", daemon=True)
+            t = threading.Thread(target=_do_warm, name="agy-voice-tts-warmup", daemon=True)
             t.start()
             return True
-        return self._ensure_piper_loaded()
+        return _do_warm()
 
     @staticmethod
     def _detect_lang_code(text: str) -> str:
@@ -467,10 +491,70 @@ class UnifiedTTS:
     # Backend 2: Offline Silero TTS v5_ru (CPU, 48 kHz)
     # ------------------------------------------------------------------
 
-    def _synthesize_silero(self, text: str, *, voice: str, rate: str) -> SynthesizedAudio:
-        """Offline Russian neural TTS via Silero TTS v5_ru on CPU (~275–400 ms, 0 MB VRAM)."""
+    def _ensure_silero_loaded(self) -> Any:
+        import ssl
         import torch
+        from core.ssl_utils import apply_certifi_env, find_silero_v5_pt, safe_torch_hub_dir
 
+        with self._silero_lock:
+            model = getattr(self, "_silero_model", None)
+            if model is not None:
+                return model
+            now = time.monotonic()
+            fail_until = float(getattr(self, "_silero_fail_until", 0.0) or 0.0)
+            if now < fail_until:
+                raise RuntimeError("Silero v5 temporarily skipped after load error (falling back to Piper/SAPI).")
+            ca = apply_certifi_env()
+            models_dir = getattr(self.config, "models_dir", None)
+            hub_dir = safe_torch_hub_dir(models_dir)
+            os.environ["TORCH_HOME"] = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
+            prev_ctx = ssl._create_default_https_context
+            try:
+                if ca:
+                    ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)
+                torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
+                torch.hub.set_dir(str(hub_dir))
+                local_repo = hub_dir / "snakers4_silero-models_master"
+                has_local = local_repo.is_dir() and find_silero_v5_pt(models_dir) is not None
+                if has_local:
+                    try:
+                        model, _ = torch.hub.load(
+                            repo_or_dir=str(local_repo),
+                            model="silero_tts",
+                            language="ru",
+                            speaker="v5_ru",
+                            source="local",
+                            trust_repo=True,
+                        )
+                    except Exception as local_exc:
+                        log.warning("Silero local cache load failed (%s); falling back to github hub", local_exc)
+                        model, _ = torch.hub.load(
+                            repo_or_dir="snakers4/silero-models",
+                            model="silero_tts",
+                            language="ru",
+                            speaker="v5_ru",
+                            trust_repo=True,
+                        )
+                else:
+                    model, _ = torch.hub.load(
+                        repo_or_dir="snakers4/silero-models",
+                        model="silero_tts",
+                        language="ru",
+                        speaker="v5_ru",
+                        trust_repo=True,
+                    )
+                model.to(torch.device("cpu"))
+                self._silero_model = model
+                self._silero_fail_until = 0.0
+                return model
+            except Exception:
+                self._silero_fail_until = time.monotonic() + 120.0
+                raise
+            finally:
+                ssl._create_default_https_context = prev_ctx
+
+    def _synthesize_silero(self, text: str, *, voice: str, rate: str) -> SynthesizedAudio:
+        """Offline Russian neural TTS via Silero TTS v5_ru on CPU (~100–350 ms warm, 0 MB VRAM)."""
         vlow = (voice or "baya").strip().lower()
         for prefix in ("silero_v5:", "silero_v4:", "silero:"):
             if vlow.startswith(prefix):
@@ -480,40 +564,8 @@ class UnifiedTTS:
         t0 = time.perf_counter()
         speed = rate_to_speed_factor(rate, default=1.0)
         use_ssml = abs(speed - 1.0) > 0.03
+        model = self._ensure_silero_loaded()
         with self._silero_lock:
-            now = time.monotonic()
-            fail_until = float(getattr(self, "_silero_fail_until", 0.0) or 0.0)
-            if getattr(self, "_silero_model", None) is None and now < fail_until:
-                raise RuntimeError("Silero v5 temporarily skipped after load error (falling back to Piper/SAPI).")
-            if getattr(self, "_silero_model", None) is None:
-                import ssl
-                from core.ssl_utils import apply_certifi_env, safe_torch_hub_dir
-
-                ca = apply_certifi_env()
-                hub_dir = safe_torch_hub_dir(getattr(self.config, "models_dir", None))
-                os.environ["TORCH_HOME"] = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
-                prev_ctx = ssl._create_default_https_context
-                try:
-                    if ca:
-                        ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)
-                    torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
-                    torch.hub.set_dir(str(hub_dir))
-                    model, _ = torch.hub.load(
-                        repo_or_dir="snakers4/silero-models",
-                        model="silero_tts",
-                        language="ru",
-                        speaker="v5_ru",
-                        trust_repo=True,
-                    )
-                    model.to(torch.device("cpu"))
-                    self._silero_model = model
-                    self._silero_fail_until = 0.0
-                except Exception:
-                    self._silero_fail_until = time.monotonic() + 120.0
-                    raise
-                finally:
-                    ssl._create_default_https_context = prev_ctx
-            model = self._silero_model
             if use_ssml:
                 from xml.sax.saxutils import escape as _xml_escape
                 pct = max(50, min(200, int(round(speed * 100))))

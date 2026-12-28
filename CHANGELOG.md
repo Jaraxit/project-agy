@@ -4,6 +4,36 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.2] - 2026-12-28
+
+**Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
+
+### English
+
+#### AgyQuickTask / Voice Assistant Fixes
+- **Eliminated self-echo TTS aborts after ~0.5 s (`voice/engine.py`, `project_agy.py`):** On laptops without acoustic echo cancellation (AEC), loud speaker playback into the built-in microphone array exceeded `EnergyVAD` (`0.007 × 2.0 = 0.014` RMS for `60 ms`), causing both `UnifiedVoiceEngine._handle_speech_start()` and `ProjectAgyApp._on_speech_start()` to kill spoken replies after `0.52–0.54 s` (`abort_ms: 7.8–9.2 ms`). Added `VoiceConfig.energy_barge_in: bool = False` (default off) so raw 60 ms energy bursts never cancel TTS; verified wake words (non-echo), verified active speech, Push-to-Talk (`start_ptt()`), and Stop/HUD/Tray still interrupt TTS cleanly.
+- **Eliminated 21.6 s cold delay before the first spoken reply (`voice/engine.py`, `voice/tts_unified.py`):** `UnifiedTTS.warmup()` and `UnifiedVoiceEngine._warmup_bg()` previously skipped `silero`. Extracted `_ensure_silero_loaded()` to load `snakers4_silero-models_master` directly via `source="local"` (`1.64 s` vs network check, fallback to GitHub hub if needed) and warm up local `v5_ru.pt` at daemon startup with a short dummy synthesis (`warm_synth ~0.10 s`, zero unexpected downloads when weights are absent).
+- **Regression tests (`core/test_core.py`):** Updated `test_app_lifecycle_and_mode_switches` to assert raw `_on_speech_start` preserves active TTS while verified `_on_wake` stops it; added `test_self_echo_barge_in_guard_and_silero_warmup` (`33/33` OK in `core.test_core`, `87/87` across `core`/`nevada`/`bridge`).
+
+#### Live Verification (`Project AGY v2.4.2`, `Speakers 100%`, `Microphone Array`)
+- **TTS start latency (first reply):** **`586 ms`** (was **`21 593 ms`** cold — **37× faster**).
+- **Spoken playback duration:** **`8.99 s`** full utterance (was **`0.52–0.54 s`** self-aborted).
+- **`voice.interrupt` false aborts during playback:** **`0`** (was **`2`**).
+
+### Русский
+
+#### Исправления AgyQuickTask / голосового ассистента
+- **Устранено самопрерывание TTS через ~0.5 с (`voice/engine.py`, `project_agy.py`):** на ноутбуках без аппаратного эхоподавления (AEC) звук из динамиков попадал в микрофон выше порога `EnergyVAD` (`0.007 × 2.0 = 0.014` RMS за `60 ms`), из-за чего `_handle_speech_start()` и `_on_speech_start()` обрывали ответы через `0.52–0.54 s` (`abort_ms: 7.8–9.2 ms`). Добавлен флаг `VoiceConfig.energy_barge_in: bool = False` (по умолчанию выключен) — сырой всплеск энергии больше не убивает речь, а прерывание безопасно работает по подтверждённому wake-слову (не эху), подтверждённой речи в активном окне, Push-to-Talk (`start_ptt()`) и кнопке «Стоп».
+- **Убрана пауза 21.6 с перед первым голосовым ответом (`voice/engine.py`, `voice/tts_unified.py`):** `UnifiedTTS.warmup()` и `_warmup_bg()` раньше пропускали `silero`. Вынесен `_ensure_silero_loaded()` с быстрой загрузкой из локального кэша (`source="local"`, `1.64 s` без проверки GitHub, с откатом на hub при ошибке) и прогревом локального `v5_ru.pt` при старте демона (`warm_synth ~0.10 s`, без лишних загрузок если файла нет).
+- **Регрессионные тесты (`core/test_core.py`):** обновлён `test_app_lifecycle_and_mode_switches` (проверяет, что сырой `_on_speech_start` не обрывает TTS, а подтверждённый `_on_wake` — обрывает) и добавлен `test_self_echo_barge_in_guard_and_silero_warmup` (`33/33` в `core.test_core`, `87/87` в `core`/`nevada`/`bridge`).
+
+#### Живая проверка (`Project AGY v2.4.2`, динамики `100%`, встроенный микрофон)
+- **Старт речи (1-й ответ):** **`586 ms`** (было **`21 593 ms`** — **в 37× быстрее**).
+- **Длительность воспроизведения:** **`8.99 s`** полностью (было **`0.52–0.54 s`**).
+- **Ложных `voice.interrupt`:** **`0`** (было **`2`**).
+
+---
+
 ## [2.4.1] - 2026-12-28
 
 **Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)

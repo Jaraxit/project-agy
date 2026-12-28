@@ -87,6 +87,7 @@ class VoiceConfig:
     energy_threshold: float = 0.007
     max_utterance_s: float = 24.0
     barge_in_guard: bool = True
+    energy_barge_in: bool = False  # Disabled by default: laptop speakers trigger false self-barge-in without AEC
     barge_in_multiplier: float = 2.0
     post_tts_echo_guard_s: float = 1.1
     # Wake word & personal vocab
@@ -463,7 +464,7 @@ class UnifiedVoiceEngine:
             if not self._gaming_mode and self._stt_engine != "gigaam":
                 alias = "turbo" if self._stt_engine == "whisper_turbo" else "large-v3"
                 self.whisper.load(model=alias, warmup=True)
-            if self.tts.provider in ("auto", "local_piper"):
+            if self.tts.provider in ("auto", "local_piper", "silero"):
                 self.tts.warmup(background=False)
         except Exception as exc:
             self._last_error = str(exc)
@@ -713,6 +714,14 @@ class UnifiedVoiceEngine:
     def start_ptt(self) -> None:
         if self._muted:
             return
+        if self.tts.is_speaking:
+            abort_ms = self.tts.stop()
+            self._emit_bus("interrupt", {"abort_ms": round(abort_ms, 2), "reason": "ptt"})
+            if self._cb_interrupt:
+                try:
+                    self._cb_interrupt(abort_ms)
+                except Exception:
+                    pass
         with self._ptt_lock:
             self._ptt_active = True
             self._ptt_audio.clear()
@@ -793,9 +802,11 @@ class UnifiedVoiceEngine:
         self._emit_bus("mic_status", st)
 
     def _handle_speech_start(self) -> None:
-        if self.tts.is_speaking:
+        # Raw 60 ms energy onset must NOT abort TTS by default (no AEC on laptop speakers -> self-kill).
+        # Verified wake / non-echo speech / PTT / Stop abort TTS cleanly instead.
+        if self.config.energy_barge_in and self.tts.is_speaking:
             abort_ms = self.tts.stop()
-            self._emit_bus("interrupt", {"abort_ms": round(abort_ms, 2)})
+            self._emit_bus("interrupt", {"abort_ms": round(abort_ms, 2), "reason": "energy_barge_in"})
             if self._cb_interrupt:
                 try:
                     self._cb_interrupt(abort_ms)
@@ -1086,6 +1097,15 @@ class UnifiedVoiceEngine:
 
             self._last_wake_ts = time.monotonic()
 
+            if self.tts.is_speaking:
+                abort_ms = self.tts.stop()
+                self._emit_bus("interrupt", {"abort_ms": round(abort_ms, 2), "reason": "verified_wake"})
+                if self._cb_interrupt:
+                    try:
+                        self._cb_interrupt(abort_ms)
+                    except Exception:
+                        pass
+
             self._emit_bus(
                 "wake",
                 {
@@ -1133,6 +1153,14 @@ class UnifiedVoiceEngine:
         if self._is_tts_echo(res.text):
             log.info("Ignored TTS self-echo in active window: %r", res.text)
             return
+        if self.tts.is_speaking:
+            abort_ms = self.tts.stop()
+            self._emit_bus("interrupt", {"abort_ms": round(abort_ms, 2), "reason": "verified_speech"})
+            if self._cb_interrupt:
+                try:
+                    self._cb_interrupt(abort_ms)
+                except Exception:
+                    pass
         self._active_listen_until = 0.0
         log.info("Voice final (%s/%s, %.0f ms): %r", res.engine, res.device, res.elapsed_ms, res.text)
         self._emit_bus(
