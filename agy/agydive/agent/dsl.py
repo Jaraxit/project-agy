@@ -98,6 +98,7 @@ _SAY_PREFIX_RE = re.compile(r"^\s*(?:[-*•]\s+)?SAY(?::\s+|\s+)(.*)$", re.IGNOR
 _FENCE_RE = re.compile(r"^\s*```")
 _NUM_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)?$")
 _WAIT_UNIT_RE = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(ms|мс|s|sec|сек)?$", re.IGNORECASE)
+_KEY_REPEAT_RE = re.compile(r"^(.+?)\s*\*\s*(\d+)$")
 _VOL_RE = re.compile(r"^(?:up|down|mute|unmute|toggle|[+-]?\d+%?)$", re.IGNORECASE)
 _KV_PREFIX_RE = re.compile(r"^(?:x|y|x1|y1|x2|y2|cx|cy|r|dx|dy|ms)\s*=\s*", re.IGNORECASE)
 _INLINE_PIPE_VERB_RE = re.compile(
@@ -312,10 +313,23 @@ def parse_dsl_line(
         return DslAction(verb="TYPE", text=payload, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
 
     if verb == "KEY":
-        combo = _normalize_key_combo(rest)
+        repeat_n = 1
+        raw_key = rest.strip()
+        m_rep = _KEY_REPEAT_RE.match(raw_key)
+        if m_rep:
+            raw_key = m_rep.group(1).strip()
+            repeat_n = max(1, min(60, int(m_rep.group(2))))
+        combo = _normalize_key_combo(raw_key)
         if not combo:
             return None
-        return DslAction(verb="KEY", text=combo, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
+        return DslAction(
+            verb="KEY",
+            text=combo,
+            delta=repeat_n,
+            raw_line=raw_line,
+            turn_id=turn_id,
+            coord_mode=coord_mode,
+        )
 
     if verb == "LAUNCH":
         if not rest:

@@ -19,8 +19,8 @@ import time
 from typing import Any
 
 # Hard safety caps so prompts stay fast and never bloat LLM context.
-DEFAULT_MAX_TEXT_CHARS = 240
-DEFAULT_MAX_RUNS_CHARS = 180
+DEFAULT_MAX_TEXT_CHARS = 400
+DEFAULT_MAX_RUNS_CHARS = 280
 DEFAULT_MAX_TOGGLES = 8
 DEFAULT_QUERY_TIMEOUT_S = 0.55
 DEFAULT_FIRST_QUERY_TIMEOUT_S = 3.0
@@ -196,25 +196,59 @@ function Read-Snapshot($req) {
                 $curB = $null
                 $curI = $null
                 $curBuf = ""
-                for ($i = 0; $i -lt $walkLimit; $i++) {
-                    $moved = $r.MoveEndpointByUnit($epEnd, $unitChar, 1)
+                $pos = 0
+                $chunkSize = 8
+                while ($pos -lt $walkLimit) {
+                    $step = [Math]::Min($chunkSize, $walkLimit - $pos)
+                    $chunkRange = $r.Clone()
+                    $moved = $chunkRange.MoveEndpointByUnit($epEnd, $unitChar, $step)
                     if ($moved -eq 0) { break }
-                    if ($r.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) { break }
-                    $ch = [string]$r.GetText(1)
-                    if ([string]::IsNullOrEmpty($ch)) { break }
-                    $cw = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
-                    $ci = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
-                    $b = $false; if ($cw -ne $mixedVal -and $null -ne $cw) { $b = ([int]$cw -ge 600) }
-                    $itFlag = $false; if ($ci -ne $mixedVal -and $null -ne $ci) { $itFlag = [bool]$ci }
-                    if ($null -eq $curB) {
-                        $curB = $b; $curI = $itFlag; $curBuf = $ch
-                    } elseif ($b -eq $curB -and $itFlag -eq $curI) {
-                        $curBuf += $ch
-                    } else {
-                        $runs += @{ t = $curBuf; b = $curB; i = $curI }
-                        $curB = $b; $curI = $itFlag; $curBuf = $ch
+                    if ($chunkRange.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) {
+                        $chunkRange.MoveEndpointByRange($epEnd, $doc, $epEnd)
                     }
-                    $r.MoveEndpointByRange($epStart, $r, $epEnd)
+                    $cw = $chunkRange.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
+                    $ci = $chunkRange.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
+                    if ($cw -ne $mixedVal -and $ci -ne $mixedVal) {
+                        $seg = [string]$chunkRange.GetText($step + 2)
+                        if ([string]::IsNullOrEmpty($seg)) { break }
+                        $b = $false; if ($null -ne $cw) { $b = ([int]$cw -ge 600) }
+                        $itFlag = $false; if ($null -ne $ci) { $itFlag = [bool]$ci }
+                        if ($null -eq $curB) {
+                            $curB = $b; $curI = $itFlag; $curBuf = $seg
+                        } elseif ($b -eq $curB -and $itFlag -eq $curI) {
+                            $curBuf += $seg
+                        } else {
+                            $runs += @{ t = $curBuf; b = $curB; i = $curI }
+                            $curB = $b; $curI = $itFlag; $curBuf = $seg
+                        }
+                        $pos += $moved
+                        $r.MoveEndpointByRange($epStart, $chunkRange, $epEnd)
+                        $r.MoveEndpointByRange($epEnd, $r, $epStart)
+                        continue
+                    }
+                    # Mixed chunk: subdivide cleanly one character at a time inside this window
+                    $subCount = $step
+                    for ($j = 0; $j -lt $subCount -and $pos -lt $walkLimit; $j++) {
+                        $moved1 = $r.MoveEndpointByUnit($epEnd, $unitChar, 1)
+                        if ($moved1 -eq 0) { $pos = $walkLimit; break }
+                        if ($r.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) { $pos = $walkLimit; break }
+                        $ch = [string]$r.GetText(1)
+                        if ([string]::IsNullOrEmpty($ch)) { $pos = $walkLimit; break }
+                        $cw1 = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
+                        $ci1 = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
+                        $b1 = $false; if ($cw1 -ne $mixedVal -and $null -ne $cw1) { $b1 = ([int]$cw1 -ge 600) }
+                        $it1 = $false; if ($ci1 -ne $mixedVal -and $null -ne $ci1) { $it1 = [bool]$ci1 }
+                        if ($null -eq $curB) {
+                            $curB = $b1; $curI = $it1; $curBuf = $ch
+                        } elseif ($b1 -eq $curB -and $it1 -eq $curI) {
+                            $curBuf += $ch
+                        } else {
+                            $runs += @{ t = $curBuf; b = $curB; i = $curI }
+                            $curB = $b1; $curI = $it1; $curBuf = $ch
+                        }
+                        $pos += 1
+                        $r.MoveEndpointByRange($epStart, $r, $epEnd)
+                    }
                 }
                 if ($curBuf.Length -gt 0) {
                     $runs += @{ t = $curBuf; b = $curB; i = $curI }
@@ -345,7 +379,7 @@ def _collapse_runs(runs: list[dict[str, Any]], *, max_chars: int = 300) -> str:
     return "".join(parts)
 
 
-def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 920) -> str:
+def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1200) -> str:
     """Render a UIA snapshot dict as a compact prompt block, or '' if nothing useful."""
     if not snap or not snap.get("ok"):
         return ""
@@ -384,7 +418,17 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 9
             if markup:
                 lines.append(f"[UIA] Текст с разметкой({tlen}{suffix}){attr_str}: {markup}")
             else:
-                lines.append(f'[UIA] Текст({tlen}{suffix}){attr_str}: "{txt}"')
+                sel_obj = snap.get("selection")
+                if isinstance(sel_obj, dict) and isinstance(sel_obj.get("start"), int) and isinstance(sel_obj.get("end"), int):
+                    s0 = max(0, min(len(txt), sel_obj["start"]))
+                    s1 = max(s0, min(len(txt), sel_obj["end"]))
+                    if s0 == s1:
+                        marked = f"{txt[:s0]}⎸{txt[s0:]}"
+                    else:
+                        marked = f"{txt[:s0]}«{txt[s0:s1]}»{txt[s1:]}"
+                    lines.append(f'[UIA] Текст({tlen}{suffix}){attr_str}: "{marked}"')
+                else:
+                    lines.append(f'[UIA] Текст({tlen}{suffix}){attr_str}: "{txt}"')
         elif "value" in snap and str(snap.get("value") or ""):
             val = str(snap.get("value") or "")
             lines.append(f'[UIA] Значение: "{val}"')

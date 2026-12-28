@@ -22,6 +22,7 @@
    - `AgyQuickTask` (голосовой ассистент с wake word и тихими задачами на ПК)
    - `AgyScout` (по умолчанию выключен, отправляет выбранной модели выдержки команд AGY и заголовки GitHub, включая приватные, см. `SCOUT.md`)
    - `AgyConsole` (боковая панель мониторинга активности, мыслей, диффов и Swarm в Antigravity)
+   - `Gemini Web` *(опционально, по умолчанию выключено; MIT — см. `integrations/gemini-web/THIRD_PARTY_NOTICES.md`: Asa / Vumb-VibeCoder, furinamikuvn (Nukumizu), giakiet22102006)* — встроенный **Gemini Web Composer & Tailscale Bridge** (`127.0.0.1:8788`).
 4. **Какие модели речи скачать** (в архивах исходников модели не вшиты; при загрузке разделены на **Распознавание речи (STT)** и **Синтез речи (TTS)**):
    - **`all_core` (база для `AGY` — ставится по умолчанию):**
      - *STT:* `Silero VAD` (0.6 MB) + `GigaAM v3 int8 RU` (~230 MB) + **`Whisper large-v3`** (~3.1 GB, CUDA / высокая точность)
@@ -112,6 +113,11 @@
    python -c "import sys; sys.path.insert(0, r'<путь к Project AGY без слеша в конце>'); from core import prompt_builder as pb; enabled, text = pb.load_prompt_from_config(); pb.sync_to_gemini_md(pb.default_gemini_md_path(), text if enabled else ''); print('GEMINI.md synced', 'enabled=' + str(enabled))"
    ```
 3. Если пользователь включил **`AgyConsole`** — найди папку `agy-console` (рядом с `agy/` в корне репозитория/архива) или `AgyConsole` (в распакованном архиве релиза) и скопируй её в `%USERPROFILE%\.gemini\config\plugins\pulse-console` *(текущий ID плагина в Antigravity)*. Если папка не найдена — предупреди пользователя и пропусти этот шаг.
+4. **Опционально — `Gemini Web` (`integrations/gemini-web/`):** только если пользователь явно выбрал этот модуль на Шаге 1 (и установлен **Node.js**; для сборки `agy-theme-daemon.exe` нужен **Rust/Cargo**):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File "<путь к Project AGY>\integrations\gemini-web\Install Gemini Web.ps1" -BuildRust
+   ```
+   *(Устанавливает плагин `tailscale-bridge` и `PreInvocation`-хук в `%USERPROFILE%\.gemini\config\`, порт `127.0.0.1:8788`, не конфликтует с `AgyHub` `8765` и `AgyConsole` `7799`. Без `-BuildRust` ставится только плагин. Лицензия **MIT**: авторы **Asa (`Vumb-VibeCoder`)**, **furinamikuvn (Nukumizu)** и **giakiet22102006**.)*
 
 ---
 

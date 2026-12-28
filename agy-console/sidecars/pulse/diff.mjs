@@ -282,11 +282,13 @@ function parseTs(val) {
 
 function firstThinkingLine(thinking) {
   if (!thinking || typeof thinking !== 'string') return '';
-  for (const raw of thinking.split(/\r?\n/)) {
-    const line = raw.trim().replace(/^#+\s*/, '').replace(/^\*+|\*+$/g, '').trim();
-    if (line) return clampLine(line, 150);
-  }
-  return '';
+  return thinking
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((raw) => raw.trimEnd())
+    .join('\n')
+    .trim();
 }
 
 function extractCommandPreview(content) {

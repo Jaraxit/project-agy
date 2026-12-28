@@ -441,7 +441,7 @@ class TestConfigAndEvents(unittest.TestCase):
         self.assertGreaterEqual(default_cfg.escalation_timeout_s, 60.0)
         self.assertEqual(default_cfg.max_steps, 16)
         self.assertEqual(default_cfg.session_rotate_turns, 24)
-        self.assertEqual(default_cfg.session_max_images, 10)
+        self.assertEqual(default_cfg.session_max_images, 12)
         self.assertIsNone(default_cfg.stt_model)
         self.assertEqual(cfg.dense_profile(), (1280, 68))
         sd = cfg.safe_dict()
@@ -850,6 +850,14 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             window_action_fn=lambda act, tgt="": {"ok": True},
         )
         self.assertFalse(rmax_none.handled)
+
+    def test_key_repeat_bounds(self) -> None:
+        for command, expected in (("KEY shift+right", 1), ("KEY shift+right*4", 4),
+                                  ("KEY shift+right*0", 1), ("KEY shift+right*80", 60)):
+            with self.subTest(command=command):
+                action = parse_dsl_line(command)
+                self.assertEqual(action.text, "shift+right")
+                self.assertEqual(action.delta, expected)
 
     def test_inline_pipe_dsl_split_and_preserve_type_launch(self) -> None:
         actions: list[DslAction] = []

@@ -60,7 +60,7 @@ class AppConfig:
     agy_path: str = field(default_factory=find_default_agy_path)
     acp_cwd: str = field(default_factory=default_runtime_dir)
     session_rotate_turns: int = 24
-    session_max_images: int = 10
+    session_max_images: int = 12
     acp_timeout_s: float = 20.0
 
     # Optional BYO direct Gemini Flash streaming backend
@@ -73,13 +73,13 @@ class AppConfig:
     extra_system_prompt: str = ""
     max_steps: int = 16
     continuous_max_steps: int = 100
-    watch_poll_interval_s: float = 1.5
+    watch_poll_interval_s: float = 0.35
     watch_timeout_s: float = 180.0
-    watch_settle_s: float = 0.6
+    watch_settle_s: float = 0.20
     move_threshold_px: int = 14
     esc_stops: bool = True
-    settle_delay_ms: int = 90
-    cursor_glide_ms: int = 55
+    settle_delay_ms: int = 55
+    cursor_glide_ms: int = 40
     fast_path_enabled: bool = True
     uia_context_enabled: bool = True
     trace_logs: bool = True

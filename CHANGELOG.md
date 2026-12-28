@@ -4,6 +4,30 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.0beta4] - 2026-12-28
+
+### English
+
+- **AgyDive** captures the screen and reads Windows UI Automation in parallel. It tracks the caret and selected text, so keyboard edits count as progress even when the screen barely changes.
+- **Keyboard actions** can repeat up to 60 times. For example, `KEY shift+right*4` selects four characters. The same confirmation rules apply to repeated shortcuts. Auto mode groups up to 20 actions and skips intermediate narration.
+- **AgyConsole** now displays the full text of each thinking event, preserving paragraphs and line breaks. Long lines wrap instead of being cut off at 150 characters.
+- **Gemini Web** adds Gemini chat to Antigravity through the optional Composer and Tailscale Bridge integration. The default appearance stays intact. The button now fits the Russian toolbar when the input is empty, and history labels and common bridge messages are available in English.
+- **AgyPhone** is signed with the same certificate as beta3. This build updates the version to `2.4.0beta4` (`versionCode = 26`) with no changes to phone features.
+
+**Gemini Web is off by default.** The AgyHub switch saves your preference. Installing or stopping the separate bridge is a manual step. If you use Gemini Web, prompts, synced conversation context and selected attachments can be sent to Google Gemini. [Setup guide](agy/integrations/gemini-web/README.md)
+
+### Русский
+
+- **AgyDive** параллельно делает снимок экрана и читает данные Windows UI Automation. По положению курсора и выделению текста агент видит результат правок, даже когда изображение почти не меняется.
+- **Команды клавиатуры** можно повторять до 60 раз. Например, `KEY shift+right*4` выделяет четыре символа. Для повторов действуют те же правила подтверждения. В авторежиме агент объединяет до 20 действий и пропускает промежуточные реплики.
+- **AgyConsole** теперь показывает текст каждого блока размышлений целиком, сохраняя абзацы и разрывы строк. Длинные строки переносятся без обрезки на 150-м символе.
+- **Gemini Web** добавляет чат Gemini в Antigravity через опциональную интеграцию Composer и Tailscale Bridge. Стандартное оформление сохраняется. Исправлено положение кнопки на русской панели при пустом поле ввода. Подписи истории и основные сообщения моста переведены на английский.
+- **AgyPhone** подписан тем же сертификатом, что и beta3. Версия обновлена до `2.4.0beta4` (`versionCode = 26`). Функции приложения на телефоне не изменились.
+
+**Gemini Web по умолчанию выключен.** Переключатель AgyHub сохраняет выбор. Мост устанавливается и останавливается отдельно. При работе с Gemini Web запросы, синхронизированный контекст разговора и выбранные вложения могут передаваться в Google Gemini. [Установка](agy/integrations/gemini-web/README.md)
+
+---
+
 ## [2.4.0beta3] - 2026-12-27
 
 ### Added — AgyScout Omniscient Read-Only Layer, Opt-In Screenshots, Connectors & Memory

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -66,29 +67,31 @@ from .uia_context import UiaContextReader
 
 SYSTEM_PROMPT_RU = (
     "Ты — AgyDive. Без размышлений и markdown, только DSL. Координаты 0..1000.\n"
-    "Жёсткий лимит: SAY строго <=5 слов по-русски, затем действия (можно батчем, не-рисующий батч<=12). DONE только когда цель выполнена.\n"
-    "SAY txt | MOVE x y | POINT x y метка | BOX x1 y1 x2 y2 метка | CLICK x y | DCLICK x y | RCLICK x y | "
+    "СКОРОСТЬ: В AUTO начинай сразу с действия (без SAY на промежуточных шагах; SAY <=3 слов только на ошибке/смене цели/DONE). "
+    "Батчируй ВСЕ уже видимые независимые правки в ОДИН ход (не-рисующий батч<=20). DONE только когда цель выполнена.\n"
+    "SAY txt | MOVE x y | POINT x y метка | BOX x1 y1 x2 y2 метка | CLICK x y | DCLICK x y | TCLICK x y | RCLICK x y | "
     "DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | PATH x1 y1 x2 y2 ... [move] | "
-    "SCROLL x y dy | TYPE txt | KEY combo | ZOOM x y | VOL v | LAUNCH app | FOCUS win | WATCH [с] | ASK msg | DONE\n"
+    "SCROLL x y dy | TYPE txt | KEY combo[*N] | ZOOM x y | WATCH [с] | VOL v | LAUNCH app | FOCUS win | ASK msg | DONE\n"
+    "KEY combo*N повторяет клавишу за 1 строку (напр. KEY right*10, KEY shift+right*3, KEY ctrl+right*2, KEY backspace*5, N<=60). "
+    "Предпочитай ctrl+left/right, home/end, ctrl+a, ctrl+f вместо пошаговых стрелок.\n"
     "TYPE=Unicode(любая раскладка). CIRCLE/INFINITY r — в долях высоты 0..500 (идеальный круг на 16:9). "
     "Текст в Paint: DRAG широкую рамку(не CLICK), TYPE фразой без Enter на каждом слове; шрифт/размер меняй до ввода.\n"
     "РИСОВАНИЕ В PAINT: снимай выделение фигуры клавишей KEY esc (или выбором инструмента), НИКОГДА не кликай наугад по пустому месту холста при активной Заливке/Кисти/Фигуре — это случайно зальёт фон! "
     "Не очищай весь холст (ctrl+a + delete) ради мелкой правки; при ошибке делай 1–2 ctrl+z, а не массовый откат.\n"
-    "ТОЧНОСТЬ И СКОРОСТЬ: в редакторах текста/таблицах используй Shift+Left/Right, Ctrl+A, Home/End; "
+    "ТОЧНОСТЬ И СКОРОСТЬ: в редакторах текста/таблицах используй Shift+Left/Right, Ctrl+A, Home/End и KEY combo*N; "
     "при выборе цвета/шрифта/меню проверяй открытие панели и результат на следующем скриншоте. "
-    "ГИБРИД [UIA]: если в запросе есть блок [UIA] (точный текст, выделение, разметка [B]/[I], шрифт/размер/цвет, переключатели ON/OFF), "
-    "ДОВЕРЯЙ [UIA] вместо догадок по пикселям — не нажимай B/ctrl+b на уже жирном символе и не переключай то, что уже в нужном состоянии. "
-    "Не повторяй одно и то же действие, если экран не изменился — смени координаты, используй ZOOM или другой способ.\n"
+    "ГИБРИД [UIA]: в блоке [UIA] символ ⎸ показывает точную позицию курсора (caret), «...» — выделенный текст, а [B]/[I] — разметку; "
+    "ДОВЕРЯЙ [UIA] вместо догадок по пикселям — не нажимай B/ctrl+b на уже жирном символе, не переключай то, что уже в нужном состоянии, и НЕ трать ход на ZOOM, если позиция/координаты уже видны в [UIA]. "
+    "Не повторяй одно и то же действие, если экран и [UIA] не изменились — смени координаты, используй ZOOM или другой способ.\n"
     "Если поисковик показал капчу — НЕ обходи её; открой другой поисковик (DuckDuckGo / Bing) или спроси пользователя через ASK.\n"
     "ЗАПУСК ПРИЛОЖЕНИЙ: ВСЕГДА используй LAUNCH (mspaint.exe, notepad.exe, calc.exe, explorer.exe, chrome.exe, taskmgr.exe, ms-settings:) "
     "или FOCUS win / клик по ярлыку/меню Пуск. "
     "ИЗБЕГАЙ подтверждений (да/нет): НЕ вызывай KEY win+r, KEY win+x, KEY ctrl+q, KEY alt+f4, LAUNCH cmd/powershell/pwsh/regedit, "
     "если пользователь прямо этого не просил — закрывай окна кликом по крестику, а программы запускай напрямую через LAUNCH.\n"
     "Длинный список->SCROLL -40/PageDown. Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
-    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/WATCH/DONE. "
+    "Многоэтапная/игровая задача->WATCH вместо раннего DONE. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/PATH move/WATCH/ASK/DONE. "
     "ASK ТОЛЬКО при реально опасных действиях (удаление навсегда, оплата, пароли, перезагрузка, потеря несохранённого). Мелко->ZOOM.\n"
-    "Советы: перед слепым поиском учитывай UI-структуру окна и текст ошибок; при ожидании загрузки/рендера/нового задания используй WATCH вместо раннего DONE. "
-    "НЕ вызывай WATCH после обычного ввода текста или клика в мгновенном интерфейсе — просто продолжай на следующем шаге."
+    "НЕ вызывай WATCH после обычного ввода текста или клика в мгновенном интерфейсе — только для реальной загрузки/ожидания нового экрана!"
 )
 
 _CONTINUOUS_GOAL_RE = re.compile(
@@ -595,6 +598,13 @@ class AgyDiveApp:
                 self.uia.stop()
             except Exception:
                 pass
+        uia_exec = getattr(self, "_uia_exec", None)
+        if uia_exec is not None:
+            try:
+                uia_exec.shutdown(wait=False)
+            except Exception:
+                pass
+            self._uia_exec = None
 
         self._started = False
 
@@ -1199,8 +1209,10 @@ class AgyDiveApp:
         watch_timeout_streak = 0
         clean_progress_streak = 0
         steps_since_rotate = 0
+        prev_uia_sig = ""
+        last_screen_wh: tuple[int, int] = (1920, 1080)
         self._soft_safety_redirects_turn = 0
-        rotate_every = max(4, min(10, int(getattr(self.config, "session_max_images", 12) or 12)))
+        rotate_every = max(4, min(14, int(getattr(self.config, "session_max_images", 12) or 12)))
         goal_wants_dense = bool(_DENSE_HINT_RE.search(clean))
         total_actions = 0
         escalated_any = False
@@ -1276,6 +1288,15 @@ class AgyDiveApp:
                     self._handle_ask(ask_act, frame=None, reason=ask_act.text)
                     break
 
+                uia_future = None
+                if self.uia is not None and self.uia.enabled and zoom_center is None:
+                    uia_exec = getattr(self, "_uia_exec", None)
+                    if uia_exec is None:
+                        uia_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agydive-uia-par")
+                        self._uia_exec = uia_exec
+                    uia_w, uia_h = last_screen_wh
+                    uia_future = uia_exec.submit(self.uia.snapshot_text, uia_w, uia_h)
+
                 frame, frame_kind = self._capture_for_step(
                     clean,
                     step_idx=step_idx,
@@ -1283,16 +1304,23 @@ class AgyDiveApp:
                     force_dense=(dense_mode or escalated_mode),
                 )
                 zoom_center = None
+                if frame_kind == "full" and frame.orig_width > 0 and frame.orig_height > 0:
+                    last_screen_wh = (frame.orig_width, frame.orig_height)
 
                 uia_block = ""
-                if self.uia is not None and self.uia.enabled:
+                if uia_future is not None:
+                    try:
+                        uia_block = uia_future.result(timeout=1.2) or ""
+                    except Exception:
+                        uia_block = ""
+                elif self.uia is not None and self.uia.enabled:
                     try:
                         uia_block = self.uia.snapshot_text(frame.orig_width, frame.orig_height)
                     except Exception:
                         uia_block = ""
-                    if uia_block:
-                        first_ln = uia_block.splitlines()[0][:90]
-                        self._trace("UIA", f"{len(uia_block)}c {first_ln}")
+                if uia_block:
+                    first_ln = uia_block.splitlines()[0][:90]
+                    self._trace("UIA", f"{len(uia_block)}c {first_ln}")
 
                 if self.config.direct_gemini and getattr(self.backend, "name", "") == "gemini_direct":
                     use_model = self.config.direct_gemini_model
@@ -1434,9 +1462,11 @@ class AgyDiveApp:
                     ):
                         guard.arm()
                         step_state["guard_armed"] = True
-                    # Brief settle between batched mutating actions so UI registers focus/text
-                    if step_state["actions"] > 0 and action.verb in _MUTATING_VERBS and self.config.settle_delay_ms > 0:
-                        if self._abort_event.wait(0.01):
+                    # Brief settle between batched mutating actions; skip sleep between chained KEY/TYPE!
+                    prev_verb = step_state.get("last_verb", "")
+                    fast_kbd_chain = action.verb in ("KEY", "TYPE") and prev_verb in ("KEY", "TYPE")
+                    if step_state["actions"] > 0 and action.verb in _MUTATING_VERBS and not fast_kbd_chain and self.config.settle_delay_ms > 0:
+                        if self._abort_event.wait(0.008):
                             return
                     try:
                         executed = self._execute_action(action, frame, confirmed=False, step_state=step_state)
@@ -1450,6 +1480,7 @@ class AgyDiveApp:
                         executed = False
                     if executed:
                         step_state["actions"] += 1
+                        step_state["last_verb"] = action.verb
                         if action.verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG", "MOVE", "POINT", "BOX", "SCROLL", "TYPE", "KEY", "LAUNCH", "FOCUS", "VOL", "CIRCLE", "INFINITY", "PATH"):
                             step_state["last_action_badge"] = action.verb
                             if action.x is not None and action.y is not None:
@@ -1790,7 +1821,7 @@ class AgyDiveApp:
                     break
 
                 # Wait for UI settle before next capture (longer for win+d / LAUNCH / FOCUS / DCLICK)
-                settle_ms = max(self.config.settle_delay_ms, 320) if step_state["slow_settle"] else self.config.settle_delay_ms
+                settle_ms = max(self.config.settle_delay_ms, 220) if step_state["slow_settle"] else self.config.settle_delay_ms
                 if settle_ms > 0:
                     if self._abort_event.wait(settle_ms / 1000.0) and not self._steer_event.is_set():
                         break
@@ -1800,17 +1831,21 @@ class AgyDiveApp:
                         guard.disarm()
                     except Exception:
                         pass
+                uia_changed = bool(uia_block) and (uia_block != prev_uia_sig)
+                if uia_block:
+                    prev_uia_sig = uia_block
+                progressed = bool(frame.changed) or uia_changed
                 if not step_state["non_visual_step"]:
-                    if frame.changed:
+                    if progressed:
                         unchanged_streak = 0
                         if not step_state["last_error"] and not no_action_output:
                             clean_progress_streak += 1
-                            # Recover back to fast gemini-helium-low as soon as real visual progress resumes!
+                            # Recover back to fast gemini-helium-low as soon as real visual/UIA progress resumes!
                             if escalated_mode:
                                 escalated_mode = False
                                 self._trace("ESC", f"progress resumed -> returning to {self.config.model}")
-                            # Decay dense 1280px back to fast scout 800px after 2 clean progressing steps!
-                            if dense_mode and not goal_wants_dense and not is_correction and clean_progress_streak >= 2:
+                            # Decay dense 1280px back to fast scout 800px promptly after clean progress!
+                            if dense_mode and not goal_wants_dense and not is_correction and clean_progress_streak >= 1:
                                 dense_mode = False
                                 self._trace("CAP", "progressing smoothly -> decaying capture back to fast scout profile")
                     else:
@@ -1892,7 +1927,7 @@ class AgyDiveApp:
                         and isinstance(c_hash, int)
                         and (c_hash ^ base_dhash).bit_count() > 3
                     )
-                    if hash_jump or d_score > 6.0:
+                    if hash_jump or d_score > 4.0:
                         self._trace("WATCH", f"screen changed (mse={d_score:.1f}, hash_jump={hash_jump}) — resuming")
                         if settle_s > 0 and self._abort_event.wait(settle_s):
                             return bool(self._steer_event.is_set())
@@ -2340,16 +2375,27 @@ class AgyDiveApp:
         if verb == "KEY":
             self._set_state("acting", "HOTKEY")
             self._restore_hud_focus()
+            reps = max(1, min(60, int(action.delta or 1)))
+            label = f"{action.text}*{reps}" if reps > 1 else action.text
             if self.overlay is not None:
-                self.overlay.set_status(action.text, action="HOTKEY")
-            self._trace("EXEC", f"KEY {action.text}")
+                self.overlay.set_status(label, action="HOTKEY")
+            self._trace("EXEC", f"KEY {label}")
             clear_last_input_error()
-            self.input.hotkey(action.text)
+            if self.input.hotkey is engine_hotkey:
+                is_single = "+" not in action.text
+                hold_ms = 0 if is_single else 4
+                delay_ms = 0 if is_single else 4
+                self.input.hotkey(action.text, repeat=reps, hold_ms=hold_ms, delay_ms=delay_ms)
+            else:
+                for _ in range(reps):
+                    if self._abort_event.is_set():
+                        return False
+                    self.input.hotkey(action.text)
             inp_err = last_input_error()
             if inp_err is not None:
                 self._surface_input_error("KEY", inp_err, step_state)
                 return False
-            self._note_step_action(step_state, f"KEY {action.text} ok")
+            self._note_step_action(step_state, f"KEY {label} ok")
             if step_state is not None:
                 toks = _hotkey_tokens(action.text)
                 if toks in _INTERMEDIATE_HOTKEYS:
@@ -2359,7 +2405,7 @@ class AgyDiveApp:
                     if not pure_desktop:
                         step_state["force_continue"] = True
                     step_state["slow_settle"] = True
-            self._record_action(f"KEY {action.text}")
+            self._record_action(f"KEY {label}")
             return True
 
         if verb == "VOL":

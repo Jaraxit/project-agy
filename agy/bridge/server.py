@@ -318,7 +318,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.0beta3"
+    VERSION = "2.4.0beta4"
 
     def __init__(
         self,
@@ -459,7 +459,7 @@ class BridgeServer:
             "phonesOnline": len(self.get_connected_phones()),
             "enabledModules": {
                 k: self._module_enabled(k)
-                for k in ("agyDive", "agyPhone", "agyQuickTask", "agyConsole", "agyScout")
+                for k in self._modules_dict()
             },
             "disabledMcpCount": len(self._disabled_mcp_list()),
             "configSummary": cfg_sum,
@@ -814,6 +814,7 @@ class BridgeServer:
             "agyConsole": bool(d.get("agyConsole", True)),
             "agyQuickTask": bool(d.get("agyQuickTask", True)),
             "agyScout": bool(d.get("agyScout", False)),
+            "geminiWeb": bool(d.get("geminiWeb", False)),
         }
 
     def _disabled_mcp_list(self) -> List[str]:
@@ -4076,6 +4077,7 @@ class BridgeServer:
                 "models": ["silero_vad", "gigaam", "whisper_large_v3", "silero_v5_ru", "ru_RU-irina-medium"],
             },
             "agyConsole": {"mcpTools": [], "models": []},
+            "geminiWeb": {"mcpTools": [], "models": []},
             "agyScout": {"mcpTools": ["phone_message", "pc_toast", "push_notify", "check-processes"], "models": []},
         }
         mcp_items = []

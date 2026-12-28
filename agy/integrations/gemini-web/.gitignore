@@ -1,0 +1,9 @@
+/target/
+/daemon.pid
+/plugins/tailscale-bridge/*.tmp
+/plugins/tailscale-bridge/*.json
+!/plugins/tailscale-bridge/plugin.json
+!/plugins/tailscale-bridge/mcp_config.json
+!/plugins/tailscale-bridge/hooks.json
+!/plugins/tailscale-bridge/policy.json
+/plugins/tailscale-bridge/chrome-profile/

@@ -387,6 +387,7 @@ class ProjectAgyConfig:
             "agyConsole": True,
             "agyQuickTask": True,
             "agyScout": False,
+            "geminiWeb": False,
         }
     )
     disabledMcpTools: list[str] = field(default_factory=list)
@@ -479,6 +480,7 @@ class ProjectAgyConfig:
                     "agyConsole": bool((self.modules or {}).get("agyConsole", True)),
                     "agyQuickTask": bool((self.modules or {}).get("agyQuickTask", True)),
                     "agyScout": bool((self.modules or {}).get("agyScout", False)),
+                    "geminiWeb": bool((self.modules or {}).get("geminiWeb", False)),
                 },
                 "disabledMcpTools": sorted({str(x).strip() for x in (self.disabledMcpTools or []) if str(x).strip()}),
                 "promptEnabled": bool(self.promptEnabled),
@@ -559,8 +561,9 @@ class ProjectAgyConfig:
                         "agyConsole": bool((self.modules or {}).get("agyConsole", True)),
                         "agyQuickTask": bool((self.modules or {}).get("agyQuickTask", True)),
                         "agyScout": bool((self.modules or {}).get("agyScout", False)),
+                        "geminiWeb": bool((self.modules or {}).get("geminiWeb", False)),
                     }
-                    for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask", "agyScout"):
+                    for mk in ("agyDive", "agyPhone", "agyConsole", "agyQuickTask", "agyScout", "geminiWeb"):
                         if mk in value:
                             merged[mk] = _parse_bool(value[mk], merged[mk])
                     coerced = merged

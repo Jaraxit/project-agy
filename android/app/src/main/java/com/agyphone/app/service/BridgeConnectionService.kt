@@ -894,7 +894,7 @@ class BridgeConnectionService : Service() {
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         val appVer = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.4.0beta3"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.4.0beta4"
         val payload = JSONObject()
             .put("type", "device_info")
             .put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())

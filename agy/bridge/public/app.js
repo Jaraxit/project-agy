@@ -95,6 +95,8 @@
       mod_agyphone_desc: "Звонки, чат и пульт с Android-телефона",
       mod_agyqt_desc: "Голосовой wake word и тихие команды на ПК",
       mod_agyconsole_desc: "Боковая консоль диффов, мыслей и Swarm",
+      mod_geminiweb_desc: "Чат Gemini в Antigravity",
+      geminiweb_hint: "Требуется отдельная установка Gemini Web. Переключатель сохраняет выбор в AGY. Запуском и остановкой моста управляет плагин.",
       mc_agy: "Код и задачи",
       mc_qt: "Тихие задачи на ПК",
       mc_dive: "Управление экраном",
@@ -333,6 +335,8 @@
       mod_agyphone_desc: "Android calls, chat & remote bridge",
       mod_agyqt_desc: "Voice wake word & quiet PC tasks",
       mod_agyconsole_desc: "Sidecar diff, thoughts & Swarm console",
+      mod_geminiweb_desc: "Gemini chat in Antigravity",
+      geminiweb_hint: "Gemini Web requires separate installation. This switch saves your preference in AGY. The plugin controls the bridge process.",
       mc_agy: "Code & tasks",
       mc_qt: "Quiet PC tasks",
       mc_dive: "Screen control",
@@ -493,7 +497,7 @@
   let lastQueueCount = 0;
   let lastTimersCount = 0;
   let _modState = {
-    modules: { agyDive: true, agyPhone: true, agyConsole: true, agyQuickTask: true, agyScout: false },
+    modules: { agyDive: true, agyPhone: true, agyConsole: true, agyQuickTask: true, agyScout: false, geminiWeb: false },
     mcpTools: [],
     disabledMcpTools: [],
   };
@@ -511,6 +515,7 @@
     agyPhone: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/></svg>`,
     agyQuickTask: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>`,
     agyConsole: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+    geminiWeb: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>`,
   };
 
   function t(key, ...args) {
@@ -2380,7 +2385,7 @@
   let _lastModelsData = null;
 
   function _modDisplayName(k) {
-    return ({ agyDive: "AgyDive", agyPhone: "AgyPhone", agyQuickTask: "AgyQuickTask", agyConsole: "AgyConsole", agyScout: "AgyScout" })[k] || k;
+    return ({ agyDive: "AgyDive", agyPhone: "AgyPhone", agyQuickTask: "AgyQuickTask", agyConsole: "AgyConsole", agyScout: "AgyScout", geminiWeb: "Gemini Web" })[k] || k;
   }
 
   function updateVoiceModelWarning() {
@@ -2493,7 +2498,7 @@
 
   // -------- Modules & MCP Toggles --------
   function updateModuleStats() {
-    const keys = ["agyDive", "agyPhone", "agyQuickTask", "agyConsole", "agyScout"];
+    const keys = ["agyDive", "agyPhone", "agyQuickTask", "agyConsole", "agyScout", "geminiWeb"];
     const modOn = keys.filter((k) => _modState.modules[k] !== false).length;
     const totalTools = (_modState.mcpTools || []).length || 52;
     const disSet = new Set(_modState.disabledMcpTools || []);
@@ -2571,10 +2576,12 @@
       ["agyQuickTask", "AgyQuickTask", t("mod_agyqt_desc")],
       ["agyConsole", "AgyConsole", t("mod_agyconsole_desc")],
       ["agyScout", "AgyScout", t("scout_desc")],
+      ["geminiWeb", "Gemini Web", t("mod_geminiweb_desc")],
     ];
     el.innerHTML = defs.map(([k, title, desc]) => {
       const on = _modState.modules[k] !== false;
-      const hint = k === "agyScout" ? esc(t("scout_privacy")) : "";
+      const hint = k === "agyScout" ? esc(t("scout_privacy")) :
+        k === "geminiWeb" ? esc(t("geminiweb_hint")) : "";
       return `<label class="mod-card${on ? " enabled" : ""}"${hint ? ` title="${hint}"` : ""}>` +
         `<span class="mod-icon" aria-hidden="true">${MOD_ICONS[k] || ""}</span>` +
         `<span class="mod-state">${esc(on ? t("mod_on") : t("mod_off"))}</span>` +

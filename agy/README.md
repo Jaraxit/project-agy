@@ -140,3 +140,17 @@ netsh advfirewall firewall add rule name="Project AGY Bridge (TCP 8765)" dir=in 
 1. Нажмите `Win+R` → `shell:startup`.
 2. Создайте ярлык на **`Start Project AGY.vbs`** (запускает `pythonw.exe project_agy.py` скрыто, без окна консоли и без путей OneDrive).
 3. Для автоматического перезапуска при сбое используйте ярлык на **`Start Project AGY Safe.bat`** (с режимом окна «Свёрнуто»).
+
+---
+
+## Сторонние интеграции и лицензии (MIT)
+
+- **Опциональный модуль `Gemini Web` (`integrations/gemini-web/`, выключен по умолчанию):**
+  - Встраивает **`Antigravity-gemini-but-website`** (Gemini Web Composer + Tailscale Bridge, порт `127.0.0.1:8788`).
+  - Установка опциональна: `powershell -ExecutionPolicy Bypass -File "integrations\gemini-web\Install Gemini Web.ps1" [-BuildRust]` (также поддерживается в `INSTALL_WITH_ANTIGRAVITY.md`).
+  - **MIT License — упоминания авторов:**
+    - Copyright (c) 2026 **Asa** (`Vumb-VibeCoder`) — [Vumb-VibeCoder/Antigravity-gemini-but-website](https://github.com/Vumb-VibeCoder/Antigravity-gemini-but-website)
+    - Copyright (c) 2026 **furinamikuvn (Nukumizu)** — [furinamikuvn/antigravity-custom-theme-mod](https://github.com/furinamikuvn/antigravity-custom-theme-mod) *(Tawa Rust Edition)*
+    - Copyright (c) 2026 **giakiet22102006** — [giakiet22102006/antigravity-custom-theme-skill](https://github.com/giakiet22102006/antigravity-custom-theme-skill)
+    - **Antigravity Custom Theme Contributors**
+  - Полный текст лицензии и список локальных правок: [`integrations/gemini-web/LICENSE`](integrations/gemini-web/LICENSE) и [`integrations/gemini-web/THIRD_PARTY_NOTICES.md`](integrations/gemini-web/THIRD_PARTY_NOTICES.md).
