@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readConversation } from './tailer.mjs';
+import { scanBackgroundTasks } from './tasks.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -476,7 +477,7 @@ export function handleStream(params, defaultConvId = '') {
   }
   let convId = requestedConv;
 
-  const rawMode = String(params.mode || 'auto').toLowerCase();
+  const rawMode = String(params.mode || 'active').toLowerCase();
   const modeReq = rawMode === 'swarm6' ? 'swarm12' : rawMode; // auto | active | solo | swarm12 | all
   const hideKilled = params.hideKilled !== '0' && params.hideKilled !== 'false';
   const includeRoles = params.includeRoles === '1' || params.includeRoles === 'true';
@@ -680,6 +681,14 @@ export function handleStream(params, defaultConvId = '') {
 }
 
 function finalizeResponse({ modeResolved, convId, swarmInfo, panes, totalAvailable, pageOffset }) {
+  let bgTasks = [];
+  if (convId && isValidId(convId)) {
+    const appDataDirs = resolveAppDataDirs();
+    const appData = findConvAppData(appDataDirs, convId);
+    const compactLog = brainDirOf(appData, convId, '.system_generated', 'logs', 'transcript.jsonl');
+    const tasksDir = brainDirOf(appData, convId, '.system_generated', 'tasks');
+    if (compactLog) bgTasks = scanBackgroundTasks(compactLog, tasksDir, convId);
+  }
   let added = 0;
   let removed = 0;
   let tokPerSec = 0;
@@ -703,12 +712,14 @@ function finalizeResponse({ modeResolved, convId, swarmInfo, panes, totalAvailab
     totalAvailable,
     pageOffset,
     panes,
+    bgTasks,
     totals: {
       added,
       removed,
       tokPerSec: Math.round(tokPerSec),
       linesPerSec: Number(linesPerSec.toFixed(1)),
       activeCount,
+      activeTasks: bgTasks.length,
       paneCount: panes.length,
     },
   };

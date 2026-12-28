@@ -4,6 +4,36 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.3] - 2026-12-28
+
+**Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
+
+### English
+
+#### AgyConsole Updates
+- **Live CRT Background Task Progress Bars (`tasks.mjs`, `backend.mjs`, `index.html`, `styles.css`, `app.js`):** Added a real-time read-only background task scanner that tracks active `task-XXXX` runs from `transcript.jsonl` + `.system_generated/tasks/*.log` and renders a persistent `BACKGROUND TASKS (N RUNNING)` bar across all modes (`AUTO`, `ACT`, `SOLO`, `12×`, `ALL`):
+  - **`curl` progress:** parses `%`, received/total bytes, speed, and `ETA`.
+  - **`hf download` progress:** sums local `.incomplete`/model files offline against exact sizes in `.cache/huggingface/trees/*.json`, deduplicating duplicate `.incomplete` files by SHA-256 hash after restarts, with a rolling **25 s** speed window (no `0 B/s` drops between Xet RAM flushes) and clean PowerShell line-continuation parsing.
+  - **Generic tasks:** detects `%` / `X/Y` ratios or shows an animated indeterminate CRT sweep with elapsed time and latest output line.
+  - **Restart-safe task tracking:** filters out stdout echoes (`source === 'MODEL' && type === 'GENERIC' && status === 'RUNNING'`) and clears prior tasks automatically when a server-restart notice is logged (zero zombie bars).
+  - **Status clarity:** idle header flips from `QUIET LINK · STANDBY` to `ACTIVE · N BG TASK(S)` and the HUD counter appends `(N BG)` while background tasks run.
+- **`ACT` is now the default layout mode (`index.html`, `backend.mjs`, `app.js`):** Switched default mode from `AUTO` (`auto`) to **`ACT` (`active`)**, including a one-time `localStorage` migration (`mode_default_act_v1`) so existing installs pick it up automatically while still allowing manual switching.
+- **Full untruncated user requests (`diff.mjs`, `styles.css`):** Removed `clampLine(raw, 130)` / `clampLine(raw, 220)` truncation on `USER_INPUT` and `recentDialog`, preserved line breaks cleanly (stripping only XML wrapper tags), and enabled `white-space: pre-wrap; word-break: break-word;` on `.ev-user`.
+
+### Русский
+
+#### Обновления AgyConsole
+- **Живые CRT прогресс-бары фоновых задач (`tasks.mjs`, `backend.mjs`, `index.html`, `styles.css`, `app.js`):** добавлен read-only сканер активных задач `task-XXXX` из `transcript.jsonl` + `.system_generated/tasks/*.log` с панелью **`BACKGROUND TASKS (N RUNNING)`** во всех режимах (`AUTO`, `ACT`, `SOLO`, `12×`, `ALL`):
+  - **`curl`:** парсит `%`, скачано/всего, скорость и `ETA`.
+  - **`hf download`:** суммирует локальные файлы против точных размеров в `.cache/huggingface/trees/*.json` (полностью оффлайн), дедуплицирует дубли `.incomplete` по SHA-256 после перезапусков, использует скользящее окно скорости **`25 с`** (без провалов к нулю между сбросами буфера Xet) и чисто разбирает переносы строк PowerShell.
+  - **Остальные задачи:** распознаёт `%` / `X/Y` либо показывает анимированный CRT-индикатор, время выполнения и последнюю строку лога.
+  - **Защита от «призраков»:** учитывает только реальные запуски (`source === 'MODEL' && type === 'GENERIC' && status === 'RUNNING'`) и сбрасывает старые задачи при сообщении о перезапуске сервера.
+  - **Живой статус:** заголовок ожидания меняется с `QUIET LINK · STANDBY` на `ACTIVE · N BG TASK(S)`, а в HUD добавляется `(N BG)`.
+- **Режим по умолчанию — `ACT` вместо `AUTO` (`index.html`, `backend.mjs`, `app.js`):** переключён дефолт с `auto` на **`active`**, плюс одноразовая миграция `localStorage` (`mode_default_act_v1`) для существующих установок.
+- **Полные запросы пользователя без обрезки (`diff.mjs`, `styles.css`):** убрано усечение `clampLine(raw, 130)` / `clampLine(raw, 220)` для `USER_INPUT` и `recentDialog`, сохранены переносы строк (удаляются только XML-обёртки), добавлено `white-space: pre-wrap; word-break: break-word;` для `.ev-user`.
+
+---
+
 ## [2.4.2] - 2026-12-28
 
 **Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)

@@ -31,7 +31,7 @@
 
 ---
 
-> **Project AGY v2.4.2** · Fixed **AgyQuickTask** voice playback: disabled false speaker-into-mic energy barge-in (`VoiceConfig.energy_barge_in=False`, eliminating `0.52–0.54 s` self-aborts with **0** `voice.interrupt` events while preserving verified wake/speech/PTT/Stop interruption) and enabled local **Silero v5_ru** startup warmup (`source="local"`, cutting first-reply TTS delay from **`21.6 s` → `586 ms`**). Also includes all `v2.4.1` **AgyDive** speedups (**−19.5% in-game / −23.8% wall time**). *(AgyPhone remains `2.4.0`, `versionCode=27` — unchanged.)* Full details in [CHANGELOG.md](CHANGELOG.md) and [Release Notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.2).
+> **Project AGY v2.4.3** · **AgyConsole** upgrade: live CRT **background task progress bars** (`tasks.mjs`: exact `curl`, offline `hf download` with SHA-256 dedupe & 25 s rolling speed, generic `%`/`X/Y`, server-restart ghost clearing), **`ACT` as default mode**, and **full untruncated user requests** (`diff.mjs`, `styles.css`). Includes all `v2.4.2` **AgyQuickTask** TTS fixes and `v2.4.1` **AgyDive** speedups. *(AgyPhone remains `2.4.0`, `versionCode=27` — unchanged.)* Full details in [CHANGELOG.md](CHANGELOG.md) and [Release Notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.3).
 
 <a name="en-geminiweb"></a>
 ## Gemini Web (Optional · MIT)
@@ -268,7 +268,7 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 
 | Folder | Description |
 |---|---|
-| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.2`, including `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.3`, including `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Unified **AgyPhone 2.4.0** (`versionCode=27`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
@@ -334,7 +334,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 ---
 
-> **Project AGY v2.4.2** · Исправлен голосовой вывод **AgyQuickTask**: отключено ложное самопрерывание по эху динамиков (`VoiceConfig.energy_barge_in=False`, устранены обрывы через `0.52–0.54 s` — **`0` ложных `voice.interrupt`**, прерывание по подтверждённому wake-слову/речи/PTT/«Стоп» сохранено) и добавлен локальный прогрев **Silero v5_ru** при старте (`source="local"`, задержка 1-го ответа снижена с **`21.6 s` до `586 ms`**). Включает все ускорения **AgyDive** из `v2.4.1` (**−19.5% игрового / −23.8% общего времени**). *(AgyPhone остался `2.4.0`, `versionCode=27` — APK не менялся.)* Подробности в [CHANGELOG.md](CHANGELOG.md) и [описании релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.2).
+> **Project AGY v2.4.3** · Обновление **AgyConsole**: живые CRT **прогресс-бары фоновых задач** (`tasks.mjs`: точный `curl`, оффлайн `hf download` с дедупликацией `.incomplete` по SHA-256 и окном скорости `25 с`, общие `%`/`X/Y`, очистка «призраков» после перезапуска сервера), **режим по умолчанию `ACT`** вместо `AUTO` и **полные запросы пользователя без обрезки** (`diff.mjs`, `styles.css`). Включает все фиксы **AgyQuickTask** из `v2.4.2` и ускорения **AgyDive** из `v2.4.1`. *(AgyPhone остался `2.4.0`, `versionCode=27` — APK не менялся.)* Подробности в [CHANGELOG.md](CHANGELOG.md) и [описании релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.3).
 
 <a name="ru-geminiweb"></a>
 ## Gemini Web (Опционально · MIT)
@@ -571,7 +571,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 | Папка | Описание |
 |---|---|
-| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.2`, включая `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.3`, включая `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Единый клиент **AgyPhone 2.4.0** (`versionCode=27`) на Kotlin и Jetpack Compose. |
 | `agy-console/` | Опциональный sidecar-плагин **AgyConsole** (бывший `Pulse Console`). |
 | `docs/assets/` | Изолированные скриншоты, анимированные GIF-демонстрации и превью иконок. |

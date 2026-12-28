@@ -18,7 +18,7 @@
           <span class="live-dot" id="live-dot" aria-hidden="true"></span>
           <span class="brand-glyph">▸</span>
           <span class="brand-name">AGYCONSOLE</span>
-          <span class="mode-badge" id="mode-badge">AUTO</span>
+          <span class="mode-badge" id="mode-badge">ACT</span>
         </div>
 
         <div class="telemetry" aria-live="polite">
@@ -34,8 +34,8 @@
 
       <div class="hud-right">
         <div class="seg" role="group" aria-label="Layout mode">
-          <button type="button" class="btn-seg active" data-mode="auto" title="Auto: Solo, Subagents, or up to 12-pane Swarm">AUTO</button>
-          <button type="button" class="btn-seg" data-mode="active" title="Active only: smoothly shows live working consoles (or thoughts &amp; chat when idle)">ACT</button>
+          <button type="button" class="btn-seg" data-mode="auto" title="Auto: Solo, Subagents, or up to 12-pane Swarm">AUTO</button>
+          <button type="button" class="btn-seg active" data-mode="active" title="Active only: smoothly shows live working consoles (or thoughts &amp; chat when idle)">ACT</button>
           <button type="button" class="btn-seg" data-mode="solo" title="Single large console">SOLO</button>
           <button type="button" class="btn-seg" data-mode="swarm12" title="Up to 12-pane Swarm matrix">12×</button>
           <button type="button" class="btn-seg" data-mode="all" title="Up to 12 most recently active sessions">ALL</button>
@@ -67,6 +67,8 @@
         </div>
       </div>
     </header>
+
+    <section id="bg-tasks-bar" class="bg-tasks hidden" aria-live="polite" aria-label="Running background tasks"></section>
 
     <main id="stage-wrap" class="stage-wrap" role="main" aria-label="Live code consoles">
       <div id="stage" class="stage mode-solo"></div>

@@ -48,11 +48,16 @@
     location.search || '';
   const urlParams = new URLSearchParams(rawSearch);
 
-  const savedMode = loadPref('mode', 'auto');
+  let savedMode = loadPref('mode', 'active');
+  if (!loadPref('mode_default_act_v1', '')) {
+    savedMode = 'active';
+    savePref('mode', 'active');
+    savePref('mode_default_act_v1', '1');
+  }
   const SPEEDS = [0.3, 0.5, 1, 2, 4];
   const _savedSpeedIdx = SPEEDS.indexOf(Number(loadPref('speed', '1')));
   const state = {
-    mode: savedMode === 'swarm6' ? 'swarm12' : savedMode, // auto | active | solo | swarm12 | all
+    mode: savedMode === 'swarm6' ? 'swarm12' : savedMode, // active | auto | solo | swarm12 | all
     filter: loadPref('filter', 'all'),     // all | diff | cmd
     streamAnim: loadPref('stream', '1') === '1',
     speedIdx: _savedSpeedIdx >= 0 ? _savedSpeedIdx : SPEEDS.indexOf(1),
@@ -1188,6 +1193,86 @@
     if (last < str.length) container.appendChild(document.createTextNode(str.slice(last)));
   }
 
+  function formatBytesShort(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '';
+    if (bytes >= 1024 ** 3) return `${(bytes / (1024 ** 3)).toFixed(2)} GB`;
+    if (bytes >= 1024 ** 2) return `${(bytes / (1024 ** 2)).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${Math.round(bytes)} B`;
+  }
+
+  function formatElapsedShort(ms) {
+    const s = Math.max(0, Math.floor((ms || 0) / 1000));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
+  function renderBgTasks(tasks) {
+    const bar = $('bg-tasks-bar');
+    if (!bar) return;
+    const list = Array.isArray(tasks) ? tasks : [];
+    if (!list.length) {
+      bar.classList.add('hidden');
+      bar.replaceChildren();
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'bg-tasks-head';
+    head.textContent = `⟳ BACKGROUND TASKS (${list.length} RUNNING)`;
+    bar.appendChild(head);
+
+    for (const tk of list) {
+      const row = document.createElement('div');
+      row.className = 'bg-task-row';
+
+      const top = document.createElement('div');
+      top.className = 'bg-task-top';
+      const idEl = document.createElement('span');
+      idEl.className = 'bg-task-id';
+      idEl.textContent = tk.id;
+      const titleEl = document.createElement('span');
+      titleEl.className = 'bg-task-title';
+      titleEl.textContent = tk.title || tk.id;
+      const pctEl = document.createElement('span');
+      pctEl.className = 'bg-task-pct';
+      const hasPct = typeof tk.pct === 'number' && Number.isFinite(tk.pct);
+      pctEl.textContent = hasPct ? `${tk.pct.toFixed(1)}%` : '…';
+      top.append(idEl, titleEl, pctEl);
+
+      const track = document.createElement('div');
+      track.className = 'bg-task-track';
+      const fill = document.createElement('div');
+      fill.className = hasPct ? 'bg-task-fill' : 'bg-task-fill indeterminate';
+      if (hasPct) fill.style.width = `${Math.max(1.5, Math.min(100, tk.pct))}%`;
+      track.appendChild(fill);
+
+      const meta = document.createElement('div');
+      meta.className = 'bg-task-meta';
+      const parts = [];
+      if (tk.currentBytes != null && tk.totalBytes != null) {
+        parts.push(`${formatBytesShort(tk.currentBytes)} / ${formatBytesShort(tk.totalBytes)}`);
+      } else if (tk.currentBytes != null) {
+        parts.push(formatBytesShort(tk.currentBytes));
+      }
+      if (tk.speedBps != null && tk.speedBps > 0) {
+        parts.push(`${formatBytesShort(tk.speedBps)}/s`);
+      }
+      if (tk.eta) parts.push(`ETA ${tk.eta}`);
+      if (tk.elapsedMs > 0) parts.push(`elapsed ${formatElapsedShort(tk.elapsedMs)}`);
+      if (tk.detail) parts.push(tk.detail);
+      meta.textContent = parts.join('  ·  ') || 'running…';
+
+      row.append(top, track, meta);
+      bar.appendChild(row);
+    }
+  }
+
   function renderIdleLounge(data, visible) {
     const loungeEl = $('idle-lounge');
     state.loungeVisible = visible;
@@ -1196,12 +1281,20 @@
     stageEl.classList.toggle('is-lounge', visible);
     if (!visible) return;
 
+    const bgCount = Array.isArray(data?.bgTasks) ? data.bgTasks.length : 0;
+    const titleEl = loungeEl.querySelector('.lounge-title');
+    if (titleEl) {
+      titleEl.textContent = bgCount > 0 ? `ACTIVE · ${bgCount} BG TASK${bgCount === 1 ? '' : 'S'}` : 'QUIET LINK · STANDBY';
+    }
+
     const views = [...state.panes.values()].sort((a, b) => (b.lastServerEventAt || 0) - (a.lastServerEventAt || 0));
     const board = data?.swarm?.recentBoard || state.recentBoard || [];
     const subEl = $('lounge-sub');
-    subEl.textContent = views.length
-      ? `${views.length} agent${views.length === 1 ? '' : 's'} idle — showing latest thoughts & conversation`
-      : 'no active agents yet — listening…';
+    subEl.textContent = bgCount > 0
+      ? `tracking ${bgCount} background task${bgCount === 1 ? '' : 's'} above · showing latest thoughts & conversation`
+      : views.length
+        ? `${views.length} agent${views.length === 1 ? '' : 's'} idle — showing latest thoughts & conversation`
+        : 'no active agents yet — listening…';
 
     // Signature to avoid pointless DOM flicker when nothing changed
     const thoughtsSig = views.map((v) => `${v.id}:${v.recentThoughts.length}:${v.recentThoughts.at(-1)?.text || ''}:${v.metaAdded}:${v.metaRemoved}`).join('|');
@@ -1587,8 +1680,11 @@
 
     syncZoomClasses();
 
+    // Update live background task progress bars (always visible across all modes!)
+    renderBgTasks(data.bgTasks || []);
+
     // Update totals HUD
-    const t = data.totals || { added: 0, removed: 0, tokPerSec: 0, activeCount: 0 };
+    const t = data.totals || { added: 0, removed: 0, tokPerSec: 0, activeCount: 0, activeTasks: 0 };
     const addEl = $('tot-add');
     const delEl = $('tot-del');
     addEl.textContent = `+${t.added}`;
@@ -1598,7 +1694,8 @@
     state.lastTotAdd = t.added;
     state.lastTotDel = t.removed;
     $('tot-tps').textContent = `${t.tokPerSec || 0} t/s`;
-    $('tot-act').textContent = `${t.activeCount || 0} ACT`;
+    const activeTotal = (t.activeCount || 0) + (t.activeTasks || 0);
+    $('tot-act').textContent = t.activeTasks ? `${activeTotal} ACT (${t.activeTasks} BG)` : `${activeTotal} ACT`;
 
     // Swarm Board ticker
     const boardList = data.swarm?.recentBoard || [];

@@ -334,16 +334,18 @@ export function processStep(step, ctx) {
 
   if (type === 'USER_INPUT') {
     ctx.pendingTools.length = 0;
-    const raw = String(step.content || '').replace(/<\/?[A-Z_]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const raw = String(step.content || '')
+      .replace(/<\/?(?:USER_REQUEST|ADDITIONAL_METADATA|CONTEXT_SUMMARY)>/g, '')
+      .replace(/\r\n/g, '\n')
+      .trim();
     if (raw) {
-      const text = clampLine(raw, 130);
       events.push({
         kind: 'user',
         ts,
-        text,
+        text: raw,
       });
       if (Array.isArray(ctx.recentDialog)) {
-        ctx.recentDialog.push({ ts, role: 'user', text: clampLine(raw, 220) });
+        ctx.recentDialog.push({ ts, role: 'user', text: raw });
         if (ctx.recentDialog.length > 8) ctx.recentDialog.shift();
       }
     }
