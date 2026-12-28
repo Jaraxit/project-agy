@@ -273,6 +273,8 @@ class _GlobalHotkeyThread:
             elif tok == "pause":
                 vk = 0x13
             elif len(tok) == 1 and tok.isalnum():
+                if len(tok.upper()) != 1:
+                    return None
                 vk = ord(tok.upper())
             elif tok.startswith("f") and tok[1:].isdigit():
                 n = int(tok[1:])
@@ -398,6 +400,7 @@ class AgyDiveApp:
         self._turn_queue: queue.Queue[tuple[str, Mode | None] | None] = queue.Queue()
         self._worker_thread: threading.Thread | None = None
         self._hotkey_thread: _GlobalHotkeyThread | None = None
+        self._stop_hotkey: _GlobalHotkeyThread | None = None
 
         self._lock = threading.RLock()
         self._turn_seq = 0
@@ -525,6 +528,9 @@ class AgyDiveApp:
         if guard is not None:
             guard.start()
 
+        if register_hotkey and self.config.hotkey_stop and self.config.hotkey_stop != self.config.hotkey_toggle:
+            self._stop_hotkey = _GlobalHotkeyThread(self.config.hotkey_stop, lambda: self.cancel_active("hotkey_stop"))
+            self._stop_hotkey.start()
         if register_hotkey and self.config.hotkey_toggle:
             self._hotkey_thread = _GlobalHotkeyThread(
                 self.config.hotkey_toggle, self._on_hotkey_toggle
@@ -554,6 +560,9 @@ class AgyDiveApp:
         except Exception:
             pass
 
+        if self._stop_hotkey is not None:
+            self._stop_hotkey.stop()
+            self._stop_hotkey = None
         if self._hotkey_thread is not None:
             self._hotkey_thread.stop()
             self._hotkey_thread = None
@@ -1408,6 +1417,8 @@ class AgyDiveApp:
                         step_state["say_started"] = True
 
                 def _on_action(action: DslAction) -> None:
+                    if step_state["saw_done"]:
+                        return
                     self.bus.emit(action)
                     with self._lock:
                         self._last_actions.append(action)
@@ -1432,10 +1443,12 @@ class AgyDiveApp:
                         step_state["watch_ms"] = max(500, int(action.delta or 5000))
                         step_state["non_visual_step"] = True
                         step_state["last_action_badge"] = "WATCH"
-                        self._note_step_action(step_state, f"WATCH {step_state['watch_ms'] // 1000}s")
+                        self._note_step_action(step_state, f"WATCH {step_state['watch_ms'] / 1000:g}s")
                         return
                     if action.verb == "DONE":
                         step_state["saw_done"] = True
+                        if action.text:
+                            self._last_say_text = action.text
                         if action.text and not step_state["last_say_for_tts"]:
                             step_state["last_say_for_tts"] = action.text
                         if not step_state["force_continue"] and not is_continuous and self.overlay is not None:
@@ -1568,7 +1581,7 @@ class AgyDiveApp:
                             status="Ошибка",
                             ttl_s=5.0,
                         )
-                    break
+                    return final_metrics
 
                 # Check mid-flight steering interrupt BEFORE exiting on cancelled!
                 if self._steer_event.is_set() or self._steer_paused:
@@ -1645,6 +1658,9 @@ class AgyDiveApp:
                     self._trace("RETRY", f"empty/no-action output #{empty_retries}, next={next_model}")
                     step_idx += 1
                     continue
+                if no_action_output and not step_state["last_error"] and not step_state["last_say_for_tts"]:
+                    self._set_state("error", "Пустой ответ после повторных запросов")
+                    return final_metrics
                 if not no_action_output:
                     empty_retries = 0
 
@@ -1653,8 +1669,8 @@ class AgyDiveApp:
                     error_streak += 1
                     dense_mode = True
                     if error_streak >= 3:
-                        step_state["force_continue"] = False
-                        self._trace("ERR", f"stopping after {error_streak} failed attempts: {step_state['last_error']}")
+                        self._set_state("error", str(step_state["last_error"]))
+                        return final_metrics
                 else:
                     error_streak = 0
 
@@ -1852,6 +1868,10 @@ class AgyDiveApp:
                         unchanged_streak += 1
                         clean_progress_streak = 0
                 step_idx += 1
+            else:
+                if not self._abort_event.is_set() and self._pending_confirm is None:
+                    self._set_state("error", "Достигнут предел шагов")
+                return final_metrics
 
             if not self._abort_event.is_set() and self._pending_confirm is None:
                 self._set_state("idle", "Готово")

@@ -55,7 +55,7 @@ _VOL_REL_RE = re.compile(
 )
 _MEDIA_NEXT_RE = re.compile(r"^\s*(?:следующий\s+трек|next\s+track|дальше\s+трек)\s*[.!]*$", re.I)
 _MEDIA_PREV_RE = re.compile(r"^\s*(?:предыдущий\s+трек|prev(?:ious)?\s+track)\s*[.!]*$", re.I)
-_MEDIA_PP_RE = re.compile(r"^\s*(?:плей[\s/]*пауза|play[\s/]*pause|продолжи\s+музыку|пауза\s+музыку)\s*[.!]*$", re.I)
+_MEDIA_PP_RE = re.compile(r"^\s*(?:плей[\s/]*пауза|play[\s/]*pause)\s*[.!]*$", re.I)
 
 # Simple window actions
 _WIN_DESKTOP_RE = re.compile(
@@ -279,13 +279,13 @@ def try_fast_path(
 
     # 4. Simple window commands
     if _WIN_DESKTOP_RE.match(clean):
-        _, dec = _check("KEY win+d")
+        _, dec = _check("KEY win+m")
         if dec is not None and not dec.allowed:
             return FastPathResult(handled=True, kind="window", blocked_reason=dec.reason, chip="STOP")
-        hk_fn("win+d")
+        hk_fn("win+m")
         return FastPathResult(
             handled=True, kind="window", say="Рабочий стол.", chip="HOTKEY",
-            latency_ms=(time.perf_counter() - t0) * 1000.0, action_summary="KEY win+d",
+            latency_ms=(time.perf_counter() - t0) * 1000.0, action_summary="KEY win+m",
         )
     if _WIN_MAX_RE.match(clean):
         _, dec = _check("KEY win+up")

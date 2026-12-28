@@ -128,7 +128,7 @@ def _split_inline_pipe_segments(line: str) -> list[str]:
     if not stripped or "|" not in stripped:
         return [line]
     m_head = _VERB_RE.match(stripped)
-    if m_head and m_head.group(1).upper() in ("TYPE", "LAUNCH"):
+    if m_head and m_head.group(1).upper() in ("TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH"):
         return [line]
 
     raw_parts = line.split("|")
@@ -211,6 +211,8 @@ _TRAILING_SELF_CORRECT_RE = re.compile(
 
 
 def _is_meta_leak_line(line: str) -> bool:
+    if re.match(r"^\s*(?:TYPE|TYPE_TEXT|TYPETEXT|TYPE-TEXT)\s+", line, re.I):
+        return False
     return bool(_META_LEAK_RE.search(line))
 
 
@@ -352,7 +354,7 @@ def parse_dsl_line(
         if not rest:
             ms = 150
         else:
-            tok = rest.split()[0].strip().rstrip(",;:")
+            tok = re.sub(r"(?<=\d)\s+(?=(?:ms|мс|s|sec|сек)\b)", "", rest, flags=re.I).split()[0].rstrip(",;:")
             m_w = _WAIT_UNIT_RE.match(tok)
             if m_w:
                 val = float(m_w.group(1).replace(",", "."))
@@ -371,7 +373,7 @@ def parse_dsl_line(
         if not rest:
             ms_watch = 5000
         else:
-            tok = rest.split()[0].strip().rstrip(",;:")
+            tok = re.sub(r"(?<=\d)\s+(?=(?:ms|мс|s|sec|сек)\b)", "", rest, flags=re.I).split()[0].rstrip(",;:")
             m_wt = _WAIT_UNIT_RE.match(tok)
             if m_wt:
                 val = float(m_wt.group(1).replace(",", "."))
@@ -410,7 +412,8 @@ def parse_dsl_line(
         y = _parse_int(parts[1])
         if x is None or y is None:
             return None
-        label = " ".join(parts[2:]).strip()
+        coords = re.match(r"^\s*\(?\s*(?:x=)?[-+]?\d+(?:\.\d+)?[\s,;]+(?:y=)?[-+]?\d+(?:\.\d+)?\)?(?:\s+|$)", rest, re.I)
+        label = rest[coords.end():].strip() if coords else " ".join(parts[2:]).strip()
         return DslAction(
             verb="POINT",
             x=_clamp_coord(x, coord_mode),

@@ -803,11 +803,11 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         r6 = try_fast_path("Стоп", engine=eng, safety=guide_gate)
         self.assertTrue(r6.handled and r6.is_stop)
         self.assertTrue(try_fast_path("Рабочий стол", engine=eng, safety=gate, hotkey_fn=hks.append).handled)
-        self.assertEqual(hks, ["win+d"])
+        self.assertEqual(hks, ["win+m"])
         for phrase in ("Скрой всё", "Вскрой все окна.", "Скорей все.", "Спрячь всё", "Убери всё", "Сверни все окна", "Хорошо, теперь скрой все."):
             hks.clear()
             r_hide = try_fast_path(phrase, engine=eng, safety=gate, hotkey_fn=hks.append)
-            self.assertTrue(r_hide.handled and hks == ["win+d"], phrase)
+            self.assertTrue(r_hide.handled and hks == ["win+m"], phrase)
         # "скорее всего" must NOT trigger win+d!
         self.assertFalse(try_fast_path("скорее всего", engine=eng, safety=gate, hotkey_fn=hks.append).handled)
 

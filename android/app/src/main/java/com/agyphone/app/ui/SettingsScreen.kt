@@ -44,10 +44,18 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -119,7 +127,7 @@ fun SettingsScreen(
     var autoSpeaker by remember(settings.autoSpeaker) { mutableStateOf(settings.autoSpeaker) }
     var assistantNameInput by remember(runtimeSettings.assistantName, settings.assistantName) {
         mutableStateOf(
-            settings.assistantName.ifBlank { runtimeSettings.assistantName.ifBlank { "Nevada" } }
+            runtimeSettings.assistantName.ifBlank { settings.assistantName.ifBlank { "Nevada" } }
         )
     }
     var assistantNameEdited by remember { mutableStateOf(false) }
@@ -386,7 +394,7 @@ fun SettingsScreen(
                                     voiceName = if (voiceEdited) voiceName else settings.voiceName,
                                     appTheme = selectedTheme,
                                     appLanguage = selectedLang,
-                                    assistantName = if (assistantNameEdited) assistantNameInput.trim().ifEmpty { "Nevada" } else settings.assistantName
+                                    assistantName = if (assistantNameEdited) assistantNameInput.trim().ifEmpty { "Nevada" } else runtimeSettings.assistantName.ifBlank { settings.assistantName }
                                 ),
                                 voiceEdited
                             )
@@ -503,7 +511,7 @@ fun SettingsScreen(
                                     )
                                     .clickable {
                                         selectedLang = code
-                                        onSave(settings.copy(appLanguage = code), false)
+                                        if (code != settings.appLanguage) onSave(settings.copy(appLanguage = code), false)
                                     }
                             ) {
                                 Box(
@@ -559,7 +567,7 @@ fun SettingsScreen(
                                     )
                                     .clickable {
                                         selectedTheme = id
-                                        onSave(settings.copy(appTheme = id), false)
+                                        if (id != settings.appTheme) onSave(settings.copy(appTheme = id), false)
                                     }
                                     .padding(vertical = 12.dp, horizontal = 8.dp)
                             ) {
@@ -657,6 +665,16 @@ fun SettingsScreen(
                 }
             }
 
+            // Antigravity Limits Card
+            AntigravityLimitsCard(
+                baseUrlRaw = activeHost.ifBlank { settings.serverUrl },
+                token = settings.pairingToken,
+                isRu = settings.appLanguage != "en",
+                surfaceColor = activeSurface,
+                borderColor = activeBorder,
+                accentColor = activeAccent
+            )
+
             // App Updates Card
             Surface(
                 color = activeSurface,
@@ -670,8 +688,8 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(s.updatesTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
-                    val verName = updateState.currentVersionName.ifBlank { "2.4.0beta4" }
-                    val verCode = if (updateState.currentVersionCode > 0L) updateState.currentVersionCode else 25L
+                    val verName = updateState.currentVersionName.ifBlank { "2.4.0" }
+                    val verCode = if (updateState.currentVersionCode > 0L) updateState.currentVersionCode else 27L
                     Text(
                         text = s.updateCurrentVersion(verName, verCode),
                         color = TextSecondary,
@@ -751,6 +769,204 @@ fun SettingsScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+private data class LimitBucketUi(
+    val label: String,
+    val percent: Double,
+    val resetsIn: String
+)
+
+private data class AntigravityLimitsUi(
+    val ok: Boolean = false,
+    val strategy: String = "",
+    val gemini5h: LimitBucketUi? = null,
+    val geminiWeekly: LimitBucketUi? = null,
+    val claude5h: LimitBucketUi? = null,
+    val claudeWeekly: LimitBucketUi? = null,
+    val error: String = ""
+)
+
+private fun normalizeHttpBaseForLimits(raw: String): String {
+    var base = raw.trim().trimEnd('/')
+    if (base.isEmpty()) return ""
+    if (base.startsWith("ws://", ignoreCase = true)) base = "http://" + base.substring(5)
+    else if (base.startsWith("wss://", ignoreCase = true)) base = "https://" + base.substring(6)
+    else if (!base.startsWith("http://", ignoreCase = true) && !base.startsWith("https://", ignoreCase = true)) {
+        base = "http://$base"
+    }
+    return base.removeSuffix("/ws")
+}
+
+private suspend fun fetchAntigravityLimits(baseUrlRaw: String, token: String, forceRefresh: Boolean): AntigravityLimitsUi =
+    withContext(Dispatchers.IO) {
+        val base = normalizeHttpBaseForLimits(baseUrlRaw)
+        if (base.isEmpty()) return@withContext AntigravityLimitsUi(ok = false, error = "no_host")
+        try {
+            val url = URL("$base/api/limits" + if (forceRefresh) "?refresh=1" else "")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 10000
+                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            conn.disconnect()
+            if (code !in 200..299) {
+                return@withContext AntigravityLimitsUi(ok = false, error = "HTTP $code")
+            }
+            val root = JSONObject(body)
+            if (!root.optBoolean("ok", false)) {
+                return@withContext AntigravityLimitsUi(ok = false, error = root.optString("error", "Unavailable"))
+            }
+            val groups = root.optJSONObject("groups")
+            fun parseBucket(groupKey: String, bucketKey: String, label: String): LimitBucketUi? {
+                val b = groups?.optJSONObject(groupKey)?.optJSONObject("buckets")?.optJSONObject(bucketKey) ?: return null
+                if (!b.has("remainingPercent") || b.isNull("remainingPercent")) return null
+                return LimitBucketUi(
+                    label = label,
+                    percent = b.optDouble("remainingPercent", 0.0).coerceIn(0.0, 100.0),
+                    resetsIn = if (b.isNull("resetsIn")) "" else b.optString("resetsIn", "")
+                )
+            }
+            AntigravityLimitsUi(
+                ok = true,
+                strategy = root.optString("strategy", ""),
+                gemini5h = parseBucket("gemini", "5h", "Gemini 5h"),
+                geminiWeekly = parseBucket("gemini", "weekly", "Gemini Weekly"),
+                claude5h = parseBucket("claude_gpt", "5h", "Claude/GPT 5h"),
+                claudeWeekly = parseBucket("claude_gpt", "weekly", "Claude/GPT Weekly")
+            )
+        } catch (e: Exception) {
+            AntigravityLimitsUi(ok = false, error = e.message ?: "Error")
+        }
+    }
+
+@Composable
+private fun AntigravityLimitsCard(
+    baseUrlRaw: String,
+    token: String,
+    isRu: Boolean,
+    surfaceColor: Color,
+    borderColor: Color,
+    accentColor: Color
+) {
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<AntigravityLimitsUi?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    fun load(force: Boolean) {
+        if (loading) return
+        loading = true
+        scope.launch {
+            state = fetchAntigravityLimits(baseUrlRaw, token, force)
+            loading = false
+        }
+    }
+
+    LaunchedEffect(baseUrlRaw, token) {
+        if (baseUrlRaw.isNotBlank()) load(false)
+    }
+
+    Surface(
+        color = surfaceColor,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.9.dp, borderColor, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isRu) "Лимиты Antigravity" else "Antigravity Limits",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = { load(true) }, enabled = !loading && baseUrlRaw.isNotBlank()) {
+                    Text(
+                        text = if (loading) "..." else (if (isRu) "Обновить" else "Refresh"),
+                        color = accentColor,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            val s = state
+            when {
+                baseUrlRaw.isBlank() -> {
+                    Text(
+                        text = if (isRu) "Подключитесь к ПК, чтобы видеть лимиты." else "Connect to PC to view limits.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                s == null && loading -> {
+                    Text(
+                        text = if (isRu) "Загрузка..." else "Loading...",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                s != null && !s.ok -> {
+                    Text(
+                        text = if (isRu) "Не удалось загрузить: ${s.error}" else "Failed to load: ${s.error}",
+                        color = WarnAmber,
+                        fontSize = 12.sp
+                    )
+                }
+                s != null && s.ok -> {
+                    val items = listOfNotNull(s.gemini5h, s.geminiWeekly, s.claude5h, s.claudeWeekly)
+                    items.forEach { b ->
+                        val pctColor = when {
+                            b.percent < 10.0 -> HangupRed
+                            b.percent < 25.0 -> WarnAmber
+                            else -> CallGreen
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(text = b.label, color = TextSecondary, fontSize = 12.sp)
+                                val suffix = if (b.resetsIn.isNotBlank()) " · ${b.resetsIn}" else ""
+                                Text(
+                                    text = "${"%.1f".format(b.percent)}%$suffix",
+                                    color = pctColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { (b.percent / 100.0).toFloat() },
+                                color = pctColor,
+                                trackColor = Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+                    }
+                    if (s.strategy.isNotBlank()) {
+                        Text(
+                            text = (if (isRu) "Режим: " else "Strategy: ") + s.strategy,
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
         }
     }
 }

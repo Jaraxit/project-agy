@@ -31,7 +31,16 @@
 
 ---
 
-> **2.4.0beta4** · Faster AgyDive keyboard actions, full multi-line output in AgyConsole and optional [Gemini Web](agy/integrations/gemini-web/README.md) for Antigravity. Gemini Web is off by default.
+> **2.4.0** · All **112 bug fixes** from the beta4 audit, **Antigravity Limits** card in AgyPhone (`GET /api/limits`), faster AgyDive keyboard actions, full multi-line thinking in AgyConsole, and optional [Gemini Web](agy/integrations/gemini-web/README.md) for Antigravity (MIT, off by default, pure Vanilla UI).
+
+## Gemini Web (Optional · MIT)
+
+Enable **AgyHub → Modules → Gemini Web** (off by default) to use the embedded [Antigravity-gemini-but-website](https://github.com/Vumb-VibeCoder/Antigravity-gemini-but-website) integration (MIT License by `Vumb-VibeCoder`) inside Antigravity's composer without forcing any custom theme or wallpaper (**pure Vanilla Antigravity UI** by default).
+
+- Starts seamlessly via standard Antigravity launch with `tailscale-bridge` (`127.0.0.1:8788`).
+- Safe composer pill placement across English and Russian toolbars (`Turbo` / `Турбо`, outside `[data-testid="voice-live-pill"]`).
+- English `PreInvocation` history sync hook, browser status/error messages, and `@mention` descriptions.
+- Documentation and setup: [agy/integrations/gemini-web/README.md](agy/integrations/gemini-web/README.md).
 
 <a name="en-agyhub"></a>
 ## AgyHub
@@ -312,7 +321,16 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 ---
 
-> **2.4.0beta4** · Ускорены команды клавиатуры AgyDive, в AgyConsole видны многострочные блоки целиком. Для Antigravity доступен [Gemini Web](agy/integrations/gemini-web/README.md), по умолчанию выключенный.
+> **2.4.0** · Все **112 исправлений** из аудита beta4, карточка **Лимиты Antigravity** в AgyPhone (`GET /api/limits`), ускоренные команды клавиатуры AgyDive, полный многострочный вывод мыслей в AgyConsole и опциональный [Gemini Web](agy/integrations/gemini-web/README.md) для Antigravity (MIT, по умолчанию выключен, чистый Vanilla UI).
+
+## Gemini Web (Опционально · MIT)
+
+Включите **AgyHub → Модули → Gemini Web** (по умолчанию выключен), чтобы использовать встроенную интеграцию [Antigravity-gemini-but-website](https://github.com/Vumb-VibeCoder/Antigravity-gemini-but-website) (лицензия MIT, автор `Vumb-VibeCoder`) прямо в поле ввода Antigravity **без принудительных тем и обоев** (по умолчанию чистый ванильный интерфейс Antigravity).
+
+- Подгружается при обычном запуске Antigravity вместе с `tailscale-bridge` (`127.0.0.1:8788`).
+- Корректное размещение кнопки в английском и русском интерфейсе (`Turbo` / `Турбо`, снаружи белой капсулы `[data-testid="voice-live-pill"]`).
+- Английские сообщения в хуке синхронизации истории `PreInvocation`, ошибках браузера и описаниях `@mention`.
+- Подробности и настройка: [agy/integrations/gemini-web/README.md](agy/integrations/gemini-web/README.md).
 
 <a name="ru-agyhub"></a>
 ## AgyHub

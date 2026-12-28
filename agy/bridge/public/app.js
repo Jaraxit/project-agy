@@ -77,6 +77,7 @@
       scout_mon_med: "Стандарт",
       scout_mon_high: "Максимум",
       scout_ph: "Спроси или дай поручение…",
+      scout_tasks: "Поручения",
       scout_desc: "Фоновый анализ AGY и GitHub",
       scout_privacy: "Отправляет выбранной модели выдержки текстовых команд AGY и заголовки GitHub, включая приватные.",
       scout_help: "Выбери «Долгая задача», чтобы следить за изменениями или продолжать анализ после перезапуска AGY. Пример — сообщи, когда закроют issue #12. Для паузы выключи модуль.",
@@ -317,6 +318,7 @@
       scout_mon_med: "Standard",
       scout_mon_high: "Max",
       scout_ph: "Ask or assign a task…",
+      scout_tasks: "Tasks",
       scout_desc: "Background AGY and GitHub analysis",
       scout_privacy: "Sends AGY text command excerpts and GitHub titles, including private ones, to the selected model.",
       scout_help: "Choose Long task to track changes or continue analysis after AGY restarts. For example, tell me when issue #12 closes. Disable the module to pause.",
@@ -959,7 +961,7 @@
   }
 
   async function loadScoutConnectors() {
-    window.renderScoutConnFields();
+    if (!document.getElementById("scConnFields")?.childElementCount) window.renderScoutConnFields();
     try {
       const res = await fetch("/api/scout/connectors", { headers: authHeaders() });
       if (!res.ok) return;
@@ -1006,7 +1008,10 @@
       const res = await fetch("/api/scout/connectors/test-push", { method: "POST", headers: authHeaders() });
       const d = await res.json();
       renderScoutConnList(d.connectors || []);
-      showToast(uiLang === "en" ? `Sent to ${(d.results || []).length} push connector(s)` : `Отправлено в ${(d.results || []).length} push-коннектор(а)`);
+      const results = d.results || [];
+      const sent = results.filter(r => r.status === "ok").length;
+      showToast((uiLang === "en" ? "Sent " : "Отправлено ") + sent + "/" + results.length,
+        !res.ok || !sent || sent < results.length ? "err" : "ok");
     } catch {}
   };
 
@@ -1505,7 +1510,7 @@
         const rawUrl = String(att.url || "");
         const aUrl = esc(withTokenUrl(rawUrl));
         const mt = String(att.mediaType || "").toLowerCase();
-        const isVideo = mt.startsWith("video/") || rawUrl.toLowerCase().endsWith(".mp4") || rawUrl.includes("/api/timelapses/");
+        const isVideo = mt.startsWith("video/") || rawUrl.split("?")[0].toLowerCase().endsWith(".mp4");
         return isVideo
           ? `<video class="thumb" controls muted playsinline preload="metadata" src="${aUrl}" style="max-width:100%;border-radius:8px;margin-top:8px"></video>`
           : `<a href="${aUrl}" target="_blank" rel="noopener"><img class="thumb" src="${aUrl}" alt="attachment" style="max-width:140px;max-height:140px;object-fit:cover;border-radius:8px;margin-top:6px" /></a>`;
@@ -1549,7 +1554,9 @@
     while (el.children.length > 40) el.removeChild(el.lastChild);
   }
 
+  let callRows = [];
   function renderCallHistory(calls) {
+    callRows = calls || [];
     const el = document.getElementById("callHistoryList");
     if (!el) return;
     el.innerHTML = "";
@@ -1564,7 +1571,14 @@
     });
   }
 
+  setInterval(() => {
+    document.querySelectorAll("#timersList [data-deadline]").forEach(node => {
+      node.textContent = Math.max(0, Math.round(Number(node.dataset.deadline) - Date.now()/1000));
+    });
+  }, 1000);
+
   function renderTimers(timers) {
+    if (statusData) statusData.timers = timers || [];
     const list = timers || [];
     lastTimersCount = list.length;
     updateQueueTimersKpi();
@@ -1581,19 +1595,37 @@
       const tid = tm.timerId || tm.id;
       const due = Number(tm.dueAt ?? tm.fire_at ?? 0);
       const remRaw = tm.remainingSeconds ?? tm.remaining_s;
-      const rem = remRaw != null ? Math.max(0, Math.round(Number(remRaw))) : Math.max(0, Math.round(due - Date.now() / 1000));
+      const deadline = due || Date.now()/1000 + Number(remRaw || 0);
+      const rem = Math.max(0, Math.round(deadline - Date.now()/1000));
       const willCall = Boolean(tm.callOnDone ?? tm.call_on_done);
       const delBtn = document.createElement("button");
       delBtn.className = "btn danger small-btn";
       delBtn.textContent = "✕";
       delBtn.onclick = () => window.deleteTimer(tid);
-      div.innerHTML = `<div><strong>${esc(tm.label || t("sec_timers"))}</strong><div class="muted small">${esc(t("left_s"))}: ${rem}s ${willCall ? `· 📞 ${esc(t("will_call"))}` : ""}</div></div>`;
+      div.innerHTML = `<div><strong>${esc(tm.label || t("sec_timers"))}</strong><div class="muted small">${esc(t("left_s"))}: <span data-deadline="${deadline}">${rem}</span>s ${willCall ? `· 📞 ${esc(t("will_call"))}` : ""}</div></div>`;
       div.appendChild(delBtn);
       el.appendChild(div);
     });
   }
 
+  const editedSettings = new Set();
+  document.addEventListener("input", ({target}) => {
+    if (target.id === "promptCustomText") {
+      _promptState.promptCustomText = target.value;
+      customPromptEdited = true;
+    }
+    if (target.id?.startsWith("cfg") && !["cfgUiLang","cfgSilent","cfgGaming","cfgWake","cfgAutoGaming","cfgCommentator"].includes(target.id))
+      editedSettings.add(target);
+  });
   function applyConfigToUi(cfg, voices, voiceHealth) {
+    const drafts = Array.from(editedSettings, el => [el, el.value, el.checked]);
+    populateSettings(cfg, voices, voiceHealth);
+    for (const [el, value, checked] of drafts) {
+      if (el.type === "checkbox") el.checked = checked;
+      else el.value = value;
+    }
+  }
+  function populateSettings(cfg, voices, voiceHealth) {
     if (!cfg) return;
     if (cfg.modules) applyModulesUi(cfg.modules);
     if (cfg.theme) previewTheme(cfg.theme);
@@ -1699,15 +1731,24 @@
     document.getElementById("apkHint").textContent = statusData.apkReady
       ? `${(statusData.apkSizeBytes / 1024 / 1024).toFixed(1)} MB`
       : t("apk_missing");
-    await refreshQr();
+    const call = statusData.activeCall;
+    if (call?.callId && call.state !== "ended") {
+      currentCallId = call.callId;
+      const ringing = call.state === "ringing";
+      showCallBanner(t(ringing ? "call_incoming" : "call_active"), call.reason, ringing && isWebPhoneMode, !ringing);
+    }
     connectWs();
+    refreshQr().catch(() => showToast(t("err_prefix") + " QR", "err"));
   }
 
+  let qrRequest = 0;
   window.refreshQr = async function () {
+    const request = ++qrRequest;
     const host = document.getElementById("hostSelect").value || "";
     const res = await fetch("/api/qr" + authQuery(host ? { host } : {}), { headers: authHeaders() });
     if (!res.ok) return;
     const d = await res.json();
+    if (request !== qrRequest) return;
     document.getElementById("downloadQrImg").src = d.downloadQr;
     document.getElementById("pairQrImg").src = d.pairQr;
     document.getElementById("apkLink").href = d.downloadUrl;
@@ -1735,6 +1776,8 @@
       let d;
       try { d = JSON.parse(ev.data); } catch { return; }
       if (d.type === "welcome") {
+        streamBubble = null;
+        document.getElementById("streamStatus").textContent = "";
         document.getElementById("chatBox").innerHTML = "";
         document.getElementById("scoutBox").replaceChildren();
         renderScout(d.scout || {});
@@ -1826,6 +1869,7 @@
         renderScoutDelegations([]);
         const box = document.getElementById("chatBox");
         if (box) box.innerHTML = "";
+        callRows = [];
         const ch = document.getElementById("callHistoryList");
         if (ch) ch.innerHTML = "";
       } else if (d.type === "timers_updated") {
@@ -1883,6 +1927,8 @@
         document.getElementById("callBannerSub").textContent = d.status || "";
       } else if (d.type === "call_audio") {
         playCallAudio(d);
+      } else if (d.type === "call_history_updated" && d.call) {
+        renderCallHistory([...callRows.filter(c => c.callId !== d.call.callId), d.call].slice(-15));
       } else if (d.type === "call_ended") {
         currentCallId = null;
         try { audioEl.pause(); audioEl.onended = null; audioEl.onerror = null; } catch {}
@@ -1989,6 +2035,7 @@
       }),
     });
     if (!response.ok) return showToast(t("err_prefix") + " " + response.status, "err");
+    editedSettings.clear();
     applyAssistantNameUi(savedName);
     document.getElementById("ttsTestStatus").textContent = t("saved_ok");
     showToast(t("saved_ok"), "ok");
@@ -2055,6 +2102,7 @@
   };
 
   window.interruptWebCall = function () {
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
     try { audioEl.pause(); } catch {}
     if (ws && currentCallId) ws.send(JSON.stringify({ type: "call_interrupt", callId: currentCallId }));
     triggerWebListen();
@@ -2107,6 +2155,7 @@
   };
 
   window.testMessagePhone = async function () {
+    if (!document.getElementById("agentTestText").value.trim()) return showToast(t("err_prefix"), "err");
     const res = await fetch("/api/agent/message" + authQuery(), {
       method: "POST",
       headers: authHeaders(),
@@ -2117,6 +2166,7 @@
       }),
     });
     const d = await res.json();
+    if (!res.ok || d.ok === false || d.error) return showToast(d.error || t("err_prefix"), "err");
     const msg = d.queued ? t("queued_offline") : t("delivered");
     pushTimeline("overviewTimeline", "Message", msg, "phone");
     showToast(msg, "ok");
@@ -2126,8 +2176,8 @@
     const inp = document.getElementById("ttsTestInput");
     const prev = inp.value;
     inp.value = `${t("default_test_phrase")} (${document.getElementById("cfgVoice").value})`;
-    await window.testTts();
-    inp.value = prev;
+    const preview = inp.value;
+    try { await window.testTts(); } finally { if (inp.value === preview) inp.value = prev; }
   };
 
   window.copyLanUrl = async function () {
@@ -2142,7 +2192,8 @@
   };
 
   window.panicStop = async function () {
-    await fetch("/api/panic-stop" + authQuery(), { method: "POST", headers: authHeaders() });
+    const response = await fetch("/api/panic-stop" + authQuery(), { method: "POST", headers: authHeaders() }).catch(() => null);
+    if (!response?.ok) return showToast(t("err_prefix"), "err");
     pushTimeline("overviewTimeline", t("stopped"));
     showToast(t("stopped"), "err");
   };
@@ -2188,7 +2239,9 @@
   };
 
   window.createTimer = async function () {
-    await fetch("/api/timers" + authQuery(), {
+    const seconds = document.getElementById("timerSec");
+    if (!seconds.reportValidity() || !seconds.value) return;
+    const created = await fetch("/api/timers" + authQuery(), {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
@@ -2197,6 +2250,7 @@
         callOnDone: document.getElementById("timerCall").checked,
       }),
     });
+    if (!created.ok) return showToast(t("err_prefix"), "err");
     loadTimers();
     showToast(t("saved_ok"), "ok");
   };
@@ -2296,20 +2350,23 @@
     if (res.ok) {
       const d = await res.json();
       renderVocab(d.vocab || d);
+      return true;
     }
+    showToast(t("err_prefix"), "err");
+    return false;
   };
 
   window.vocabAddWord = async function () {
     const inp = document.getElementById("vocabWord");
     if (!inp.value.trim()) return;
-    await window.vocabOp("add_word", { word: inp.value.trim() });
+    if (!await window.vocabOp("add_word", { word: inp.value.trim() })) return;
     inp.value = "";
   };
 
   window.vocabAddWake = async function () {
     const inp = document.getElementById("vocabWake");
     if (!inp.value.trim()) return;
-    await window.vocabOp("add_wake", { alias: inp.value.trim() });
+    if (!await window.vocabOp("add_wake", { alias: inp.value.trim() })) return;
     inp.value = "";
   };
 
@@ -2317,7 +2374,7 @@
     const w = document.getElementById("vocabWrong");
     const r = document.getElementById("vocabRight");
     if (!w.value.trim() || !r.value.trim()) return;
-    await window.vocabOp("learn_correction", { wrong: w.value.trim(), right: r.value.trim() });
+    if (!await window.vocabOp("learn_correction", { wrong: w.value.trim(), right: r.value.trim() })) return;
     w.value = "";
     r.value = "";
   };
@@ -2473,7 +2530,11 @@
 
   window.loadModels = async function () {
     const res = await fetch("/api/models" + authQuery(), { headers: authHeaders() });
-    if (res.ok) renderModels(await res.json());
+    if (res.ok) {
+      const data = await res.json();
+      renderModels(data);
+      if ((data.items || []).some(x => ["downloading","extracting"].includes(x.state))) pollModels();
+    }
   };
 
   window.downloadModels = async function (id) {
@@ -2483,6 +2544,10 @@
       body: JSON.stringify({ id }),
     });
     if (res.ok) renderModels((await res.json()).status);
+    pollModels();
+  };
+
+  function pollModels() {
     if (_modelsPollId) clearInterval(_modelsPollId);
     _modelsPollId = setInterval(async () => {
       const r = await fetch("/api/models" + authQuery(), { headers: authHeaders() });
@@ -2706,7 +2771,7 @@
 
   function updatePromptBadge() {
     const secs = _promptState.sections || [];
-    const onCount = secs.filter((s) => _promptState.promptModules[s.id] !== false).length;
+    const onCount = secs.filter((s) => !s.blockedReason && _promptState.promptModules[s.id] !== false).length;
     const badge = document.getElementById("promptActiveBadge");
     if (badge) {
       badge.textContent = _promptState.promptEnabled ? `${onCount} / ${secs.length || 7}` : t("mod_off");
@@ -2752,6 +2817,8 @@
     updatePromptBadge();
   }
 
+  let customPromptEdited = false;
+  const editedSections = new Map();
   window.loadPromptConfig = async function () {
     const res = await fetch("/api/prompt-config" + authQuery(), { headers: authHeaders() });
     if (!res.ok) return;
@@ -2759,8 +2826,8 @@
     _promptState = {
       promptEnabled: d.promptEnabled !== false,
       promptModules: { ...(d.promptModules || {}) },
-      promptSectionTexts: { ...(d.promptSectionTexts || {}) },
-      promptCustomText: d.promptCustomText || "",
+      promptSectionTexts: { ...d.promptSectionTexts, ...Object.fromEntries(editedSections) },
+      promptCustomText: customPromptEdited ? _promptState.promptCustomText : (d.promptCustomText || ""),
       sections: d.sections || [],
       assembled: d.assembled || "",
     };
@@ -2782,11 +2849,12 @@
   };
 
   window.onPromptSectionEdit = function (sid, value) {
+    editedSections.set(sid, value);
     _promptState.promptSectionTexts[sid] = value;
   };
 
   window.resetPromptSection = async function (sid) {
-    delete _promptState.promptSectionTexts[sid];
+    const resetting = editedSections.get(sid);
     const res = await fetch("/api/prompt-config" + authQuery(), {
       method: "POST",
       headers: authHeaders(),
@@ -2795,7 +2863,8 @@
     if (res.ok) {
       const d = await res.json();
       _promptState.sections = d.sections || [];
-      _promptState.promptSectionTexts = { ...(d.promptSectionTexts || {}) };
+      if (editedSections.get(sid) === resetting) editedSections.delete(sid);
+      _promptState.promptSectionTexts = { ...d.promptSectionTexts, ...Object.fromEntries(editedSections) };
       _promptState.assembled = d.assembled || "";
       renderPromptSections();
       const prev = document.getElementById("promptPreviewBox");
@@ -2834,7 +2903,11 @@
     }
     const d = await res.json();
     _promptState.sections = d.sections || [];
-    _promptState.promptSectionTexts = { ...(d.promptSectionTexts || {}) };
+    for (const [key, draft] of editedSections) {
+      if (d.promptSectionTexts?.[key] === draft) editedSections.delete(key);
+    }
+    if (d.promptCustomText === _promptState.promptCustomText) customPromptEdited = false;
+    _promptState.promptSectionTexts = { ...d.promptSectionTexts, ...Object.fromEntries(editedSections) };
     _promptState.assembled = d.assembled || "";
     renderPromptSections();
     const prev = document.getElementById("promptPreviewBox");
@@ -2877,6 +2950,7 @@
       showToast(d.error || t("err_prefix"), "err");
       return;
     }
+    if (statusData?.config) Object.assign(statusData.config, {updateRepo: d.repo || repo, hasUpdateToken: d.hasToken});
     const tokEl = document.getElementById("updTokenInput");
     if (tokEl) {
       tokEl.value = "";

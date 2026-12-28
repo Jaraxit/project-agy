@@ -923,8 +923,8 @@ class CheckpointManager:
                 for w in meta.get("windows") or []:
                     hwnd = int(w.get("hwnd") or 0)
                     if hwnd and user32.IsWindow(hwnd):
-                        user32.MoveWindow(hwnd, int(w["x"]), int(w["y"]), int(w["w"]), int(w["h"]), True)
-                        restored_wins += 1
+                        if user32.MoveWindow(hwnd, int(w["x"]), int(w["y"]), int(w["w"]), int(w["h"]), True):
+                            restored_wins += 1
                 clip_restored = False
                 if meta.get("clipboard") is not None and clipboard_set_fn is not None:
                     clipboard_set_fn(str(meta["clipboard"]))
@@ -1249,18 +1249,26 @@ def log_watch(
 
     # Watch appended bytes until match or timeout
     start = time.monotonic()
-    pos = fp.stat().st_size
+    previous = fp.stat()
+    pos = previous.st_size
+    pending = b""
     while time.monotonic() - start < timeout_s:
         try:
-            cur_sz = fp.stat().st_size
-            if cur_sz < pos:
-                pos = 0  # rotated/truncated
+            current = fp.stat()
+            cur_sz = current.st_size
+            if (not os.path.samestat(previous, current) or cur_sz < pos or
+                    (cur_sz == pos and current.st_mtime_ns != previous.st_mtime_ns)):
+                pos = 0
+                pending = b""
+            previous = current
             if cur_sz > pos:
                 with open(fp, "rb") as f:
                     f.seek(pos)
                     new_data = f.read(min(cur_sz - pos, 256 * 1024))
                     pos = f.tell()
-                for ln in new_data.decode("utf-8", errors="replace").splitlines():
+                chunk = pending + new_data
+                pending = chunk.rsplit(b"\n", 1)[-1][-262144:]
+                for ln in chunk.decode("utf-8", errors="replace").splitlines():
                     if _matches(ln):
                         return {
                             "ok": True,
@@ -1353,7 +1361,9 @@ class ClipboardHistoryStore:
                     return {"ok": False, "error": f"Index {idx} out of range (0..{max(0, len(items) - 1)})"}
                 val = str(items[idx].get("text") or "")
                 if act == "restore" and clipboard_set_fn is not None:
-                    clipboard_set_fn(val)
+                    result = clipboard_set_fn(val)
+                    if result is False or (isinstance(result, dict) and not result.get("ok")):
+                        return {"ok": False, "error": "Clipboard write failed"}
                     return {"ok": True, "restored": True, "index": idx, "length": len(val), "preview": val[:160]}
                 return {"ok": True, "index": idx, "ts": items[idx]["ts"], "text": val}
             return {

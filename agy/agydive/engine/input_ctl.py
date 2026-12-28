@@ -348,6 +348,8 @@ def move(
     track the motion cleanly like OpenAI Skydive. Aborts immediately if abort_event is set.
     """
     ensure_dpi_aware()
+    if abort_event and abort_event.is_set():
+        return get_cursor_pos()
     tx, ty = _clamp_virtual_point(x, y)
     if duration_ms <= 0:
         _send_abs_move(tx, ty)
@@ -782,8 +784,8 @@ def scroll(
     ensure_dpi_aware()
     if x is not None and y is not None:
         move(x, y, duration_ms=duration_ms, abort_event=abort_event)
-        if abort_event and abort_event.is_set():
-            return get_cursor_pos()
+    if abort_event and abort_event.is_set():
+        return get_cursor_pos()
     delta = int(round(amount * 120))
     _send_inputs([_make_mouse_input(0, 0, _MOUSEEVENTF_WHEEL, delta)])
     return get_cursor_pos()
@@ -801,8 +803,8 @@ def hscroll(
     ensure_dpi_aware()
     if x is not None and y is not None:
         move(x, y, duration_ms=duration_ms, abort_event=abort_event)
-        if abort_event and abort_event.is_set():
-            return get_cursor_pos()
+    if abort_event and abort_event.is_set():
+        return get_cursor_pos()
     delta = int(round(amount * 120))
     _send_inputs([_make_mouse_input(0, 0, _MOUSEEVENTF_HWHEEL, delta)])
     return get_cursor_pos()

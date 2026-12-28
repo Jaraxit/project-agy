@@ -98,75 +98,70 @@ _DUR_PART_RE = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(час(?:а|ов)?\b|ч(?:\.|\b)|минут[уы]?\b|мин(?:\.|\b)|секунд[уы]?\b|сек(?:\.|\b)|hours?\b|h\b|minutes?\b|min(?:\.|\b)|seconds?\b|sec(?:\.|\b)|s\b)",
     re.IGNORECASE,
 )
-_WORD_NUMBERS = {
-    "одну": 1, "один": 1, "минуту": 1, "час": 1,
-    "две": 2, "два": 2, "полминуты": 30, "полчаса": 1800,
-    "три": 3, "четыре": 4, "пять": 5, "десять": 10, "пятнадцать": 15, "двадцать": 20, "тридцать": 30,
-}
+_WORD_NUMBERS = dict(zip(
+    "ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать".split(),
+    range(20),
+))
+_WORD_NUMBERS.update(одну=1, одна=1, две=2, двадцать=20, тридцать=30, сорок=40,
+                     пятьдесят=50, шестьдесят=60, полтора=1.5, полторы=1.5)
+_WORD_RE = re.compile(r"\b(?:" + "|".join(_WORD_NUMBERS) + r")\b", re.I)
 
 
 def parse_timer_command(text: str) -> dict[str, Any] | None:
-    """Parse Russian voice timer/reminder phrases into `{seconds, label, call_on_done}`."""
     raw = (text or "").strip()
-    if not _TIMER_TRIGGER_RE.search(raw):
+    trigger = _TIMER_TRIGGER_RE.search(raw)
+    if not trigger or re.search(r"\bне\s+(?:\w+\s+)?$", raw[:trigger.start()], re.I):
         return None
-
-    low = raw.lower()
-    total_s = 0.0
-    last_end = 0
-    for m in _DUR_PART_RE.finditer(low):
-        val = float(m.group(1).replace(",", "."))
-        unit = m.group(2)
-        if unit.startswith(("час", "ч", "hour", "h")):
-            total_s += val * 3600.0
-        elif unit.startswith(("мин", "min")):
-            total_s += val * 60.0
+    if trigger.start() and raw[trigger.start()-1] in '«„"“':
+        return None
+    tail = raw[trigger.end():]
+    # Normalize only the duration, retaining source offsets for the label.
+    parts = []
+    pos = 0
+    prefix = ""
+    while pos < len(tail):
+        match = re.search(r"\b(?:полчаса|полминуты|час|минуту)\b|" +
+                          _DUR_PART_RE.pattern + r"|" + _WORD_RE.pattern, tail[pos:], re.I)
+        if not match:
+            break
+        start = pos + match.start()
+        gap = tail[pos:start]
+        if parts and not re.fullmatch(r"[\s,]*(?:и\s+)?", gap, re.I):
+            break
+        unit = tail[start:].lower()
+        shorthand = re.match(r"(полчаса|полминуты|час|минуту)\b", unit)
+        if shorthand:
+            seconds = {"полчаса":1800,"полминуты":30,"час":3600,"минуту":60}[shorthand[0]]
+            end = start + shorthand.end()
         else:
-            total_s += val
-        last_end = max(last_end, m.end())
-
-    if total_s == 0:
-        if "полтора часа" in low:
-            total_s = 5400.0
-            last_end = low.find("полтора часа") + len("полтора часа")
-        elif "полторы минуты" in low:
-            total_s = 90.0
-            last_end = low.find("полторы минуты") + len("полторы минуты")
-        elif "полчаса" in low:
-            total_s = 1800.0
-            last_end = low.find("полчаса") + len("полчаса")
-        elif "полминуты" in low:
-            total_s = 30.0
-            last_end = low.find("полминуты") + len("полминуты")
-        else:
-            m_word = re.search(
-                r"\b(одну|один|две|два|три|четыре|пять|десять|пятнадцать|двадцать|тридцать)\s+(час(?:а|ов)?|минут[уы]?|секунд[уы]?)\b",
-                low,
-            )
-            if m_word:
-                val = float(_WORD_NUMBERS[m_word.group(1)])
-                unit = m_word.group(2)
-                if unit.startswith("час"):
-                    total_s = val * 3600.0
-                elif unit.startswith("мин"):
-                    total_s = val * 60.0
-                else:
-                    total_s = val
-                last_end = m_word.end()
-            elif re.search(r"\bчерез\s+минуту\b|\bна\s+минуту\b|\bзасеки\s+минуту\b", low):
-                total_s = 60.0
-                last_end = low.find("минуту") + len("минуту")
-            elif re.search(r"\bчерез\s+час\b|\bна\s+час\b|\bзасеки\s+час\b", low):
-                total_s = 3600.0
-                last_end = low.find("час") + len("час")
-
-    total_int = int(round(total_s))
+            word = _WORD_RE.match(unit)
+            if word:
+                number = _WORD_NUMBERS[word[0]]
+                idx = word.end()
+                ones = re.match(r"\s+(\w+)\b", unit[idx:])
+                if number >= 20 and ones and 0 < _WORD_NUMBERS.get(ones[1], 0) < 10:
+                    number += _WORD_NUMBERS[ones[1]]
+                    idx += ones.end()
+                unit = str(number) + unit[idx:]
+            m = _DUR_PART_RE.match(unit)
+            if not m:
+                if parts:
+                    break
+                pos = start + len(match[0])
+                continue
+            end = start + m.end() + (idx - len(m[1]) if word else 0)
+            factor = 3600 if m[2].startswith(("ч","h")) else 60 if m[2].startswith(("мин","min")) else 1
+            seconds = float(m[1].replace(",", ".")) * factor
+        if not parts:
+            prefix = re.sub(r"\b(?:через|на)\s*$", "", tail[:start], flags=re.I).strip(" ,:—")
+        parts.append(seconds)
+        pos = end
+    total_int = round(sum(parts))
     if total_int <= 0:
         return None
-
-    call_on_done = bool(re.search(r"позвон|набер|телефон", low))
-    label = raw[last_end:].strip(" ,.!?:;-–—")
-    label = re.sub(r"^(?:чтобы|про|о\s+том\s+что(?:бы)?|позвони\s+мне|и\s+позвони\s+мне)\s*", "", label, flags=re.I).strip()
+    label = " ".join(x for x in (prefix, tail[pos:].strip(" ,.!?:;-–—")) if x)
+    call_on_done = bool(re.search(r"\b(?:позвони|набери)(?:\s+мне)?\b", raw, re.I))
+    label = re.sub(r"^(?:чтобы|про|о\s+том\s+что(?:бы)?|(?:и\s+)?позвони\s+мне)\b\s*", "", label, flags=re.I).strip()
     label = label or "Таймер"
     return {
         "seconds": total_int,

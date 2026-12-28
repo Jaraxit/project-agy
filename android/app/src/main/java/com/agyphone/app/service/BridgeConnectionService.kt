@@ -115,7 +115,8 @@ class BridgeConnectionService : Service() {
             target: String? = null,
             imageBase64: String? = null,
             imageMime: String = "image/jpeg",
-            images: List<Pair<String, String>> = emptyList()
+            images: List<Pair<String, String>> = emptyList(),
+            replyNotificationId: Int? = null
         ) {
             val allImgs = if (images.isNotEmpty()) {
                 images.take(6)
@@ -132,6 +133,7 @@ class BridgeConnectionService : Service() {
                 putExtra("text", text)
                 putExtra("fromVoice", fromVoice)
                 putExtra("hasImage", hasImg)
+                replyNotificationId?.let { putExtra("replyNotificationId", it) }
                 if (target != null) putExtra("target", target)
             }
         }
@@ -332,7 +334,11 @@ class BridgeConnectionService : Service() {
                         }
                         obj.put("images", arr)
                     }
-                    sendWsJson(obj)
+                    val sent = sendWsJson(obj)
+                    if (intent.hasExtra("replyNotificationId")) {
+                        if (sent) notificationManager.cancel(intent.getIntExtra("replyNotificationId", NOTIF_ID_MESSAGE))
+                        else android.widget.Toast.makeText(this, "Не удалось отправить ответ", android.widget.Toast.LENGTH_LONG).show()
+                    }
                 }
             }
             CMD_CHAT_AUDIO -> {
@@ -629,7 +635,11 @@ class BridgeConnectionService : Service() {
 
         val device = URLEncoder.encode("${Build.MANUFACTURER} ${Build.MODEL}".trim(), "UTF-8")
         val token = URLEncoder.encode(settings.pairingToken, "UTF-8")
-        return "$wsBase/ws?token=$token&client=android&device=$device"
+        val prefs = getSharedPreferences("agy_install", MODE_PRIVATE)
+        val installation = prefs.getString("device", null) ?: UUID.randomUUID().toString().also {
+            prefs.edit().putString("device", it).apply()
+        }
+        return "$wsBase/ws?token=$token&client=android&device=$device&device_id=$installation"
     }
 
     private fun connectWebSocket() {
@@ -894,7 +904,7 @@ class BridgeConnectionService : Service() {
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         val appVer = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.4.0beta4"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.4.0"
         val payload = JSONObject()
             .put("type", "device_info")
             .put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
@@ -1026,7 +1036,12 @@ class BridgeConnectionService : Service() {
         }
 
         when (json.optString("type")) {
+            "scout_error" -> {
+                val message = json.optString("message", "AgyScout error")
+                mainHandler.post { android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show() }
+            }
             "welcome" -> {
+                BridgeRepository.clearStreaming()
                 parseHostsFromWelcome(json)
                 if (json.has("identity") || json.has("actor") || json.has("activeActor")) {
                     val id = parseIdentity(json)
@@ -1106,7 +1121,7 @@ class BridgeConnectionService : Service() {
                 val say = json.optString("say", "")
                 val shot = json.optString("screenshotBase64", json.optString("screenshot_b64", ""))
                     .takeIf { it.isNotBlank() && it != "null" }
-                val cardId = json.optString("id", "dive_step_${stepNum}_${json.optString("taskId", "cur")}")
+                val cardId = json.optString("id", "dive_step_${stepNum}_${json.optString("taskId").ifBlank { UUID.randomUUID().toString() }}")
                 val stepCard = AgyDiveStepCard(
                     id = cardId,
                     step = stepNum,
@@ -1195,6 +1210,8 @@ class BridgeConnectionService : Service() {
             }
 
             "call_connected" -> {
+                callAudio.stopRinging()
+                notificationManager.cancel(NOTIF_ID_INCOMING_CALL)
                 cancelAcceptTimeout()
                 pendingAcceptCallId = null
                 val callId = json.optString("callId")
@@ -1275,7 +1292,9 @@ class BridgeConnectionService : Service() {
                 val hint = json.optString("hint", "")
                 mainHandler.post {
                     val active = BridgeRepository.activeCall.value
-                    if (active.phase != CallPhase.IDLE && !active.isMuted) {
+                    if (active.phase != CallPhase.IDLE && active.isMuted) {
+                        BridgeRepository.updateCall { it.copy(phase = CallPhase.LISTENING) }
+                    } else if (active.phase != CallPhase.IDLE) {
                         if (hint.isNotEmpty()) {
                             BridgeRepository.updateCall { it.copy(statusText = hint) }
                         }
@@ -1526,12 +1545,13 @@ class BridgeConnectionService : Service() {
                 chainLabel = actor.badgeLabel
             )
         }
-        sendWsJson(
+        val sent = sendWsJson(
             JSONObject()
                 .put("type", "call_start")
                 .put("callId", callId)
                 .put("target", target)
         )
+        if (sent) scheduleAcceptTimeout(callId) else endCallInternal(notifyServer = false)
     }
 
     private fun acceptIncomingCallInternal(callId: String) {
@@ -1590,10 +1610,7 @@ class BridgeConnectionService : Service() {
             if (active.phase == CallPhase.CONNECTING && active.callId == callId) {
                 pendingAcceptCallId = null
                 endCallInternal(notifyServer = false)
-                BridgeRepository.setConnection(
-                    ConnectionState.DISCONNECTED,
-                    "Не удалось подключиться к звонку — нет связи с ПК"
-                )
+                android.widget.Toast.makeText(this, "Не удалось подключиться к звонку", android.widget.Toast.LENGTH_LONG).show()
             }
         }
         acceptTimeoutRunnable = task
@@ -1682,7 +1699,7 @@ class BridgeConnectionService : Service() {
             if (after.phase == CallPhase.IDLE || (callId.isNotEmpty() && after.callId != callId)) return@playAiAudio
 
             if (endAfterAudio) {
-                mainHandler.postDelayed({ endCallInternal(notifyServer = false) }, 350)
+                mainHandler.postDelayed({ if (BridgeRepository.activeCall.value.callId == after.callId) endCallInternal(notifyServer = false) }, 350)
             } else if (expectReply && !after.isMuted) {
                 BridgeRepository.updateCall {
                     it.copy(phase = CallPhase.LISTENING, statusText = "Слушаю тебя...")
@@ -1819,7 +1836,12 @@ class BridgeConnectionService : Service() {
                 isMuted = nextMuted,
                 micLevel = 0f,
                 isSpeechDetected = false,
-                statusText = if (nextMuted) "Микрофон выключен" else "Слушаю тебя..."
+                statusText = when {
+                    nextMuted -> "Микрофон выключен"
+                    it.phase == CallPhase.LISTENING -> "Слушаю тебя..."
+                    it.phase == CallPhase.AI_SPEAKING -> "Говорю..."
+                    else -> "Ожидаю ответ..."
+                }
             )
         }
         if (nextMuted) {

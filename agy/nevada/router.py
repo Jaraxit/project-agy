@@ -99,7 +99,7 @@ _PHONE_LEAD_RE = re.compile(
 
 def _clean_phone_call_message(raw_tail: str) -> str:
     msg = (raw_tail or "").strip(" ,.!?:;-–—")
-    msg = _PHONE_CHANNEL_RE.sub(" ", msg)
+    msg = re.sub(r"^" + _PHONE_CHANNEL_RE.pattern, " ", msg, count=1, flags=re.I)
     msg = re.sub(r"\s+", " ", msg).strip(" ,.!?:;-–—")
     msg = _PHONE_LEAD_RE.sub("", msg).strip(" ,.!?:;-–—")
     return msg or "Звонок по твоей команде."

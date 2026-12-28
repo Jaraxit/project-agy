@@ -128,8 +128,8 @@ class DiveConfig:
     trace_logs: bool = True
     move_threshold_px: int = 14
     esc_stops: bool = True
-    cursor_glide_ms: int = 85
-    settle_delay_ms: int = 120
+    cursor_glide_ms: int = 40
+    settle_delay_ms: int = 55
     extra_system_prompt: str = ""
     hotkey_toggle: str = "ctrl+alt+space"
 
@@ -203,7 +203,7 @@ class AgyDiveController:
         event_bus: Any | None = None,
         identity: Any | None = None,
         voice: Any | None = None,
-        overlay_enabled: bool = True,
+        overlay_enabled: bool | None = None,
         *,
         backend: Any | None = None,
         engine: Any | None = None,
@@ -220,12 +220,12 @@ class AgyDiveController:
                 escalation_model=config.escalation_model,
                 mode=config.mode,
                 max_steps=config.max_steps,
-                overlay_enabled=bool(overlay_enabled and config.overlay_enabled),
+                overlay_enabled=bool(overlay_enabled is not False and config.overlay_enabled),
                 silent=bool(config.silent),
                 tts_enabled=bool(config.tts_enabled),
             )
             app_cfg = config
-            app_cfg.overlay_enabled = bool(overlay_enabled and config.overlay_enabled)
+            app_cfg.overlay_enabled = bool(overlay_enabled is not False and config.overlay_enabled)
             app_cfg.voice_enabled = False
         elif isinstance(config, dict):
             valid = {f for f in DiveConfig.__dataclass_fields__}
@@ -257,7 +257,7 @@ class AgyDiveController:
                 "fallback_model": fb_model,
                 "escalation_model": fb_model,
                 "mode": dive_mode,
-                "overlay_enabled": bool(overlay_enabled and getattr(config, "overlayEnabled", True)),
+                "overlay_enabled": bool(overlay_enabled is not False and getattr(config, "overlayEnabled", True)),
                 "silent": bool(getattr(config, "nevadaSilent", getattr(config, "nevada_silent", False))),
             }
             agy_exe = str(getattr(config, "agyPath", getattr(config, "agy_path", "")) or "").strip()
@@ -277,13 +277,13 @@ class AgyDiveController:
             self.config = DiveConfig(**kwargs_dc)
             app_cfg = self.config.to_app_config(overlay_enabled_override=overlay_enabled)
         else:
-            self.config = DiveConfig(overlay_enabled=bool(overlay_enabled))
+            self.config = DiveConfig(overlay_enabled=overlay_enabled is not False)
             app_cfg = self.config.to_app_config(overlay_enabled_override=overlay_enabled)
 
         self.event_bus = event_bus
         self.identity = identity
         self.voice = voice
-        self._overlay_enabled = bool(overlay_enabled)
+        self._overlay_enabled = bool(app_cfg.overlay_enabled)
         self._local_bus = LocalEventBus()
 
         self._lock = threading.RLock()
@@ -382,10 +382,11 @@ class AgyDiveController:
         if topic == "identity.changed" and isinstance(payload, dict):
             self.update_identity(payload)
 
-    def _emit_event(self, topic: str, payload: dict[str, Any]) -> None:
-        if self._active_on_event is not None:
+    def _emit_event(self, topic: str, payload: dict[str, Any], *, owner=None) -> None:
+        callback = owner if topic == "agydive.timelapse" else self._active_on_event
+        if callback is not None:
             try:
-                self._active_on_event(topic, payload)
+                callback(topic, payload)
             except Exception:
                 pass
         if self.event_bus is not None and hasattr(self.event_bus, "emit"):
@@ -667,7 +668,7 @@ class AgyDiveController:
             last_res = self._last_result.to_dict() if self._last_result is not None else None
             has_shot = self._last_jpeg is not None
             last_tl = self._last_timelapse["path"] if self._last_timelapse is not None else None
-            silent = self._silent
+            silent = self._active_silent if busy else self._silent
         return {
             "started": self._started,
             "busy": busy,
@@ -749,6 +750,7 @@ class AgyDiveController:
                 ).to_dict()
             self._busy = True
             self._last_error = None
+            self._last_jpeg = None
             self._active_on_event = on_event
             self._active_parent = parent
             self._active_silent = bool(silent)
@@ -826,8 +828,7 @@ class AgyDiveController:
                 if self._last_error:
                     ok = False
                     stopped_reason = f"error: {self._last_error}"
-                    if not summary:
-                        summary = stopped_reason
+                    summary = stopped_reason
                 elif self.app._pending_confirm is not None:
                     ok = True
                     stopped_reason = "needs_confirmation"
@@ -938,7 +939,7 @@ class AgyDiveController:
                         "actor": "agydive",
                         "parent": parent,
                         "silent": bool(silent),
-                    },
+                    }, owner=on_event,
                 )
 
             res = DiveResult(

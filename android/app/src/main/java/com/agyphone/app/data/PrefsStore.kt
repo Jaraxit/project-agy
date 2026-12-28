@@ -68,7 +68,7 @@ class PrefsStore(context: Context) {
             .putString("selected_target", settings.selectedTarget)
             .putString("app_theme", if (settings.appTheme.equals("agystorm", ignoreCase = true)) "agystorm" else "agy")
             .putString("app_language", if (settings.appLanguage.lowercase().startsWith("en")) "en" else "ru")
-            .putString("assistant_name", settings.assistantName.trim().ifEmpty { "Nevada" })
+            .putString("assistant_name", settings.assistantName.trim())
             .apply()
     }
 

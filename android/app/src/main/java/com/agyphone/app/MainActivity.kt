@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
                     val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     appCtx.contentResolver.openInputStream(uri)?.use {
                         BitmapFactory.decodeStream(it, null, boundsOpts)
+                        Unit
                     } ?: return@runCatching null
                     val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
                     var sample = 1
@@ -185,7 +186,7 @@ class MainActivity : ComponentActivity() {
                     val host = activeHost.ifBlank { settings.serverUrl }
                     when (updateState.status) {
                         UpdateStatus.NEEDS_PERMISSION, UpdateStatus.READY_TO_INSTALL ->
-                            AppUpdater.triggerInstallOrPermission(this@MainActivity)
+                            if (!AppUpdater.triggerInstallOrPermission(this@MainActivity)) AppUpdater.downloadAndInstall(this@MainActivity, host, settings.pairingToken)
                         else ->
                             AppUpdater.downloadAndInstall(this@MainActivity, host, settings.pairingToken)
                     }
@@ -239,7 +240,7 @@ class MainActivity : ComponentActivity() {
                             prefsStore.save(updated)
                             BridgeRepository.updateSettings(updated)
                             val voiceOpt = if (voiceEdited) VoiceOption.find(updated.voiceName) else null
-                            val nameChanged = updated.assistantName.isNotBlank() && updated.assistantName != settings.assistantName
+                            val nameChanged = updated.assistantName.isNotBlank() && updated.assistantName != runtimeSettings.assistantName.ifBlank { settings.assistantName }
                             BridgeConnectionService.updateRemoteSettings(
                                 this,
                                 voiceName = if (voiceEdited) updated.voiceName else null,
@@ -394,9 +395,9 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
-        if (intent.getBooleanExtra("open_scout", false)) {
+        if (intent.hasExtra("open_scout")) {
             showSettings = false
-            BridgeRepository.updateSettings(prefsStore.updateTarget(ActorId.AGYSCOUT.wireId))
+            BridgeRepository.updateSettings(prefsStore.updateTarget(if (intent.getBooleanExtra("open_scout", false)) ActorId.AGYSCOUT.wireId else ActorId.ANTIGRAVITY.wireId))
             intent.removeExtra("open_scout")
         }
         // Handle notification / action tap for active or ringing call
@@ -632,7 +633,7 @@ class MainActivity : ComponentActivity() {
                     ConnectionState.CONNECTED -> "WebSocket подключён"
                     ConnectionState.CONNECTING -> "Подключаюсь..."
                     ConnectionState.AUTH_ERROR -> "Ошибка токена — перепривяжи QR"
-                    ConnectionState.DISCONNECTED -> "Отключён (работает HTTP-резерв)"
+                    ConnectionState.DISCONNECTED -> "Нет соединения WebSocket"
                 },
                 level = when (connectionState) {
                     ConnectionState.CONNECTED -> ReadinessLevel.OK

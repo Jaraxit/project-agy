@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgyHub — Project AGY</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=2.4.0beta4" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.4.0" />
 </head>
 <body data-actor="antigravity" data-theme="agy" data-low-spec="false">
   <div class="ambient"></div>
@@ -172,7 +172,7 @@
           <div class="chat-box" id="chatBox"></div>
           <div class="small muted" id="streamStatus" style="min-height:16px"></div>
           <div class="row nowrap">
-            <input id="chatInput" data-i18n-placeholder="chat_ph" placeholder="Напиши задачу..." onkeydown="if(event.key==='Enter')sendChat()" />
+            <input id="chatInput" data-i18n-placeholder="chat_ph" placeholder="Напиши задачу..." onkeydown="if(event.key==='Enter' && !event.isComposing)sendChat()" />
             <button class="btn primary" type="button" onclick="sendChat()" data-i18n="btn_send">Отправить</button>
           </div>
         </div>
@@ -741,6 +741,6 @@
   <!-- Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=2.4.0beta4"></script>
+  <script src="/static/app.js?v=2.4.0"></script>
 </body>
 </html>

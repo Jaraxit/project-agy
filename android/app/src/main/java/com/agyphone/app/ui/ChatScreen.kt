@@ -206,7 +206,7 @@ fun ChatScreen(
         label = "targetAccent"
     )
 
-    LaunchedEffect(scout) {
+    LaunchedEffect(scout, visibleMessages.isNotEmpty()) {
         val total = visibleMessages.size + (if (streamingText.isNotEmpty() || agentStatus.isNotEmpty()) 1 else 0)
         if (total > 0) {
             listState.scrollToItem(total - 1)
@@ -739,6 +739,7 @@ fun ChatScreen(
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = {
+                            if (connectionState != ConnectionState.CONNECTED) return@KeyboardActions
                             val t = inputText.trim()
                             if (t.isNotEmpty() || pendingImages.isNotEmpty()) {
                                 onSendMessage(t)
@@ -1225,6 +1226,7 @@ private fun TimelapsePlayerDialog(
         loading = true
         loadError = false
         val file = withContext(Dispatchers.IO) {
+            if (retryKey > 0) cachedFile?.delete()
             downloadMediaToCache(ctx, activeHost, pairingToken, rawPath, "timelapses", "mp4")
         }
         cachedFile = file
@@ -1508,6 +1510,7 @@ private fun ChatBubble(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             items(imageAttachments, key = { it.url }) { att ->
+                                var failed by remember(att.url, activeHost, pairingToken) { mutableStateOf(false) }
                                 val bmp by produceState<ImageBitmap?>(initialValue = null, att.url, activeHost, pairingToken) {
                                     value = withContext(Dispatchers.IO) {
                                         runCatching {
@@ -1515,6 +1518,7 @@ private fun ChatBubble(
                                             BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
                                         }.getOrNull()
                                     }
+                                    failed = value == null
                                 }
                                 Box(
                                     modifier = Modifier
@@ -1532,7 +1536,7 @@ private fun ChatBubble(
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     } else {
-                                        CircularProgressIndicator(color = actorColor, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        if (failed) Text("⚠", color = actorColor) else CircularProgressIndicator(color = actorColor, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     }
                                 }
                             }

@@ -151,9 +151,11 @@ class TimelapseRecorder:
             if len(self._frames) > self.max_frames:
                 # Keep first frame, last frame, and evenly spaced middle frames.
                 n = self.max_frames
-                total = len(self._frames)
-                idxs = [int(round(i * (total - 1) / (n - 1))) for i in range(n)]
-                self._frames = [self._frames[i] for i in idxs]
+                # Prefer removing a sample in the densest part of the timeline.
+                samples = self._frames
+                drop = min(range(1, n), key=lambda i: (
+                    samples[i + 1].step - samples[i - 1].step, i))
+                del samples[drop]
 
     @property
     def count(self) -> int:
@@ -493,6 +495,16 @@ def render_timelapse(
     out_dir = Path(output_dir) if output_dir is not None else default_timelapses_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    fps = max(8, min(30, int(fps)))
+    valid = []
+    for frame in frames:
+        try:
+            with Image.open(io.BytesIO(frame.jpeg_bytes)) as image:
+                image.load()
+            valid.append(frame)
+        except (OSError, ValueError):
+            continue
+    frames = valid
     rendered, width, height, duration_s = _compose_rendered_frames(
         frames,
         max_edge=max(320, int(max_edge)),

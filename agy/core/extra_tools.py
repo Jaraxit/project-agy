@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import time
 import zipfile
+import uuid
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -224,20 +225,31 @@ def winget_check(limit: int = 25) -> Dict[str, Any]:
         )
     except Exception as exc:
         return {"ok": False, "error": f"winget failed: {exc}"}
-    if proc.returncode != 0 and not (proc.stdout or "").strip():
-        return {"ok": False, "error": f"winget exit {proc.returncode}: {(proc.stderr or '').strip()[:200]}"}
+    if proc.returncode != 0:
+        return {"ok": False, "error": f"winget exit {proc.returncode}: {(proc.stderr or proc.stdout or '').strip()[:200]}"}
     lines = (proc.stdout or "").splitlines()
     rows: List[Dict[str, str]] = []
     started = False
+    header = ""
+    columns = []
     for ln in lines:
         s = ln.strip()
         if not started:
             if s.startswith("---") and len(s) >= 20:
                 started = True
+                columns = [m.start() for m in re.finditer(r"\S+", header)]
+            else:
+                header = ln
             continue
         if not s or "upgrades available" in s.lower() or "обновлений доступно" in s.lower() or "no installed package" in s.lower():
             continue
         parts = re.split(r"\s{2,}", s)
+        if len(columns) >= 4 and len(ln) > columns[3] and all(ln[i-1].isspace() for i in columns[1:4]):
+            parts = [ln[i:j].strip() for i,j in zip(columns, columns[1:] + [len(ln)])]
+        elif len(parts) >= 4 and parts[-1].lower() in ("winget", "msstore"):
+            fields = s.rsplit(None, 4)
+            if len(fields) == 5:
+                parts = fields
         if len(parts) >= 4:
             rows.append({
                 "name": parts[0][:70],
@@ -498,7 +510,7 @@ def qr_tool(action: str = "generate", data: str = "", image_path: str = "", outp
             data_url = qr_to_data_url(payload, border=3, width=320)
             if data_url.startswith("data:image/png;base64,"):
                 raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
-                out = Path(output_path).expanduser() if output_path else (Path.cwd() / f"qr_{int(time.time())}.png")
+                out = Path(output_path).expanduser() if output_path else (Path.cwd() / f"qr_{uuid.uuid4().hex}.png")
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(raw_bytes)
                 return {
@@ -513,7 +525,7 @@ def qr_tool(action: str = "generate", data: str = "", image_path: str = "", outp
                 if output_path:
                     out = Path(output_path).expanduser()
                 else:
-                    out = Path.cwd() / f"qr_{int(time.time())}.svg"
+                    out = Path.cwd() / f"qr_{uuid.uuid4().hex}.svg"
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(raw_bytes)
                 return {
@@ -529,7 +541,7 @@ def qr_tool(action: str = "generate", data: str = "", image_path: str = "", outp
                 import qrcode  # type: ignore
             except ImportError:
                 return {"ok": False, "error": f"Built-in QR generator failed: {bridge_err}"}
-            out = Path(output_path).expanduser() if output_path else (Path.cwd() / f"qr_{int(time.time())}.png")
+            out = Path(output_path).expanduser() if output_path else (Path.cwd() / f"qr_{uuid.uuid4().hex}.png")
             out.parent.mkdir(parents=True, exist_ok=True)
             img = qrcode.make(payload)
             img.save(str(out))
@@ -582,11 +594,18 @@ def diff_preview(path_a: str, path_b: str, max_lines: int = 120) -> Dict[str, An
     if not pa.exists() or not pb.exists():
         return {"ok": False, "error": "Both path_a and path_b must exist"}
     if pa.is_file() and pb.is_file():
-        la = pa.read_text(encoding="utf-8", errors="replace").splitlines()
-        lb = pb.read_text(encoding="utf-8", errors="replace").splitlines()
+        left, right = pa.read_bytes(), pb.read_bytes()
+        def lines(raw):
+            return [s.rstrip("\r\n") + (" [no final newline]" if not s.endswith(("\n", "\r")) else
+                    " [CRLF]" if s.endswith("\r\n") else " [CR]" if s.endswith("\r") else "")
+                    for s in raw.decode("utf-8").splitlines(keepends=True)]
+        try:
+            la, lb = lines(left), lines(right)
+        except UnicodeDecodeError:
+            return {"ok": True, "kind": "binary", "identical": left == right, "diffLines": 0, "diff": "", "truncated": False}
         diff = list(difflib.unified_diff(la, lb, fromfile=str(pa), tofile=str(pb), lineterm=""))
         lim = max(10, min(500, int(max_lines or 120)))
-        return {"ok": True, "kind": "file", "identical": not diff, "diffLines": len(diff), "truncated": len(diff) > lim, "diff": "\n".join(diff[:lim])}
+        return {"ok": True, "kind": "file", "identical": left == right, "diffLines": len(diff), "truncated": len(diff) > lim, "diff": "\n".join(diff[:lim])}
     if pa.is_dir() and pb.is_dir():
         def _hash_file(fp: Path) -> str:
             h = hashlib.sha256()
@@ -598,6 +617,7 @@ def diff_preview(path_a: str, path_b: str, max_lines: int = 120) -> Dict[str, An
                     h.update(chunk)
             return h.hexdigest()[:16]
 
+        incomplete = []
         def _walk(root: Path) -> Dict[str, str]:
             out: Dict[str, str] = {}
             for p in root.rglob("*"):
@@ -606,11 +626,12 @@ def diff_preview(path_a: str, path_b: str, max_lines: int = 120) -> Dict[str, An
                     try:
                         out[rel] = _hash_file(p)
                     except OSError:
-                        out[rel] = "<unreadable>"
-                    if len(out) >= 1500:
-                        break
+                        incomplete.append(rel)
+
             return out
         ma, mb = _walk(pa), _walk(pb)
+        if incomplete:
+            return {"ok": False, "error": "Incomplete comparison", "unreadable": incomplete[:40]}
         only_a = sorted(set(ma) - set(mb))
         only_b = sorted(set(mb) - set(ma))
         changed = sorted(k for k in set(ma) & set(mb) if ma[k] != mb[k])

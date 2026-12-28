@@ -82,7 +82,8 @@ def _parse_feed_bytes(raw: bytes, limit: int = 5) -> list[dict[str, str]]:
             pub = (it.findtext("pubDate") or "").strip()
             if not title:
                 continue
-            uid = hashlib.sha1(f"{title}|{link}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+            identity = (it.findtext("guid") or "").strip() or f"{title}|{link}"
+            uid = hashlib.sha1(identity.encode("utf-8", errors="ignore")).hexdigest()[:12]
             items.append({
                 "id": uid,
                 "title": _safe_text(title, 180),
@@ -97,11 +98,12 @@ def _parse_feed_bytes(raw: bytes, limit: int = 5) -> list[dict[str, str]]:
         title_el = ent.find("a:title", ns)
         if title_el is None:
             title_el = ent.find("{*}title")
-        title = (title_el.text if title_el is not None else "") or ""
+        title = ("".join(title_el.itertext()) if title_el is not None else "") or ""
         link = ""
         link_el = ent.find("a:link", ns)
         if link_el is None:
             link_el = ent.find("{*}link")
+        link_el = next((el for el in ent.findall("{*}link") if el.get("rel", "alternate") == "alternate"), link_el)
         if link_el is not None:
             link = str(link_el.attrib.get("href") or (link_el.text or "")).strip()
         pub_el = None
@@ -114,7 +116,8 @@ def _parse_feed_bytes(raw: bytes, limit: int = 5) -> list[dict[str, str]]:
         title = title.strip()
         if not title:
             continue
-        uid = hashlib.sha1(f"{title}|{link}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+        identity = (ent.findtext("{*}id") or "").strip() or f"{title}|{link}"
+        uid = hashlib.sha1(identity.encode("utf-8", errors="ignore")).hexdigest()[:12]
         items.append({
             "id": uid,
             "title": _safe_text(title, 180),
@@ -169,21 +172,21 @@ def _parse_ics_upcoming(raw_text: str, *, hours: int = 48, limit: int = 8) -> li
     cur: dict[str, str] = {}
     dt_tz = ""
     for line in unfolded.splitlines():
-        if line == "BEGIN:VEVENT":
+        if line.upper() == "BEGIN:VEVENT":
             in_ev = True
             in_alarm = False
             cur = {}
             dt_tz = ""
-        elif line == "BEGIN:VALARM" and in_ev:
+        elif line.upper() == "BEGIN:VALARM" and in_ev:
             in_alarm = True
-        elif line == "END:VALARM" and in_ev:
+        elif line.upper() == "END:VALARM" and in_ev:
             in_alarm = False
-        elif line == "END:VEVENT" and in_ev:
+        elif line.upper() == "END:VEVENT" and in_ev:
             in_ev = False
             in_alarm = False
             dt = _parse_ics_dt(cur.get("DTSTART", ""), tzid=dt_tz)
             summary = _safe_text(cur.get("SUMMARY", ""), 140)
-            if dt and summary and now <= dt <= cutoff:
+            if cur.get("STATUS", "").upper() != "CANCELLED" and dt and summary and now <= dt <= cutoff:
                 uid = hashlib.sha1(f"{summary}|{dt.isoformat()}".encode("utf-8", errors="ignore")).hexdigest()[:12]
                 events.append((dt, {
                     "id": uid,
@@ -198,15 +201,15 @@ def _parse_ics_upcoming(raw_text: str, *, hours: int = 48, limit: int = 8) -> li
                 m_tz = re.search(r"(?:^|;)TZID=([^;:]+)", key, re.I)
                 dt_tz = m_tz.group(1) if m_tz else ""
                 cur[base_key] = val.strip()
-            elif base_key in ("SUMMARY", "LOCATION"):
-                cur[base_key] = val.strip()
+            elif base_key in ("SUMMARY", "LOCATION", "STATUS"):
+                cur[base_key] = re.sub(r"\\([\\,;nN])", lambda m: "\n" if m[1].lower()=="n" else m[1], val.strip())
     events.sort(key=lambda pair: pair[0])
     return [ev for _, ev in events[:limit]]
 
 
 def _fetch_rss(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str, str]]:
     url = _valid_http_url(cfg.get("url", ""))
-    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.0beta2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.0"})
     with opener(req, timeout=10, context=get_ssl_context()) as res:
         raw = res.read(1_000_000)
     return _parse_feed_bytes(raw, limit=5)
@@ -214,7 +217,7 @@ def _fetch_rss(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str
 
 def _fetch_ics(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str, str]]:
     url = _valid_http_url(cfg.get("url", ""))
-    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.0beta2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.0"})
     with opener(req, timeout=10, context=get_ssl_context()) as res:
         raw = res.read(1_500_000).decode("utf-8", errors="replace")
     return _parse_ics_upcoming(raw, hours=48, limit=8)
@@ -239,14 +242,16 @@ def _fetch_imap_headers(cfg: dict[str, Any], imap_cls: Any = None) -> list[dict[
         if sel_typ != "OK":
             raise RuntimeError(f"IMAP select failed for {mailbox}")
         typ, data = conn.search(None, "UNSEEN")
-        if typ != "OK" or not data or not data[0]:
+        if typ != "OK":
+            raise RuntimeError("IMAP search failed")
+        if not data or not data[0]:
             return []
         ids = data[0].split()[-6:]
         items: list[dict[str, str]] = []
         for mid in reversed(ids):
             t2, msg_data = conn.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
             if t2 != "OK" or not msg_data:
-                continue
+                raise RuntimeError("IMAP header fetch failed")
             raw_hdr = b""
             for part in msg_data:
                 if isinstance(part, tuple) and len(part) >= 2:
@@ -258,7 +263,7 @@ def _fetch_imap_headers(cfg: dict[str, Any], imap_cls: Any = None) -> list[dict[
             subj = _decode_mime_header(parsed.get("Subject", "(no subject)"))
             frm = _decode_mime_header(parsed.get("From", ""))
             dt = _safe_text(parsed.get("Date", ""), 40)
-            msgid = str(parsed.get("Message-ID") or f"{mid!r}|{subj}")
+            msgid = str(parsed.get("Message-ID") or hashlib.sha256(raw_hdr).hexdigest())
             uid = hashlib.sha1(msgid.encode("utf-8", errors="ignore")).hexdigest()[:12]
             items.append({"id": uid, "title": subj, "from": frm, "date": dt})
         return items
@@ -289,7 +294,7 @@ def _push_discord(cfg: dict[str, Any], text: str, opener: Callable[..., Any]) ->
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.0beta2"},
+        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.0"},
         method="POST",
     )
     with opener(req, timeout=10, context=get_ssl_context()) as res:
@@ -424,6 +429,7 @@ class ConnectorStore:
                     rows = _fetch_ics(rec["config"], opener)
                 else:
                     rows = _fetch_imap_headers(rec["config"], imap_cls=imap_cls)
+                rows = list({row["id"]: row for row in rows}.values())
                 seen = set(rec.get("lastSeenIds") or [])
                 new_rows = [it for it in rows if it.get("id") not in seen]
                 status = "ok"
@@ -448,7 +454,7 @@ class ConnectorStore:
                 "name": rec["name"],
                 "status": status,
                 "newCount": len(new_rows),
-                "items": (new_rows or rows)[:5],
+                "items": new_rows or rows[:5],
             })
         return digest
 

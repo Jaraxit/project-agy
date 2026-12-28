@@ -133,8 +133,8 @@ function Read-Snapshot($req) {
                 $sel = $selArr[0]
                 $pre = $doc.Clone()
                 $pre.MoveEndpointByRange($epEnd, $sel, $epStart)
-                $selStart = ([string]$pre.GetText($maxText + 64)).Length
-                $selTxt = [string]$sel.GetText(40)
+                $selStart = ([string]$pre.GetText(-1)).Length
+                $selTxt = [string]$sel.GetText(-1)
                 $selEnd = $selStart + $selTxt.Length
 
                 $fw = $sel.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
@@ -420,9 +420,13 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
             else:
                 sel_obj = snap.get("selection")
                 if isinstance(sel_obj, dict) and isinstance(sel_obj.get("start"), int) and isinstance(sel_obj.get("end"), int):
-                    s0 = max(0, min(len(txt), sel_obj["start"]))
-                    s1 = max(s0, min(len(txt), sel_obj["end"]))
-                    if s0 == s1:
+                    raw = str(snap.get("text") or "").encode("utf-16-le", errors="surrogatepass")
+                    def offset(n):
+                        return len(raw[:max(0,n)*2].decode("utf-16-le", errors="ignore").replace("\r",""))
+                    s0, s1 = offset(sel_obj["start"]), offset(sel_obj["end"])
+                    if sel_obj["start"]*2 > len(raw):
+                        marked = txt
+                    elif s0 == s1:
                         marked = f"{txt[:s0]}⎸{txt[s0:]}"
                     else:
                         marked = f"{txt[:s0]}«{txt[s0:s1]}»{txt[s1:]}"

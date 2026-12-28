@@ -1342,6 +1342,10 @@
           v.exitTimer = 0;
           if (!v.shown) {
             v.el.classList.add('tile-hidden');
+            if (state.zoomId === v.id) {
+              state.zoomId = null;
+              syncZoomClasses();
+            }
             v.el.classList.remove('anim-exit');
             // Re-run FLIP gently once the exiting element leaves grid flow
             const stillVisible = [...state.panes.values()].filter((x) => x.shown);
@@ -1432,6 +1436,9 @@
       }
     }
 
+    if (!state.demo && state.offset && state.offset >= state.totalAvailable) {
+      state.offset = Math.max(0, Math.ceil(state.totalAvailable / PAGE_SIZE) - 1) * PAGE_SIZE;
+    }
     // Pager (>12 swarm workers)
     const pager = $('pager');
     if (!state.demo && !isActiveMode && state.modeResolved === 'swarm' && state.totalAvailable > PAGE_SIZE) {
@@ -1708,6 +1715,8 @@
     }
     for (const s of state.standbyEls) s.remove();
     state.panes.clear();
+    state.recentBoard = [];
+    state.boardIdx = 0;
     state.standbyEls = [];
     state.zoomId = null;
     state.lastTotAdd = 0;
@@ -2217,7 +2226,9 @@
       $('btn-pause').click();
     } else if (/^[1-90\-=]$/.test(e.key)) {
       const idx = e.key === '0' ? 9 : e.key === '-' ? 10 : e.key === '=' ? 11 : Number(e.key) - 1;
-      const list = [...state.panes.keys()];
+      const panesByElement = new Map([...state.panes].map(([id, view]) => [view.el, id]));
+      const list = [...stageEl.children].filter(el => panesByElement.has(el) && !el.classList.contains('tile-hidden'))
+        .map(el => panesByElement.get(el));
       if (list[idx]) toggleZoom(list[idx]);
     }
   });

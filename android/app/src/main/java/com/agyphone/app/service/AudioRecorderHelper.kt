@@ -101,7 +101,10 @@ class AudioRecorderHelper {
                 while (isRunning) {
                     val read = recorder.read(frame, 0, frame.size)
                     if (read <= 0) {
-                        if (read < 0) break
+                        if (read < 0) {
+                        if (isRunning) error("AudioRecord.read: $read")
+                        break
+                    }
                         continue
                     }
 

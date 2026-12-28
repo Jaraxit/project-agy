@@ -318,7 +318,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.0beta4"
+    VERSION = "2.4.0"
 
     def __init__(
         self,
@@ -1982,6 +1982,7 @@ class BridgeServer:
             Route("/api/qr", self._route_qr, methods=["GET"]),
             Route("/api/apk", self._route_apk, methods=["GET"]),
             Route("/api/apk/info", self._route_apk_info, methods=["GET"]),
+            Route("/api/limits", self._route_limits, methods=["GET"]),
             Route("/api/history", self._route_history, methods=["GET"]),
             Route("/api/history/clear", self._route_history_clear, methods=["POST"]),
             Route("/api/scout/log", self._route_scout_log, methods=["GET"]),
@@ -2441,6 +2442,22 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         return JSONResponse(self._read_apk_metadata())
+
+    async def _route_limits(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        force = str(request.query_params.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+        def _load() -> dict[str, Any]:
+            from mcp import project_agy_mcp as mcp_mod
+            raw, cached = mcp_mod._fetch_usage_json(force_refresh=force, cache_ttl_s=20.0)
+            res = mcp_mod._parse_usage_payload(raw, group_filter="all")
+            res["cached"] = cached
+            return res
+        try:
+            data = await asyncio.to_thread(_load)
+            return JSONResponse(data)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=503)
 
     async def _route_history(self, request: Request) -> Response:
         if not self._is_authorized_request(request):

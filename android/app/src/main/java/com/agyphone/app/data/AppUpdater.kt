@@ -75,7 +75,7 @@ object AppUpdater {
     }
 
     private fun normalizeBaseUrl(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
+        val trimmed = raw.trim().trimEnd('/').replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://").replaceFirst(Regex("^ws://", RegexOption.IGNORE_CASE), "http://")
         if (trimmed.isEmpty()) return ""
         return if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
             trimmed
@@ -87,11 +87,12 @@ object AppUpdater {
     fun checkOnceForHost(context: Context, host: String, token: String) {
         val base = normalizeBaseUrl(host)
         if (base.isEmpty() || token.isBlank() || autoCheckedForHost == base) return
-        autoCheckedForHost = base
         checkForUpdates(context, base, token, manual = false)
     }
 
-    fun checkForUpdates(context: Context, rawHost: String, token: String, manual: Boolean = true) {
+    @Volatile private var checkingHost = ""
+
+    @Synchronized fun checkForUpdates(context: Context, rawHost: String, token: String, manual: Boolean = true) {
         val base = normalizeBaseUrl(rawHost)
         val (curCode, curName) = localVersion(context)
         if (base.isEmpty() || token.isBlank()) {
@@ -107,7 +108,9 @@ object AppUpdater {
             return
         }
         val st = _state.value.status
-        if (st == UpdateStatus.CHECKING || st == UpdateStatus.DOWNLOADING) return
+        if (st == UpdateStatus.DOWNLOADING || (st == UpdateStatus.CHECKING && checkingHost == base)) return
+        checkingHost = base
+        autoCheckedForHost = base
 
         val appCtx = context.applicationContext
         _state.value = _state.value.copy(
@@ -136,9 +139,11 @@ object AppUpdater {
                     val remName = json.optString("versionName", "")
                     val remSize = json.optLong("sizeBytes", 0L)
                     val remSha = json.optString("sha256", "").lowercase()
+                    if (checkingHost != base) return@launch
                     if (!available || remCode <= 0L) {
                         _state.value = UpdateState(
-                            status = UpdateStatus.UP_TO_DATE,
+                            status = UpdateStatus.ERROR,
+                            error = "APK unavailable",
                             currentVersionCode = curCode,
                             currentVersionName = curName,
                             manualCheck = manual
@@ -163,6 +168,7 @@ object AppUpdater {
                     }
                 }
             } catch (e: Exception) {
+                if (checkingHost != base) return@launch
                 _state.value = _state.value.copy(
                     status = if (manual) UpdateStatus.ERROR else UpdateStatus.IDLE,
                     currentVersionCode = curCode,
@@ -277,11 +283,16 @@ object AppUpdater {
         launchInstaller(context.applicationContext, file)
     }
 
-    fun triggerInstallOrPermission(context: Context) {
+    fun triggerInstallOrPermission(context: Context): Boolean {
         val file = pendingInstallFile
         if (file != null && file.exists()) {
             launchInstaller(context.applicationContext, file)
+            return true
         }
+        pendingInstallFile = null
+        waitingForPermission = false
+        _state.value = _state.value.copy(status = UpdateStatus.AVAILABLE)
+        return false
     }
 
     private fun launchInstaller(context: Context, file: File) {
