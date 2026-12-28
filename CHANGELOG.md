@@ -4,6 +4,286 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.0] - 2026-12-28
+
+**Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, `13,667,993 bytes`) · **SHA-256:** `918f4718e66eafcc49b6bf92a1c7b56e5f5ef30e02d585a75285ed1f9041dd6f`
+
+---
+
+## English
+
+### New & Improved in v2.4.0
+- **Antigravity Limits in AgyPhone (`bridge/server.py`, `SettingsScreen.kt`):** Added authenticated `GET /api/limits` endpoint (supports `?refresh=1`, wraps `agy usage --json` via `mcp/project_agy_mcp.py`) and an **Antigravity Limits** card in Settings showing `Gemini 5h`, `Gemini Weekly`, `Claude/GPT 5h`, and `Claude/GPT Weekly` remaining percentages, color-coded progress bars, reset countdowns, active strategy (`quality` / `economy` / `minimal`), and a manual Refresh button.
+- **AgyConsole full multi-line thinking (`agy-console/sidecars/pulse/{diff.mjs,styles.css}`):** Removed 1-line / 150-character truncation in `firstThinkingLine()` and enabled `white-space: pre-wrap; word-break: break-word;` on `.thought-text` and `.ev-think`.
+- **AgyDive universal speed optimizations (`dsl.py`, `config.py`, `uia_context.py`, `orchestrator.py`):** Added `KEY combo*N` repeat syntax (`1..60`, `SafetyGate` intact), parallel screen capture + Windows UI Automation, adaptive chunked run scanning with inline caret (`⎸`) and selection (`«...»`) markers, UIA-aware progress tracking (prevented false escalations), inter-key batch sleep removal, and batching up to 20 actions in `AUTO`.
+- **Gemini Web (Optional · MIT — `Vumb-VibeCoder/Antigravity-gemini-but-website`):** Off by default (`geminiWeb: false`), pure **Vanilla Antigravity UI** by default (no forced wallpaper/snow theme), fixed bright-white button bug on empty Russian toolbar (`Турбо` + climbing outside `[data-testid="voice-live-pill"]`), rebuilt `dist/gemini_web_composer.js`, and translated user-facing strings in `sync_context_hook.mjs`, `gemini_browser.mjs` (32 strings), and `server.mjs` (48 patterns) to English.
+- **Version sync & real visuals:** Removed stale `2.4.0beta2` / `2.4.0beta3` / `2.4.0beta4` / `versionCode=26` labels across `README.md`, `agy/README.md`, `agy/SCOUT.md`, `agy/core/updater.py` (`APP_VERSION = "2.4.0"`), `agy/bridge/public/index.html`, `agy/bridge/scout_scanners.py`, `agy/desktop-hub/package.json`, `agy/apk_meta.json`, and `android/.../Strings.kt` footer. Refreshed `docs/assets/` with real `v2.4.0` screenshots of **AgyHub**, **Modules (6 modules / 52 MCP)**, **AgyScout (EN & RU)**, and **Gemini Web composer**.
+
+### All 112 Fixed Bugs (Detailed List)
+
+#### AgyPhone (1–26)
+1. **Offline IME Send loses draft** (`ChatScreen.kt`, `MainActivity.kt`, `BridgeConnectionService.kt`) — Keyboard Send cleared the input even when WebSocket was offline without queueing.
+2. **Normal notification leaves wrong chat open** (`BridgeConnectionService.kt`, `MainActivity.kt`, `ChatScreen.kt`) — Tapping an Antigravity notification while on the Scout tab passed `open_scout=false` and did not switch tabs back.
+3. **Stale streaming indicator after reconnect** (`BridgeConnectionService.kt`, `BridgeRepository.kt`) — Reconnecting after a missed `chat_stream_end` left partial streaming text below the final reply.
+4. **Previous task step card overwritten** (`BridgeConnectionService.kt`, `BridgeRepository.kt`, `server.py`) — Consecutive `dry_run` tasks shared key `dive_step_1_cur` instead of unique IDs.
+5. **Scout history scroll position lost on late load** (`ChatScreen.kt`, `BridgeConnectionService.kt`) — Opening Scout before `welcome` with a long history ending in an agent reply left scroll at the top.
+6. **Stale assistant name in Settings after PC change** (`SettingsScreen.kt`, `MainActivity.kt`, `BridgeConnectionService.kt`) — Local draft shadowed server updates and blocked saving back the old name.
+7. **Call accept timeout locks chat on live WS** (`BridgeConnectionService.kt`, `ChatScreen.kt`) — Missing `call_connected` after 12s set global `DISCONNECTED` while keeping the live socket open.
+8. **Outgoing call hangs on network loss** (`BridgeConnectionService.kt`) — Audio mode and `CONNECTING` stayed stuck if sending `call_start` failed offline.
+9. **Previous call delayed end can kill next call** (`BridgeConnectionService.kt`) — 350ms `endAfterAudio` timer didn't re-check the active `callId` before closing.
+10. **False "Listening to you" label during playback** (`BridgeConnectionService.kt`, `CallScreen.kt`) — Toggling mute during `AI_SPEAKING` showed listening prompt while recording was stopped.
+11. **AgyPhone ignores `scout_error` events** (`server.py`, `BridgeConnectionService.kt`) — Missing handler branch dropped server error feedback on stale Scout actions.
+12. **Hardcoded beta3 build code fallback in Settings** (`SettingsScreen.kt`, `AppUpdater.kt`, `build.gradle.kts`) — Replaced hardcoded fallback `(25)` with current build version/code (`27`).
+13. **Missing APK reported as "Up to date"** (`server.py`, `AppUpdater.kt`, `Strings.kt`) — `available=false, versionCode=0` showed `UP_TO_DATE` instead of unavailable.
+14. **Install button dead after cache clear** (`AppUpdater.kt`, `MainActivity.kt`) — Missing cached APK left state stuck in `READY_TO_INSTALL` without re-downloading.
+15. **Update check lost when switching hosts** (`AppUpdater.kt`) — Switching from host A to B mid-check marked B checked and displayed A's result.
+16. **Retrying corrupted timelapse reuses broken cache** (`ChatScreen.kt`) — Retry bumped `retryKey` without deleting the corrupted cached MP4.
+17. **Audio read error leaves dictation active** (`AudioRecorderHelper.kt`, `MainActivity.kt`) — Early negative `AudioRecord.read` exited without invoking `onError` or `onAudioReady`.
+18. **Second phone keeps ringing after first answers** (`call_manager.py`, `BridgeConnectionService.kt`, `CallAudioManager.kt`) — `call_connected` didn't dismiss overlay/ringtone on non-answering devices.
+19. **Unmute after empty STT won't resume listening** (`server.py`, `BridgeConnectionService.kt`) — Ignored `call_resume_listen` while muted left phase stuck in `AI_THINKING`.
+20. **Notification quick-reply dismissed without sending** (`NotificationActionReceiver.kt`, `BridgeConnectionService.kt`) — Canceled notification immediately even when offline WS dropped the message.
+21. **Image picker aborts before decoding** (`MainActivity.kt`) — `inJustDecodeBounds=true` returns `null`, causing `?: return` to skip the real decode pass on every photo.
+22. **Infinite spinner for deleted chat image** (`ChatScreen.kt`) — Failed load left `bmp == null`, rendering a loading spinner forever instead of error state.
+23. **Two phones of same model evict each other** (`BridgeConnectionService.kt`, `server.py`) — Missing `device_id` caused duplicate-client disconnect loops.
+24. **Re-tapping current theme closes Settings and loses edits** (`SettingsScreen.kt`, `MainActivity.kt`) — Stale settings copy bypassed `onlyThemeOrLang` guard and forced reconnect.
+25. **Broken update URL for `ws://` or `wss://` host** (`Models.kt`, `BridgeConnectionService.kt`, `AppUpdater.kt`) — Prepended `http://` in front of `ws://pc:8765`, producing `http://ws://...`.
+26. **Diagnostics reports HTTP fallback active before pairing** (`MainActivity.kt`, `BridgeConnectionService.kt`) — Displayed active HTTP fallback even with no paired PC address.
+
+#### AgyHub & AgyConsole (27–54)
+27. **Raw `scout_tasks` key displayed** (`index.html`) — Added missing RU/EN translations for Scout tasks heading.
+28. **Timer countdown freezes** (`app.js`) — Added periodic re-render instead of computing remaining seconds only once.
+29. **Language switch resurrects deleted timers** (`app.js`) — Updated `statusData.timers` on `timers_updated` events.
+30. **Saved update repo reverts in form** (`app.js`) — Synced `statusData.config.updateRepo` after `saveUpdateConfig` succeeds.
+31. **Hub reload loses active call controls** (`app.js`) — Hydrated call banner from `statusData.activeCall` on load.
+32. **Interrupt button doesn't cancel browser speech synthesis** (`app.js`) — Added `speechSynthesis.cancel()` on interrupt during web calls.
+33. **Streaming reply disappears after reconnect** (`app.js`) — Reset `streamBubble` when `welcome` clears the DOM.
+34. **Panic-stop / cancel failure shown as success** (`app.js`) — Checked HTTP response status before showing success toasts.
+35. **Empty message to phone reported as delivered** (`app.js`) — Handled HTTP 400 `text is required` instead of assuming delivery.
+36. **Failed Scout test push counted as sent** (`app.js`) — Counted `status=ok` entries instead of `results.length`.
+37. **Ended call missing from open history** (`app.js`) — Updated call history UI on `call_ended` and tab open.
+38. **Custom prompt text lost when toggling a section** (`app.js`, `index.html`) — Bound input changes so `renderPromptSections` preserves unsaved edits.
+39. **Resetting one prompt section wipes another draft** (`app.js`) — Merged reset result without overwriting unrelated unsaved section edits.
+40. **Timer form ignores minimum duration (`min=5`)** (`index.html`, `app.js`) — Enforced input validation instead of substituting `60` or sending `2`.
+41. **New connector draft lost when toggling existing connector** (`app.js`) — Preserved form inputs across `loadScoutConnectors` refreshes.
+42. **Failed vocabulary save clears input fields** (`app.js`) — Only cleared inputs when `vocabOp` succeeds.
+43. **Voice preview overwrites newly typed text** (`app.js`) — Avoided clobbering changed input text after slow or failed voice preview.
+44. **Model download progress freezes after reload** (`app.js`) — Resumed polling automatically if a download is already in progress.
+45. **Active prompt section counter includes blocked sections** (`app.js`) — Excluded sections with `blockedReason` from `onCount`.
+46. **Quick settings toggle wipes other unsaved fields** (`app.js`) — Avoided overwriting edited form inputs on `settings_updated`.
+47. **GIF timelapse rendered as `<video>` in chat** (`app.js`) — Rendered `image/gif` attachments as `<img>` instead of `<video>`.
+48. **IME confirmation Enter sends unfinished chat message** (`index.html`) — Checked `!event.isComposing` on main `chatInput`.
+49. **AgyConsole stuck on empty page after Swarm shrinks** (`agy-console/sidecars/pulse/app.js`) — Clamped `state.offset` when total visible items decrease.
+50. **AgyConsole digit hotkey zooms wrong tile after reorder** (`agy-console/sidecars/pulse/app.js`) — Mapped digit keys to displayed DOM order instead of insertion order.
+51. **AgyConsole leaks real Swarm messages into DEMO** (`agy-console/sidecars/pulse/app.js`) — Cleared `recentBoard` on entering DEMO mode.
+52. **Stale QR response overwrites newly selected adapter** (`app.js`) — Guarded `refreshQr()` with request sequence ID.
+53. **AgyConsole ACTIVE mode hides all tiles when zoomed agent goes idle** (`agy-console/sidecars/pulse/app.js`) — Exited zoom or restored visible active tiles when zoomed tile hides.
+54. **QR fetch error prevents chat WebSocket from connecting** (`app.js`) — Caught `refreshQr()` failure so `connectWs()` always runs.
+
+#### AgyDive (55–83)
+55. **`TYPE "No, just tea"` dropped by chatter filter** (`dsl.py`) — Parsed quotes before filtering conversational filler.
+56. **`TYPE_TEXT` alias splits on `|` into separate command** (`dsl.py`) — Applied pipe-split exclusion to aliases as well as `TYPE`.
+57. **Punctuation stripped from `POINT` labels** (`dsl.py`) — Limited coordinate-separator cleanup to coordinate tokens only.
+58. **Time units lost after whitespace (`WAIT 1 s`, `WATCH 700 ms`)** (`dsl.py`) — Kept unit token together before splitting.
+59. **UIA selection capped at 40 chars** (`uia_context.py`) — Avoided treating `GetText(40)` preview length as real selection length.
+60. **Caret gets fabricated position in long documents** (`uia_context.py`) — Omitted `⎸` when actual caret lies outside the truncated visible slice.
+61. **Selection shifts after emoji** (`uia_context.py`) — Converted UTF-16 offsets from PowerShell to Python codepoint indices.
+62. **Selection shifts after CRLF line breaks** (`uia_context.py`) — Remapped indices when normalizing `\r\n` to single markers.
+63. **Media pause/resume toggles blindly** (`fast_path.py`) — Checked state/command semantics instead of always sending `play_pause`.
+64. **Repeating "minimize all windows" restores windows** (`fast_path.py`) — Avoided blind toggle `Win+D` restoring previously minimized windows.
+65. **`DONE <result>` text lost in `run_task` return value** (`orchestrator.py`, `facade.py`) — Propagated `DONE` message into `summary` instead of stale `last_say` or generic text.
+66. **Three empty model replies treated as success** (`orchestrator.py`) — Returned error instead of `ok=True, stopped_reason=completed` after repeated empty outputs.
+67. **Task marked completed after three failed `FOCUS` attempts** (`orchestrator.py`) — Preserved focus failure instead of accepting `DONE`.
+68. **Actions after `DONE` still execute** (`orchestrator.py`) — Stopped processing remaining parsed actions in the same reply once `DONE` fires.
+69. **Hitting `max_steps` reported as completed** (`orchestrator.py`) — Passed step-limit stop reason cleanly to facade.
+70. **Backend error immediately overwritten by "Done"** (`orchestrator.py`, `facade.py`) — Prevented idle/completed overwrite when backend returned an error.
+71. **`WATCH` log truncates fractional seconds** (`orchestrator.py`) — Formatted sub-second durations (e.g. `0.5s`) instead of integer `0s`.
+72. **Timelapse event missed by task's `on_event` callback** (`facade.py`) — Emitted `agydive.timelapse` before clearing `_active_on_event`.
+73. **Fast command returns stale screenshot from previous task** (`facade.py`, `orchestrator.py`) — Cleared `_last_jpeg` at task start.
+74. **Bounded timelapse buffer drops the middle frames** (`timelapse.py`) — Subsampled uniformly across the full step history while keeping first and last frames.
+75. **`fps=0` causes `ZeroDivisionError` in GIF encoding** (`timelapse.py`) — Clamped `fps` consistently before both layout and encoder.
+76. **Timelapse reports wrong step count when frame decode fails** (`timelapse.py`) — Counted actually decoded frames instead of raw input list length.
+77. **`DiveConfig(overlay_enabled=False)` overridden back to `True`** (`facade.py`) — Respected explicit config flag during controller init.
+78. **Default launch ignored new `40/55 ms` AgyDive timings** (`facade.py`) — Aligned `DiveConfig.to_app_config()` with `AppConfig()` (`cursor_glide_ms=40`, `settle_delay_ms=55`).
+79. **Running silent task reports `silent=False` in status** (`facade.py`) — Read active runtime silent flag instead of only persisted config value.
+80. **Zero-duration `move` runs even when aborted** (`input_ctl.py`) — Checked `abort_event` before taking instant-move branch.
+81. **Cursor-less `scroll` ignores `abort_event`** (`input_ctl.py`) — Checked cancellation before sending scroll input without `(x, y)`.
+82. **Global hotkey parser crashes on `ß` / non-ASCII keys** (`orchestrator.py`) — Guarded multi-char `upper()` and non-ASCII letters (e.g. Cyrillic `Я`).
+83. **`hotkey_stop` in `AppConfig` unused** (`config.py`, `orchestrator.py`) — Wired configured stop hotkey registration.
+
+#### Nevada · Routing & Timers (84–92)
+84. **Hour lost in mixed format ("one hour 5 minutes")** (`extras.py`) — Combined word and numeric durations instead of stopping at first digit.
+85. **Second word unit became timer label ("two hours ten minutes")** (`extras.py`) — Parsed all word unit pairs.
+86. **Compound Russian numeral lost tens ("двадцать пять минут")** (`extras.py`) — Combined tens + ones instead of taking only the last word.
+87. **Reminder strips start of word ("пройтись" → "йтись")** (`extras.py`) — Enforced word boundaries when stripping preposition `"про"`.
+88. **Mentioning "phone" enables callback call** (`extras.py`) — Stopped treating `"зарядить телефон"` as `call_on_done=True`.
+89. **Duration inside reminder text added to delay** (`extras.py`) — Parsed only the scheduling delay, not nested `"на 20 минут"`.
+90. **Reminder task text before duration dropped** (`extras.py`) — Preserved text preceding `"через 5 минут"`.
+91. **Negated command still starts timer ("Не ставь таймер...")** (`extras.py`) — Checked negation before creating a timer.
+92. **Dictated message text stripped of words** (`router.py`) — Removed channel trigger outside the message payload only.
+
+#### AgyScout · Calendars, News & Email (93–101)
+93. **Cancelled ICS event returned as upcoming** (`scout_connectors.py`) — Filtered out `STATUS:CANCELLED` events.
+94. **Escaped comma left visible in ICS title (`West\, East`)** (`scout_connectors.py`) — Unescaped iCalendar text sequences.
+95. **Case-sensitive `BEGIN:VEVENT` marker** (`scout_connectors.py`) — Matched component markers case-insensitively.
+96. **Atom XHTML title dropped** (`scout_connectors.py`) — Extracted text recursively from `<title type="xhtml">` elements.
+97. **Two different RSS items collide on one ID** (`scout_connectors.py`) — Included `guid` when generating item IDs.
+98. **IMAP `SEARCH` failure reported as OK** (`scout_connectors.py`) — Propagated non-OK IMAP status as an error.
+99. **Email without `Message-ID` re-emitted after earlier delete** (`scout_connectors.py`) — Avoided relying purely on shifting IMAP sequence numbers.
+100. **6th item marked seen without being returned** (`scout_connectors.py`) — Only marked actually returned items as seen.
+101. **Duplicate item inside single feed inflates `newCount`** (`scout_connectors.py`) — Deduplicated items within the same poll batch.
+
+#### MCP Tool Handlers (102–112)
+102. **Different binary bytes compared as `identical=True`** (`extra_tools.py`) — Stopped collapsing raw bytes via lossy replacement decoding.
+103. **Trailing newline difference dropped in diff** (`extra_tools.py`) — Preserved final newline distinction instead of stripping with `splitlines()`.
+104. **Truncated directory walk reported as `identical=True`** (`extra_tools.py`) — Flagged incomplete walks past the 1,500-file cap instead of claiming equality.
+105. **Unreadable file pair counted as matching** (`extra_tools.py`) — Stopped comparing identical error placeholder strings on `OSError`.
+106. **Failed `winget` update check returned `ok=True, count=0`** (`extra_tools.py`) — Checked exit code even when stdout is non-empty.
+107. **`winget` table column shift on single space** (`extra_tools.py`) — Parsed columns properly when name and ID have one space.
+108. **`log_watch` misses pattern split across writes** (`power_tools.py`) — Buffered incomplete trailing lines across polling intervals.
+109. **`log_watch` misses file replaced with same size** (`power_tools.py`) — Detected file replacement beyond simple size comparison.
+110. **Clipboard history reports `restored=True` on failed write** (`power_tools.py`) — Returned actual write callback result.
+111. **Window restore counts failed `MoveWindow` calls** (`power_tools.py`) — Incremented `restoredWindows` only when `MoveWindow` succeeds.
+112. **Two QR generations in the same second overwrite file** (`extra_tools.py`) — Generated unique filenames when `output_path` is omitted.
+
+---
+
+## Русский
+
+### Новое и улучшенное в v2.4.0
+- **Лимиты Antigravity в AgyPhone (`bridge/server.py`, `SettingsScreen.kt`):** Добавлен авторизованный эндпоинт `GET /api/limits` (поддержка `?refresh=1`, данные `agy usage --json` через `mcp/project_agy_mcp.py`) и карточка **«Лимиты Antigravity»** в Настройках с остатком `%` для `Gemini 5h`, `Gemini Weekly`, `Claude/GPT 5h`, `Claude/GPT Weekly`, цветными полосками прогресса, временем сброса, текущим режимом (`quality` / `economy` / `minimal`) и кнопкой «Обновить».
+- **AgyConsole — полный многострочный вывод мыслей (`agy-console/sidecars/pulse/{diff.mjs,styles.css}`):** Убрана обрезка на 1 строку / 150 символов в `firstThinkingLine()`, добавлены `white-space: pre-wrap; word-break: break-word;` для `.thought-text` и `.ev-think`.
+- **AgyDive — универсальные ускорения (`dsl.py`, `config.py`, `uia_context.py`, `orchestrator.py`):** Повторы `KEY combo*N` (`1..60`, с сохранением `SafetyGate`), параллельный снимок экрана + Windows UI Automation, адаптивное чтение выделения/курсора (`⎸` / `«...»`), UIA-трекинг прогресса (без ложных эскалаций), убраны паузы между клавишами и группировка до 20 действий в `AUTO`.
+- **Gemini Web (опционально · MIT — `Vumb-VibeCoder/Antigravity-gemini-but-website`):** По умолчанию выключен (`geminiWeb: false`), чистый **Vanilla UI** по умолчанию (без принудительных обоев и снега), исправлена белая кнопка в пустом русском поле ввода (`Турбо` + подъём наружу из `[data-testid="voice-live-pill"]`), пересобран `dist/gemini_web_composer.js`, переведены пользовательские строки в `sync_context_hook.mjs`, `gemini_browser.mjs` (32 строки) и `server.mjs` (48 шаблонов) на английский.
+- **Синхронизация версий `2.4.0` и свежие скриншоты:** Убраны все устаревшие метки `2.4.0beta2` / `2.4.0beta3` / `2.4.0beta4` / `versionCode=26` из `README.md`, `agy/README.md`, `agy/SCOUT.md`, `agy/core/updater.py` (`APP_VERSION = "2.4.0"`), `agy/bridge/public/index.html`, `agy/bridge/scout_scanners.py`, `agy/desktop-hub/package.json`, `agy/apk_meta.json` и футера `android/.../Strings.kt`. Обновлены реальные скриншоты в `docs/assets/`: **AgyHub**, **Modules (6 модулей / 52 MCP)**, **AgyScout (EN и RU)** и **композер Gemini Web**.
+
+### Все 112 исправленных багов (подробный список)
+
+#### AgyPhone (1–26)
+1. **Потеря черновика при отправке клавишей IME офлайн** (`ChatScreen.kt`, `MainActivity.kt`, `BridgeConnectionService.kt`) — отправка с клавиатуры очищала поле без сети и без постановки в очередь.
+2. **Обычное уведомление оставляет открытым чужой чат** (`BridgeConnectionService.kt`, `MainActivity.kt`, `ChatScreen.kt`) — переход по уведомлению Antigravity с вкладки Scout передавал `open_scout=false` и не переключал вкладку обратно.
+3. **Устаревший индикатор незаконченного ответа после переподключения** (`BridgeConnectionService.kt`, `BridgeRepository.kt`) — после пропущенного `chat_stream_end` под итоговым ответом оставался хвост потока.
+4. **Карточка шага предыдущей задачи заменяется новой** (`BridgeConnectionService.kt`, `BridgeRepository.kt`, `server.py`) — два `dry_run` подряд делили один ключ `dive_step_1_cur`.
+5. **Потеря позиции при поздней загрузке истории Scout** (`ChatScreen.kt`, `BridgeConnectionService.kt`) — при холодном старте история Scout открывалась в начале вместо последних сообщений.
+6. **Имя ассистента в настройках остаётся старым после смены на ПК** (`SettingsScreen.kt`, `MainActivity.kt`, `BridgeConnectionService.kt`) — локальный черновик перекрывал обновление с ПК и мешал повторному сохранению.
+7. **Тайм-аут принятия звонка блокирует чат на живом WS** (`BridgeConnectionService.kt`, `ChatScreen.kt`) — отсутствие `call_connected` за 12 с ставило глобальный `DISCONNECTED`, хотя сокет оставался открыт.
+8. **Исходящий звонок зависает при потере сети** (`BridgeConnectionService.kt`) — отказ отправки `call_start` не сбрасывал состояние вызова и аудиорежим.
+9. **Завершение прошлого вызова может сбросить следующий** (`BridgeConnectionService.kt`) — отложенный таймер `endAfterAudio` (350 мс) не перепроверял `callId`.
+10. **Ложная подпись «Слушаю тебя» при воспроизведении** (`BridgeConnectionService.kt`, `CallScreen.kt`) — переключение mute во время речи показывало прослушивание при выключенном микрофоне.
+11. **AgyPhone игнорирует `scout_error`** (`server.py`, `BridgeConnectionService.kt`) — не было ветки обработки ошибок действий Scout.
+12. **В настройках показывался старый код сборки (`25`)** (`SettingsScreen.kt`, `AppUpdater.kt`, `build.gradle.kts`) — fallback обновлён до актуальной версии и кода (`27`).
+13. **При отсутствии APK показывалось «Установлена последняя версия»** (`server.py`, `AppUpdater.kt`, `Strings.kt`) — `available=false, versionCode=0` ошибочно считалось `UP_TO_DATE`.
+14. **Кнопка установки ломалась после очистки кеша** (`AppUpdater.kt`, `MainActivity.kt`) — при удалённом файле статус зависал в `READY_TO_INSTALL` без повторной загрузки.
+15. **Проверка обновлений для нового хоста терялась** (`AppUpdater.kt`) — переключение A→B во время проверки помечало B проверенным и показывало ответ A.
+16. **Повтор загрузки испорченного таймлапса брал тот же кеш** (`ChatScreen.kt`) — битый MP4 не удалялся при нажатии «Повторить».
+17. **Ошибка чтения аудио оставляла диктовку включённой** (`AudioRecorderHelper.kt`, `MainActivity.kt`) — ранний отрицательный `AudioRecord.read` не вызывал ни `onError`, ни `onAudioReady`.
+18. **Второй телефон продолжает звонить после ответа первого** (`call_manager.py`, `BridgeConnectionService.kt`, `CallAudioManager.kt`) — `call_connected` не гасил рингтон и оверлей на другом устройстве.
+19. **После пустого распознавания снятие mute не возобновляло запись** (`server.py`, `BridgeConnectionService.kt`) — `call_resume_listen` игнорировался в mute и фаза застревала в `AI_THINKING`.
+20. **Быстрый ответ из уведомления пропадал без сети** (`NotificationActionReceiver.kt`, `BridgeConnectionService.kt`) — уведомление закрывалось сразу, а сообщение терялось без WS.
+21. **Выбор фото обрывался до декодирования** (`MainActivity.kt`) — `inJustDecodeBounds=true` возвращает `null`, и `?:` обрывал обработку каждого снимка.
+22. **Вечная загрузка удалённого фото в галерее чата** (`ChatScreen.kt`) — при ошибке загрузки `bmp == null` навсегда оставлял спиннер.
+23. **Два телефона одной модели вытесняли друг друга** (`BridgeConnectionService.kt`, `server.py`) — без `device_id` сервер считал их дубликатами.
+24. **Повторный клик по текущей теме закрывал настройки и сбрасывал правки** (`SettingsScreen.kt`, `MainActivity.kt`) — передавалась старая копия настроек и срабатывало переподключение.
+25. **Битый URL обновлений для `ws://` / `wss://`** (`Models.kt`, `BridgeConnectionService.kt`, `AppUpdater.kt`) — получался адрес `http://ws://pc:8765/...`.
+26. **Диагностика объявляла HTTP-резерв рабочим до привязки** (`MainActivity.kt`, `BridgeConnectionService.kt`) — статус показывал активность без адреса ПК.
+
+#### AgyHub и AgyConsole (27–54)
+27. **Вместо заголовка поручений выводился ключ `scout_tasks`** (`index.html`) — добавлены переводы RU/EN.
+28. **Обратный отсчёт таймера застывал** (`app.js`) — добавлена периодическая перерисовка остатка.
+29. **Смена языка возвращала удалённые таймеры** (`app.js`) — `timers_updated` теперь обновляет `statusData.timers`.
+30. **Сохранённый репозиторий обновлений подменялся старым** (`app.js`) — обновляется `statusData.config.updateRepo`.
+31. **После перезагрузки Hub терялось управление активным звонком** (`app.js`) — панель звонка восстанавливается из `statusData.activeCall`.
+32. **Кнопка перебивания не останавливала `speechSynthesis`** (`app.js`) — добавлен `speechSynthesis.cancel()`.
+33. **Потоковый ответ пропадал после переподключения** (`app.js`) — `streamBubble` сбрасывается при очистке DOM в `welcome`.
+34. **Ошибка остановки выдавалась за успех** (`app.js`) — добавлена проверка HTTP-статуса для panic-stop и отмены AgyDive.
+35. **Пустое сообщение на телефон считалось доставленным** (`app.js`) — корректная обработка HTTP 400.
+36. **Неудачный тестовый push Scout засчитывался успешным** (`app.js`) — считаются только записи со `status=ok`.
+37. **Завершённый звонок не попадал в открытую историю** (`app.js`) — обновление списка при `call_ended` и входе во вкладку.
+38. **Текст своего промпта терялся при переключении секции** (`app.js`, `index.html`) — добавлен обработчик ввода для `promptCustomText`.
+39. **Сброс одной секции стирал черновик другой** (`app.js`) — сохраняются несохранённые правки остальных секций.
+40. **Форма таймера игнорировала `min=5`** (`index.html`, `app.js`) — добавлена валидация вместо подстановки 60 или отправки 2.
+41. **Черновик нового коннектора пропадал при переключении существующего** (`app.js`) — значения формы сохраняются при обновлении списка.
+42. **Сбой сохранения словаря очищал поля ввода** (`app.js`) — поля очищаются только при успехе `vocabOp`.
+43. **Предпрослушивание голоса перезаписывало новый текст** (`app.js`) — не затирается изменённый во время запроса текст.
+44. **Индикатор загрузки моделей застывал после обновления окна** (`app.js`) — возобновляется опрос для активных загрузок.
+45. **Счётчик секций промпта учитывал заблокированные** (`app.js`) — исключены секции с `blockedReason`.
+46. **Быстрые переключатели стирали другие несохранённые поля** (`app.js`) — `settings_updated` не перезаписывает изменённые поля формы.
+47. **GIF-таймлапс в чате создавался как `<video>`** (`app.js`) — `image/gif` выводится через `<img>`.
+48. **Enter в IME отправлял незавершённое сообщение** (`index.html`) — добавлена проверка `!event.isComposing` для `chatInput`.
+49. **AgyConsole застревал на пустой странице после уменьшения Swarm** (`agy-console/sidecars/pulse/app.js`) — сбрасывается/ограничивается `state.offset`.
+50. **Цифровая клавиша в AgyConsole увеличивала не ту плитку** (`agy-console/sidecars/pulse/app.js`) — привязка к текущему порядку DOM.
+51. **AgyConsole мешал реальные сообщения Swarm в DEMO** (`agy-console/sidecars/pulse/app.js`) — очистка `recentBoard` при входе в DEMO.
+52. **Поздний ответ QR подменял новый адрес** (`app.js`) — добавлен счётчик актуальности запроса `refreshQr()`.
+53. **В режиме ACTIVE AgyConsole прятал все плитки при простое увеличенной** (`agy-console/sidecars/pulse/app.js`) — сброс зума/возврат активных плиток.
+54. **Ошибка загрузки QR выключала WebSocket чата** (`app.js`) — `refreshQr()` обёрнут так, чтобы `connectWs()` вызывался всегда.
+
+#### AgyDive (55–83)
+55. **Фраза `TYPE "No, just tea"` отбрасывалась фильтром** (`dsl.py`) — разбор кавычек перенесён до фильтра реплик.
+56. **Алиас `TYPE_TEXT` резал текст по `|`** (`dsl.py`) — исключение из split распространено на алиасы.
+57. **Пропадала пунктуация в подписях `POINT`** (`dsl.py`) — очистка разделителей координат ограничена координатами.
+58. **Единицы времени терялись после пробела (`WAIT 1 s`, `WATCH 700 ms`)** (`dsl.py`) — сохраняется единица перед разбиением.
+59. **Выделение в UIA обрезалось до 40 символов** (`uia_context.py`) — не подменяется длина выделения длиной превью `GetText(40)`.
+60. **Курсор в длинном документе получал ложную позицию** (`uia_context.py`) — маркер `⎸` не рисуется вне видимого окна.
+61. **Выделение смещалось после эмодзи** (`uia_context.py`) — корректный перевод UTF-16 границ в индексы Python.
+62. **Выделение смещалось после `\r\n`** (`uia_context.py`) — пересчёт границ после нормализации переносов.
+63. **Пауза/продолжение музыки работали вслепую через `play_pause`** (`fast_path.py`) — учтено состояние/семантика команды.
+64. **Повтор «сверни все окна» разворачивал окна** (`fast_path.py`) — убран слепой переключатель `Win+D`.
+65. **Текст `DONE` терялся в возврате `run_task`** (`orchestrator.py`, `facade.py`) — передаётся в `summary`.
+66. **Три пустых ответа считались успехом** (`orchestrator.py`) — возвращается ошибка вместо `completed`.
+67. **После трёх ошибок `FOCUS` задача отмечалась выполненной** (`orchestrator.py`) — сохраняется отказ фокусировки.
+68. **После `DONE` исполнялись следующие команды из того же ответа** (`orchestrator.py`) — выполнение останавливается сразу на `DONE`.
+69. **Достижение `max_steps` выдавалось за завершение** (`orchestrator.py`) — корректная причина остановки.
+70. **Ошибка сервера затиралась статусом «Готово»** (`orchestrator.py`, `facade.py`) — ошибка сохраняется без перезаписи.
+71. **Журнал `WATCH` терял дробную часть (`0.5s` → `0s`)** (`orchestrator.py`) — сохраняются доли секунды.
+72. **Таймлапс терял обработчик исходной задачи** (`facade.py`) — `agydive.timelapse` уходит до очистки `_active_on_event`.
+73. **Быстрая команда возвращала прошлый скриншот** (`facade.py`, `orchestrator.py`) — сброс `_last_jpeg` на старте.
+74. **Буфер таймлапса вырезал середину записи** (`timelapse.py`) — равномерная выборка с сохранением первого и последнего шагов.
+75. **`fps=0` вызывал `ZeroDivisionError` в GIF** (`timelapse.py`) — единое ограничение `fps` для всех этапов.
+76. **Неверный `steps` в таймлапсе при битом кадре** (`timelapse.py`) — подсчёт по реально декодированным кадрам.
+77. **`DiveConfig(overlay_enabled=False)` включался обратно** (`facade.py`) — учитывается явный флаг конфига.
+78. **Штатный запуск не применял тайминги `40/55 ms`** (`facade.py`) — `DiveConfig.to_app_config()` синхронизирован с `AppConfig()`.
+79. **Статус тихой задачи показывал `silent=False`** (`facade.py`) — берётся текущее состояние запуска.
+80. **`move(..., duration_ms=0)` срабатывал после отмены** (`input_ctl.py`) — проверка `abort_event` до ветки мгновенного перемещения.
+81. **Прокрутка без координат игнорировала отмену** (`input_ctl.py`) — проверка `abort_event` добавлена и для этой ветки.
+82. **Парсер горячих клавиш падал на `ß` / кириллице** (`orchestrator.py`) — безопасный разбор многосимвольных и не-ASCII букв.
+83. **`hotkey_stop` из `AppConfig` не использовался** (`config.py`, `orchestrator.py`) — подключена регистрация сочетания остановки.
+
+#### Nevada · маршрутизация и таймеры (84–92)
+84. **Терялся час в смешанной записи («один час 5 минут»)** (`extras.py`).
+85. **Вторая словесная единица уходила в подпись** (`extras.py`).
+86. **Составное числительное теряло десятки («двадцать пять» → 5)** (`extras.py`).
+87. **У напоминания отрезалось начало слова («пройтись» → «йтись»)** (`extras.py`).
+88. **Упоминание «телефон» заказывало звонок (`call_on_done=True`)** (`extras.py`).
+89. **Срок внутри текста напоминания прибавлялся к отсрочке** (`extras.py`).
+90. **Терялась задача перед «через 5 минут»** (`extras.py`).
+91. **Отрицание «Не ставь таймер...» запускало таймер** (`extras.py`).
+92. **Искажался текст диктуемого сообщения** (`router.py`).
+
+#### AgyScout · календари, новости и почта (93–101)
+93. **Отменённая встреча `STATUS:CANCELLED` оставалась предстоящей** (`scout_connectors.py`).
+94. **Служебное экранирование `\,` оставалось в названии события** (`scout_connectors.py`).
+95. **Маркер `BEGIN:VEVENT` был чувствителен к регистру** (`scout_connectors.py`).
+96. **Atom терял запись с `<title type="xhtml">`** (`scout_connectors.py`).
+97. **Разные RSS-новости получали один ID (не учитывался `guid`)** (`scout_connectors.py`).
+98. **Ошибка IMAP `SEARCH` записывалась как `ok`** (`scout_connectors.py`).
+99. **Письмо без `Message-ID` повторялось после удаления раннего** (`scout_connectors.py`).
+100. **Шестое уведомление помечалось просмотренным без выдачи** (`scout_connectors.py`).
+101. **Дубликат в одном ответе увеличивал `newCount`** (`scout_connectors.py`).
+
+#### Обработчики инструментов MCP (102–112)
+102. **Разные байты `FE` и `FF` давали `identical=True`** (`extra_tools.py`).
+103. **Терялось отличие завершающего `\n` в diff** (`extra_tools.py`).
+104. **Неполный обход папок (>1500 файлов) объявлялся `identical=True`** (`extra_tools.py`).
+105. **Ошибки чтения `OSError` двух файлов засчитывались как совпадение** (`extra_tools.py`).
+106. **Сбой `winget` выдавался за `ok=True, count=0`** (`extra_tools.py`).
+107. **Смещались столбцы таблицы `winget` при одном пробеле** (`extra_tools.py`).
+108. **`log_watch` терял совпадение на стыке записей** (`power_tools.py`).
+109. **`log_watch` не замечал замену файла того же размера** (`power_tools.py`).
+110. **История буфера возвращала `restored=True` при отказе записи** (`power_tools.py`).
+111. **Счётчик `restoredWindows` рос при ошибке `MoveWindow`** (`power_tools.py`).
+112. **Два `qr_tool` в одну секунду перезаписывали один файл** (`extra_tools.py`).
+
+---
+
 ## [2.4.0beta4] - 2026-12-28
 
 ### English
