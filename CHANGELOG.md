@@ -4,6 +4,30 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.5.1] - 2026-12-30
+
+**Release Date:** 2026-12-30 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
+
+### English
+- **Universal AgyDive speed & reliability patch** recovering from `v2.4.5` regressions (`18/30` in `495.93 s` smoke; `21/30` in `279.75 s` baseline) back to **`30/30` wins** on `SkydiveBenchmark.html`:
+  - **Post-mouse & `TYPE→Enter` settle fixes (`agydive/agent/orchestrator.py`):** `85 ms` post-mouse settle (`had_mouse_action`) fixing premature post-click captures after `v2.4.5`'s `high_res_timer(1)` + `settle_delay_ms=35`; `110 ms` settle for `TYPE(>=12) → KEY enter` + `hold_ms=8` for `enter`/`return`/`tab`/`escape`/`esc`; `0.45 s` settle for `ctrl+t + WATCH` to avoid waking on a blank new tab.
+  - **New universal `READ_PAGE [keyword]` verb (`dsl.py`, `events.py`, `safety.py`, `orchestrator.py`):** copies active page text via `Ctrl+A`/`Ctrl+C` (saving & restoring clipboard, skipping password fields, safe top-left click `duration_ms=10/0`, 2 attempts, up to 3 non-overlapping windows `max_chars=1350` with 3rd window favoring the second half, inline `WATCH` with `guard=guard, require_hash_jump=True`, forwarding full `info_result[:1450]` to the next turn). Allowed in `auto`/`action`, blocked in `guide`.
+  - **Exact UIA rich-text formatting summary & aligned timeouts (`uia_context.py`, `_uia_worker.ps1`, `orchestrator.py`):** exact `B=/I=/BI=/plain=/cov=/font=mixed/size=mixed` counts on rich-text editors; aligned timeouts (`DEFAULT_QUERY_TIMEOUT_S=0.55`, cooldown `3.0 s`, `runSw < 220 ms`, `chunkSize=12`, `uia_wait_s=0.65`), `DEFAULT_MAX_RUNS_CHARS=520`, `_collapse_runs max_chars=650`, `format_uia_snapshot max_total_chars=1600`; eliminated redundant synchronous `uia.snapshot(minimal=True)` IPC before every `TYPE` by reusing step-start UIA text.
+  - **Session reliability & search formatting (`config.py`, `facade.py`, `web_search.py`):** `acp_timeout_s: 10.0 → 20.0`, `session_max_images: 10 → 6`, opt-in `adaptive_thinking: bool = False` (default `False` — pure `P12` stays default for best consistency/speed; opt-in mode switches `SYSTEM_PROMPT_FAST_B0` ↔ `SYSTEM_PROMPT_P12` with `action_loop` detection & hysteresis), `format_search_results(..., max_chars=950)`.
+  - **Benchmark (`SkydiveBenchmark.html`, `gemini-helium-low`, `800×450@q52`):** default `P12` (`max_images=6`, `v2451-p12-fix2`) **`30/30` in `190.94 s`** (`59` steps, `AvgLLM 2936 ms`, `MedLLM 2509 ms`, `ThTot 7207`, `0` err); opt-in `adaptive_thinking` runs: `195.63 s` (`won=True`, `R1–25 = 72.7 s`, `AvgLLM 2798 ms`), `222.50 s` (`30/30`, **`AvgLLM 2599 ms`**, **`MedLLM 2440 ms`**), `232.14 s` (`30/30`, `AvgLLM 2867 ms`).
+  - **Tests (`test_agent.py`):** added `READ_PAGE` parser/safety/clipboard/inline-`WATCH`/3-window tests and updated `session_max_images` default assertion to `6` (**`45/45` `test_agent`**).
+
+### Русский
+- **Универсальный патч скорости и надёжности AgyDive:** восстановление после регрессий `v2.4.5` (`18/30` за `495.93 s` smoke; `21/30` за `279.75 s` baseline) обратно к **`30/30` побед** на `SkydiveBenchmark.html`:
+  - **Фиксы пауз (settle) после клика и `TYPE→Enter` (`agydive/agent/orchestrator.py`):** `85 ms` после действий мыши (`had_mouse_action`), `110 ms` для `TYPE(>=12) → KEY enter` + `hold_ms=8` для `enter`/`return`/`tab`/`escape`/`esc`, `0.45 s` для `ctrl+t + WATCH` (не просыпаться на пустой новой вкладке).
+  - **Новый универсальный глагол `READ_PAGE [keyword]` (`dsl.py`, `events.py`, `safety.py`, `orchestrator.py`):** копирует текст активной страницы через `Ctrl+A`/`Ctrl+C` (с сохранением и восстановлением буфера, пропуском полей пароля, безопасным кликом в левый верхний угол `duration_ms=10/0`, 2 попытками, до 3 непересекающихся окон по `1350` симв. с акцентом 3-го окна на вторую половину, встроенным `WATCH` с `guard=guard, require_hash_jump=True` и передачей полного `info_result[:1450]` на следующий шаг). Разрешён в `auto`/`action`, заблокирован в `guide`.
+  - **Точные счётчики форматирования UIA и согласованные таймауты (`uia_context.py`, `_uia_worker.ps1`, `orchestrator.py`):** `B=/I=/BI=/plain=/cov=/font=mixed/size=mixed`, таймауты `DEFAULT_QUERY_TIMEOUT_S=0.55`, cooldown `3.0 s`, `runSw < 220 ms`, `chunkSize=12`, `uia_wait_s=0.65`, `DEFAULT_MAX_RUNS_CHARS=520`, `_collapse_runs max_chars=650`, `format_uia_snapshot max_total_chars=1600`; убран лишний синхронный `uia.snapshot(minimal=True)` перед каждым `TYPE`.
+  - **Надёжность сессии и поиск (`config.py`, `facade.py`, `web_search.py`):** `acp_timeout_s: 10.0 → 20.0`, `session_max_images: 10 → 6`, опциональный `adaptive_thinking: bool = False` (по умолчанию выключен — чистый `P12` быстрее и стабильнее; при включении переключает `SYSTEM_PROMPT_FAST_B0` ↔ `SYSTEM_PROMPT_P12`), `format_search_results(..., max_chars=950)`.
+  - **Бенчмарк (`SkydiveBenchmark.html`, `gemini-helium-low`, `800×450@q52`):** `P12` по умолчанию (`max_images=6`, `v2451-p12-fix2`) — **`30/30` за `190.94 s`** (`59` шагов, `AvgLLM 2936 ms`, `MedLLM 2509 ms`, `ThTot 7207`, `0` err); опциональный `adaptive_thinking` — `195.63 s` (`won=True`, `R1–25 = 72.7 s`, `AvgLLM 2798 ms`), `222.50 s` (`30/30`, **`AvgLLM 2599 ms`**, **`MedLLM 2440 ms`**), `232.14 s` (`30/30`, `AvgLLM 2867 ms`).
+  - **Тесты (`test_agent.py`):** добавлены тесты `READ_PAGE` (парсер, безопасность, буфер, встроенный `WATCH`, 3 окна) и обновлён дефолт `session_max_images=6` (**`45/45` `test_agent`**).
+
+---
+
 ## [2.4.5] - 2026-12-29
 
 **Release Date:** 2026-12-29 · **AgyPhone:** `2.4.0` (`versionCode = 27`, R8-minified **`13.67 MB → 1.95 MB`**)

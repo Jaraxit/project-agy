@@ -44,6 +44,7 @@ _KNOWN_VERBS: frozenset[str] = frozenset(
         "SCROLL_TO",
         "CLICK_TEXT",
         "WEB_SEARCH",
+        "READ_PAGE",
         "TYPE",
         "KEY",
         "ZOOM",
@@ -122,7 +123,7 @@ def _tokenize_coord_args(rest: str) -> list[str]:
 
 
 _RAW_PAYLOAD_VERBS: frozenset[str] = frozenset(
-    {"TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "CLICK_TEXT", "SCROLL_TO"}
+    {"TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "READ_PAGE", "CLICK_TEXT", "SCROLL_TO"}
 )
 _INLINE_DELIM_RE = re.compile(r"[|;]")
 
@@ -515,6 +516,10 @@ def parse_dsl_line(
         if not txt:
             return None
         return DslAction(verb="WEB_SEARCH", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
+
+    if verb == "READ_PAGE":
+        txt = _strip_matching_outer_quotes(rest.strip()).strip()
+        return DslAction(verb="READ_PAGE", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
 
     if verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK"):
         if len(parts) < 2:

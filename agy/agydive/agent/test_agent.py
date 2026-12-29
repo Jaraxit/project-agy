@@ -441,7 +441,7 @@ class TestConfigAndEvents(unittest.TestCase):
         self.assertGreaterEqual(default_cfg.escalation_timeout_s, 60.0)
         self.assertEqual(default_cfg.max_steps, 16)
         self.assertEqual(default_cfg.session_rotate_turns, 24)
-        self.assertEqual(default_cfg.session_max_images, 10)
+        self.assertEqual(default_cfg.session_max_images, 6)
         self.assertEqual(default_cfg.language, "ru")
         clamped_cfg = AppConfig(turbo_max_edge=100, turbo_quality=5, language="en")
         self.assertEqual(clamped_cfg.turbo_max_edge, 320)
@@ -1623,8 +1623,19 @@ class TestUiaContext(unittest.TestCase):
 
         gate = SafetyGate(mode="guide")
         self.assertTrue(gate.evaluate(parse_dsl_line("WEB_SEARCH test")).allowed)  # type: ignore[arg-type]
+        self.assertFalse(gate.evaluate(parse_dsl_line('READ_PAGE "answer"')).allowed)  # type: ignore[arg-type]
+        self.assertTrue(SafetyGate(mode="auto").evaluate(parse_dsl_line('READ_PAGE "answer"')).allowed)  # type: ignore[arg-type]
         self.assertFalse(gate.evaluate(parse_dsl_line('CLICK_TEXT "OK"')).allowed)  # type: ignore[arg-type]
         self.assertFalse(gate.evaluate(parse_dsl_line('SCROLL_TO "End"')).allowed)  # type: ignore[arg-type]
+        rp_act = parse_dsl_line('READ_PAGE "release date"')
+        self.assertIsNotNone(rp_act)
+        self.assertEqual(rp_act.verb, "READ_PAGE")  # type: ignore[union-attr]
+        self.assertEqual(rp_act.text, "release date")  # type: ignore[union-attr]
+        excerpt = AgyDiveApp._extract_page_windows(
+            "Intro words " * 30 + "The release date is October 7, 2024 in production. " + "Footer text " * 30,
+            "release date",
+        )
+        self.assertIn("October 7, 2024", excerpt)
 
         ui_txt = format_uia_snapshot({
             "ok": True,
@@ -1633,6 +1644,76 @@ class TestUiaContext(unittest.TestCase):
             "controls": [{"type": "Button", "name": "OK", "x": 500, "y": 600}],
         })
         self.assertIn('[UIA] Элементы: Button "OK"(500,600)', ui_txt)
+
+    def test_read_page_excerpt_uses_duration_ms_and_restores_clipboard(self) -> None:
+        from unittest import mock
+
+        app, _, _, _, _, _ = TestOrchestratorMockE2E()._make_app([["DONE\n"]])
+        app.uia = None
+        clip_box = {"val": "original-user-clip"}
+        click_kwargs: list[dict[str, object]] = []
+        keys_sent: list[str] = []
+        page_text = "Header " * 15 + "The release date is October 7, 2024 globally. " + "Footer " * 20
+
+        def _fake_click(x: int, y: int, button: str = "left", **kw: object) -> None:
+            self.assertNotIn("glide_ms", kw)
+            click_kwargs.append(dict(kw))
+
+        def _fake_hotkey(combo: str, **kw: object) -> None:
+            keys_sent.append(combo)
+            if combo == "ctrl+c":
+                clip_box["val"] = page_text
+
+        app.input.click = _fake_click  # type: ignore[method-assign]
+        app.input.hotkey = _fake_hotkey  # type: ignore[method-assign]
+        try:
+            with (
+                mock.patch("agydive.agent.orchestrator.engine_clipboard_get", side_effect=lambda: clip_box["val"]),
+                mock.patch("agydive.agent.orchestrator.engine_clipboard_set", side_effect=lambda v: clip_box.__setitem__("val", v)),
+                mock.patch("agydive.agent.orchestrator.engine_clipboard_clear", side_effect=lambda: clip_box.__setitem__("val", "")),
+            ):
+                out = app._read_active_page_excerpt("release date", FakeFrame(width=1280, height=720))
+            self.assertTrue(out.startswith(f"[PAGE len={len(page_text)}]"), out)
+            self.assertIn("October 7, 2024", out)
+            self.assertEqual(clip_box["val"], "original-user-clip")
+            self.assertEqual(click_kwargs[0].get("duration_ms"), 10)
+            self.assertEqual(click_kwargs[-1].get("duration_ms"), 0)
+            self.assertIn("ctrl+a", keys_sent)
+            self.assertIn("ctrl+c", keys_sent)
+            # Also verify batched WATCH + READ_PAGE executes _watch_for_screen_change with guard kwarg without TypeError.
+            watch_calls: list[dict[str, object]] = []
+            app._watch_for_screen_change = lambda base, **kw: (watch_calls.append(dict(kw)), True)[1]  # type: ignore[method-assign]
+            app._read_active_page_excerpt = lambda q, fr: f"[PAGE len=200] «{q}»:\nAnswer is OK"  # type: ignore[method-assign]
+            st: dict[str, object] = {"saw_watch": True, "watch_ms": 2000, "executed_list": [], "last_action": ""}
+            ok_rp = app._execute_action(
+                parse_dsl_line('READ_PAGE "answer"'),  # type: ignore[arg-type]
+                FakeFrame(width=1280, height=720),
+                confirmed=False,
+                step_state=st,
+            )
+            self.assertTrue(ok_rp)
+            self.assertFalse(st["saw_watch"])
+            self.assertEqual(len(watch_calls), 1)
+            self.assertIn("guard", watch_calls[0])
+            self.assertIn("Answer is OK", str(st.get("info_result")))
+        finally:
+            app.stop()
+
+    def test_extract_page_windows_includes_second_half_match(self) -> None:
+        first_half = (
+            "Answer heading repeated early. Answer is coming soon. "
+            + ("filler intro words here " * 35)
+            + "Another answer hint preview. Answer is revealed below. "
+            + ("more filler paragraphs here " * 45)
+        )
+        second_half = (
+            ("trailing context sentence " * 45)
+            + "The final answer is COBALT-77 confirmed. "
+            + ("footer text " * 30)
+        )
+        out = AgyDiveApp._extract_page_windows(first_half + second_half, "answer")
+        self.assertLessEqual(len(out), 1350)
+        self.assertIn("COBALT-77", out)
 
 
 class TestAuditRegressions(unittest.TestCase):

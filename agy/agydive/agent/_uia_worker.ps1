@@ -187,8 +187,16 @@ function Read-Snapshot($req) {
 
             if ($docFw -ne $mixedVal -and $null -ne $docFw) { $out.docBold = ([int]$docFw -ge 600) }
             if ($docIt -ne $mixedVal -and $null -ne $docIt) { $out.docItalic = [bool]$docIt }
-            if ($docFn -ne $mixedVal -and $null -ne $docFn -and [string]$docFn -ne "") { $out.docFont = CleanText ([string]$docFn) 32 }
-            if ($docFs -ne $mixedVal -and $null -ne $docFs) { try { $out.docSize = [Math]::Round([double]$docFs, 1) } catch {} }
+            if ($docFn -eq $mixedVal) {
+                $out.docFont = "mixed"
+            } elseif ($null -ne $docFn -and [string]$docFn -ne "") {
+                $out.docFont = CleanText ([string]$docFn) 32
+            }
+            if ($docFs -eq $mixedVal) {
+                $out.docSize = "mixed"
+            } elseif ($null -ne $docFs) {
+                try { $out.docSize = [Math]::Round([double]$docFs, 1) } catch {}
+            }
 
             $shouldWalkRuns = ((-not $isReadOnly) -or $ctName -eq "Edit") -and ($docFw -eq $mixedVal -or $docIt -eq $mixedVal)
             $walkLimit = [Math]::Min($maxRuns, $docText.Length)
@@ -201,8 +209,8 @@ function Read-Snapshot($req) {
                 $curI = $null
                 $curBuf = ""
                 $pos = 0
-                $chunkSize = 8
-                while ($pos -lt $walkLimit -and $runSw.ElapsedMilliseconds -lt 200) {
+                $chunkSize = 12
+                while ($pos -lt $walkLimit -and $runSw.ElapsedMilliseconds -lt 220) {
                     $step = [Math]::Min($chunkSize, $walkLimit - $pos)
                     $chunkRange = $r.Clone()
                     $moved = $chunkRange.MoveEndpointByUnit($epEnd, $unitChar, $step)
@@ -232,7 +240,7 @@ function Read-Snapshot($req) {
                     }
                     # Mixed chunk: subdivide cleanly one character/surrogate-pair at a time within time budget
                     $subCount = $step
-                    for ($j = 0; $j -lt $subCount -and $pos -lt $walkLimit -and $runSw.ElapsedMilliseconds -lt 200; $j++) {
+                    for ($j = 0; $j -lt $subCount -and $pos -lt $walkLimit -and $runSw.ElapsedMilliseconds -lt 220; $j++) {
                         $moved1 = $r.MoveEndpointByUnit($epEnd, $unitChar, 1)
                         if ($moved1 -eq 0) { $pos = $walkLimit; break }
                         if ($r.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) { $pos = $walkLimit; break }
@@ -263,6 +271,7 @@ function Read-Snapshot($req) {
                     $runs += @{ t = $curBuf; b = $curB; i = $curI }
                 }
                 $out.runs = $runs
+                $out.runsTruncated = ($pos -lt $docText.Length)
             }
         } else {
             $vpObj = $null

@@ -63,8 +63,9 @@ class AppConfig:
     agy_path: str = field(default_factory=find_default_agy_path)
     acp_cwd: str = field(default_factory=default_runtime_dir)
     session_rotate_turns: int = 24
-    session_max_images: int = 10
-    acp_timeout_s: float = 10.0
+    session_max_images: int = 6
+    acp_timeout_s: float = 20.0
+    adaptive_thinking: bool = False
 
     # Optional BYO direct Gemini Flash streaming backend
     direct_gemini: bool = False

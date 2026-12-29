@@ -31,7 +31,7 @@
 
 ---
 
-> **Project AGY v2.4.5** · Full **619-finding audit pass** (`12/12` `CRITICAL` closed, `127` files changed), **AgyConsole 7-point live lag & scroll-pin fix**, **Android R8 slimming (`13.67 MB → 1.95 MB`)**, DXGI/overlay/timelapse perf upgrades, PS 5.1 curly-quote & SSRF/XML hardening, and **`212/212`** passing tests (`14/14` `node --check`, `cargo check --locked` OK, Android `52/52` tasks). *(AgyPhone version stays `2.4.0` / `versionCode=27`.)* Full details in [CHANGELOG.md](CHANGELOG.md) and [Release Notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.5).
+> **Project AGY v2.4.5.1** · AgyDive universal speed & reliability patch (**`READ_PAGE`**, post-mouse/`TYPE→Enter` settle fixes, exact UIA rich-text counts & aligned timeouts, `acp_timeout_s=20s`, `session_max_images=6`, opt-in `adaptive_thinking`) — recovered `SkydiveBenchmark.html` from `v2.4.5` regressions (`18/30` / `21/30`) back to **`30/30` in `190.94 s`** (`AvgLLM 2936 ms`, `0` err). Built on top of `v2.4.5`'s full 619-finding audit pass. *(AgyPhone version stays `2.4.0` / `versionCode=27`.)* Full details in [CHANGELOG.md](CHANGELOG.md) and [Release Notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.5.1).
 
 <a name="en-geminiweb"></a>
 ## Gemini Web (Optional · MIT)
@@ -268,7 +268,7 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 
 | Folder | Description |
 |---|---|
-| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.5`, including `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.5.1`, including `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Unified **AgyPhone 2.4.0** (`versionCode=27`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
@@ -334,7 +334,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 ---
 
-> **Project AGY v2.4.5** · Полная зачистка **619 находок аудита** (`12/12` `CRITICAL` закрыты, `127` файлов), **7-точечный фикс лагов и прокрутки AgyConsole**, **R8-сжатие Android (`13.67 MB → 1.95 MB`)**, ускорения DXGI/оверлея/таймлапса, защита PS 5.1/SSRF/XML и **`212/212`** зелёных тестов (`14/14` `node --check`, `cargo check --locked` OK, Android `52/52`). *(Версия AgyPhone осталась `2.4.0` / `versionCode=27`.)* Подробности в [CHANGELOG.md](CHANGELOG.md) и [описании релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.5).
+> **Project AGY v2.4.5.1** · Универсальный патч скорости и надёжности AgyDive (**`READ_PAGE`**, фиксы пауз после клика и `TYPE→Enter`, точные счётчики форматирования и таймауты UIA, `acp_timeout_s=20s`, `session_max_images=6`, опциональный `adaptive_thinking`) — возврат `SkydiveBenchmark.html` с регрессий `v2.4.5` (`18/30` / `21/30`) к **`30/30` за `190.94 s`** (`AvgLLM 2936 ms`, `0` err) поверх полной зачистки 619 находок аудита `v2.4.5`. *(Версия AgyPhone осталась `2.4.0` / `versionCode=27`.)* Подробности в [CHANGELOG.md](CHANGELOG.md) и [описании релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.5.1).
 
 <a name="ru-geminiweb"></a>
 ## Gemini Web (Опционально · MIT)
@@ -571,7 +571,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 | Папка | Описание |
 |---|---|
-| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.5`, включая `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.5.1`, включая `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Единый клиент **AgyPhone 2.4.0** (`versionCode=27`) на Kotlin и Jetpack Compose. |
 | `agy-console/` | Опциональный sidecar-плагин **AgyConsole** (бывший `Pulse Console`). |
 | `docs/assets/` | Изолированные скриншоты, анимированные GIF-демонстрации и превью иконок. |

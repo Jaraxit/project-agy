@@ -39,6 +39,7 @@ DslVerb = Literal[
     "SCROLL_TO",
     "CLICK_TEXT",
     "WEB_SEARCH",
+    "READ_PAGE",
     "TYPE",
     "KEY",
     "ZOOM",

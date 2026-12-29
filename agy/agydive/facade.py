@@ -103,8 +103,8 @@ class DiveConfig:
     agy_path: str = field(default_factory=find_default_agy_path)
     acp_cwd: str = field(default_factory=default_runtime_dir)
     session_rotate_turns: int = 30
-    session_max_images: int = 10
-    acp_timeout_s: float = 10.0
+    session_max_images: int = 6
+    acp_timeout_s: float = 20.0
     escalation_timeout_s: float = 60.0
 
     direct_gemini: bool = False

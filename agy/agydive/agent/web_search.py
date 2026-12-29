@@ -272,7 +272,7 @@ def web_search(
     return {"ok": False, "error": ", ".join(errors) or "no_results", "results": []}
 
 
-def format_search_results(res: dict[str, Any], *, max_chars: int = 850) -> str:
+def format_search_results(res: dict[str, Any], *, max_chars: int = 950) -> str:
     """Format search result dict into a compact prompt block for the next agent step."""
     if not res or not res.get("ok"):
         err = str((res or {}).get("error") or "unavailable")

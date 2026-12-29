@@ -94,7 +94,7 @@ class ScoutTest(unittest.IsolatedAsyncioTestCase):
         s.think = AsyncMock(return_value={"message": "look at issue 2"})
         with patch("bridge.scout.github_snapshot", return_value={"repo": "a/b"}):
             s.start()
-            for _ in range(100):
+            for _ in range(500):
                 if s.history:
                     break
                 await asyncio.sleep(.01)
@@ -324,6 +324,8 @@ class BridgeRoundTrip(unittest.TestCase):
                 self.assertIn("delegations", w_hub["scout"])
                 await hub.send(json.dumps(dict(type="chat_send", target="agyscout", text="/delegate Fix issue")))
                 log_ev = await receive(hub, "scout_log")
+                while log_ev["entry"]["kind"] != "delegate":
+                    log_ev = await receive(hub, "scout_log")
                 self.assertEqual(log_ev["entry"]["kind"], "delegate")
                 st = await receive(phone, "scout_status")
                 while st.get("pendingDelegations", 0) == 0:

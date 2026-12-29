@@ -20,11 +20,11 @@ from typing import Any
 
 # Hard safety caps so prompts stay fast and never bloat LLM context.
 DEFAULT_MAX_TEXT_CHARS = 400
-DEFAULT_MAX_RUNS_CHARS = 280
+DEFAULT_MAX_RUNS_CHARS = 520
 DEFAULT_MAX_TOGGLES = 8
-DEFAULT_QUERY_TIMEOUT_S = 0.35
+DEFAULT_QUERY_TIMEOUT_S = 0.55
 DEFAULT_FIRST_QUERY_TIMEOUT_S = 3.0
-DEFAULT_COOLDOWN_S = 6.0
+DEFAULT_COOLDOWN_S = 3.0
 
 _WORKER_SCRIPT_PATH = Path(__file__).resolve().parent / "_uia_worker.ps1"
 
@@ -96,7 +96,7 @@ def _collapse_runs(
     return "".join(parts)
 
 
-def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1200) -> str:
+def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1600) -> str:
     """Render a UIA snapshot dict as a compact prompt block, or '' if nothing useful."""
     if not snap or not snap.get("ok"):
         return ""
@@ -121,7 +121,7 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
         sel_e = sel_obj.get("end") if (isinstance(sel_obj, dict) and isinstance(sel_obj.get("end"), int)) else None
         runs = snap.get("runs")
         markup = (
-            _collapse_runs(runs, max_chars=360, sel_start=sel_s, sel_end=sel_e)
+            _collapse_runs(runs, max_chars=650, sel_start=sel_s, sel_end=sel_e)
             if (isinstance(runs, list) and runs)
             else ""
         )
@@ -135,9 +135,38 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
             if "docItalic" in snap:
                 doc_attrs.append("I=" + ("ON" if snap["docItalic"] else "OFF"))
             if snap.get("docFont"):
-                doc_attrs.append(str(snap["docFont"]))
+                doc_attrs.append(f"font={snap['docFont']}" if snap["docFont"] == "mixed" else str(snap["docFont"]))
             if snap.get("docSize") is not None:
-                doc_attrs.append(f"{snap['docSize']}pt")
+                dsz = snap["docSize"]
+                doc_attrs.append("size=mixed" if dsz == "mixed" else f"{dsz}pt")
+            if markup and isinstance(runs, list):
+                b_cnt = 0
+                i_cnt = 0
+                bi_cnt = 0
+                plain_cnt = 0
+                cov = 0
+                for rn in runs:
+                    rt = str(rn.get("t") or "").replace("\r", "")
+                    n = len(rt)
+                    cov += n
+                    rb = bool(rn.get("b"))
+                    ri = bool(rn.get("i"))
+                    if rb and ri:
+                        bi_cnt += n
+                        b_cnt += n
+                        i_cnt += n
+                    elif rb:
+                        b_cnt += n
+                    elif ri:
+                        i_cnt += n
+                    else:
+                        plain_cnt += n
+                stat = f"B={b_cnt} I={i_cnt} plain={plain_cnt}"
+                if bi_cnt:
+                    stat += f" BI={bi_cnt}"
+                if snap.get("runsTruncated") or (tlen and cov < tlen):
+                    stat += f" cov={cov}/{tlen}"
+                doc_attrs.insert(0, stat)
             attr_str = f" ({', '.join(doc_attrs)})" if doc_attrs else ""
             if markup:
                 lines.append(f"[UIA] Текст с разметкой({tlen}{suffix}){attr_str}: {markup}")

@@ -17,7 +17,7 @@ GUIDE_ALLOWED_VERBS: frozenset[str] = frozenset(
 )
 
 NON_MUTATING_VERBS: frozenset[str] = frozenset(
-    {"SAY", "MOVE", "POINT", "BOX", "ZOOM", "WAIT", "WATCH", "WEB_SEARCH", "DONE"}
+    {"SAY", "MOVE", "POINT", "BOX", "ZOOM", "WAIT", "WATCH", "WEB_SEARCH", "READ_PAGE", "DONE"}
 )
 
 _KEY_ALIASES: dict[str, str] = {

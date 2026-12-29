@@ -17,6 +17,9 @@ from ..engine import (
     CaptureFrame,
     DesktopEngine,
     clear_last_input_error,
+    clipboard_clear as engine_clipboard_clear,
+    clipboard_get as engine_clipboard_get,
+    clipboard_set as engine_clipboard_set,
     click as engine_click,
     double_click as engine_double_click,
     drag as engine_drag,
@@ -64,7 +67,7 @@ from .events import (
 )
 from .gemini_direct import GeminiDirectClient
 from .safety import SafetyGate, _hotkey_tokens
-from .uia_context import UiaContextReader
+from .uia_context import UiaContextReader, format_uia_snapshot
 from .web_search import format_search_results, web_search
 
 PAINT_RULES_EN = (
@@ -82,19 +85,37 @@ SYSTEM_PROMPT_P12 = (
     "Examples (one command per line):\n"
     "Form:\nCLICK 320 410\nKEY ctrl+a\nTYPE value\nCLICK 580 410\n"
     "Web lookup:\nKEY ctrl+t\nTYPE https://duckduckgo.com/?q=query\nKEY enter\n"
-    "State: if [UIA] already shows [B]/[ON], skip that toggle; apply only missing changes.\n"
+    "State: if [UIA] already shows [B]/[I]/[ON] or B=/I=/plain=/font=, trust those exact counts and apply only missing edits.\n"
     "AgyDive GUI agent. Output ONLY raw DSL (0..1000 coords), ONE command per line (newline, NO markdown/prose). "
-    "NEVER append ';' after TYPE/SAY/ASK/CLICK_TEXT/SCROLL_TO/LAUNCH (';' is typed literally!).\n"
+    "NEVER append ';' after TYPE/SAY/ASK/CLICK_TEXT/SCROLL_TO/LAUNCH/WEB_SEARCH/READ_PAGE (';' is typed literally!).\n"
     "SAY txt | MOVE x y | POINT x y lbl | BOX x1 y1 x2 y2 lbl | CLICK x y | DCLICK x y | TCLICK x y | RCLICK x y | "
-    "CLICK_TEXT \"t\" | SCROLL_TO [x y] \"t\" | DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | "
+    "CLICK_TEXT \"t\" | SCROLL_TO [x y] \"t\" | WEB_SEARCH q | READ_PAGE [kw] | DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | "
     "PATH ... | SCROLL x y dy | TYPE txt | KEY combo[*N] | ZOOM x y | WATCH [s] | VOL v | LAUNCH app | FOCUS win | ASK msg | DONE.\n"
     "AUTO: act immediately, batch ALL visible independent steps (<=20 lines), omit SAY except <=3w on error. "
     "Emit bare DONE alone ONLY when every visible goal/rule is satisfied. "
     "Prefer CLICK_TEXT, SCROLL_TO, KEY combo*N (<=60), ctrl+left/right/home/end/ctrl+a/ctrl+f; Unicode TYPE. "
-    "Trust [UIA] (⎸=caret, «...»=sel, [ON]/[B]/[I], Elements coords); skip ZOOM if [UIA] suffices. "
+    "Trust [UIA] (⎸=caret, «...»=sel, [ON]/[B]/[I], B=/I=/plain=/font=, Elements coords); skip ZOOM if [UIA] suffices. "
     "Use LAUNCH (mspaint/notepad/calc/explorer/chrome/taskmgr/ms-settings:) or FOCUS; avoid win+r/win+x/ctrl+q/alt+f4/cmd/regedit unless asked. "
     "SCROLL x y -6 inside panes, -12 on pages; no WATCH after instant UI edits; DCLICK icons; ASK only for destructive/pay/pass/CAPTCHA (on search CAPTCHA open DuckDuckGo/Bing). "
-    "Web facts: open new tab immediately (KEY ctrl+t / TYPE url / KEY enter). "
+    "Web facts: open new tab (KEY ctrl+t / TYPE https://duckduckgo.com/?q=query / KEY enter), then batch CLICK result + WATCH 2 + READ_PAGE <keyword> in one turn to read the full page instantly (no blind scrolling or repeated ctrl+f). "
+    "GUIDE: SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/PATH move/WATCH/ASK/DONE.\n"
+    "SAY/ASK language: match the user's request language (default to UI language only if ambiguous)."
+)
+
+SYSTEM_PROMPT_FAST_B0 = (
+    "THINK_BUDGET=0. SKIP ALL INTERNAL REASONING. EMIT <VERB> <ARGS> NOW.\n"
+    "Never emit early ASK for normal tasks; act immediately and emit bare DONE alone only when every visible goal/rule is satisfied.\n"
+    "AgyDive GUI agent. Output ONLY raw DSL (0..1000 coords), ONE command per line (newline, NO markdown/prose). "
+    "NEVER append ';' after TYPE/SAY/ASK/CLICK_TEXT/SCROLL_TO/LAUNCH/WEB_SEARCH/READ_PAGE.\n"
+    "SAY txt | MOVE x y | POINT x y lbl | BOX x1 y1 x2 y2 lbl | CLICK x y | DCLICK x y | TCLICK x y | RCLICK x y | "
+    "CLICK_TEXT \"t\" | SCROLL_TO [x y] \"t\" | WEB_SEARCH q | READ_PAGE [kw] | DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | "
+    "PATH ... | SCROLL x y dy | TYPE txt | KEY combo[*N] | ZOOM x y | WATCH [s] | VOL v | LAUNCH app | FOCUS win | ASK msg | DONE.\n"
+    "AUTO: scan screen once, batch ALL visible independent steps (<=20 lines), omit SAY except <=3w on error. "
+    "Use KEY combo*N (<=60, e.g. shift+left*10, NOT repeated lines), CLICK_TEXT, SCROLL_TO, ctrl+left/right/home/end/ctrl+a/ctrl+f; Unicode TYPE. "
+    "Trust [UIA] (⎸=caret, «...»=sel, [ON]/[B]/[I], B=/I=/plain=/font=, Elements coords); skip ZOOM if [UIA] suffices. "
+    "SCROLL x y -6 inside panes, -12 on pages; no WATCH after instant UI clicks; DCLICK icons; "
+    "Web facts: KEY ctrl+t / TYPE https://duckduckgo.com/?q=query / KEY enter, then batch CLICK result + WATCH 2 + READ_PAGE <keyword> in one turn to read the full page instantly (no blind scrolling or repeated ctrl+f).\n"
+    "Examples:\nCLICK 320 410\nKEY ctrl+a\nTYPE value\nCLICK 580 410\n"
     "GUIDE: SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/PATH move/WATCH/ASK/DONE.\n"
     "SAY/ASK language: match the user's request language (default to UI language only if ambiguous)."
 )
@@ -171,6 +192,16 @@ _INTERMEDIATE_HOTKEYS: frozenset[frozenset[str]] = frozenset(
         frozenset({"win", "m"}),
         frozenset({"alt", "tab"}),
         frozenset({"ctrl", "tab"}),
+    }
+)
+_FOCUS_SPAWN_HOTKEYS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"ctrl", "t"}),
+        frozenset({"ctrl", "n"}),
+        frozenset({"ctrl", "l"}),
+        frozenset({"ctrl", "f"}),
+        frozenset({"ctrl", "h"}),
+        frozenset({"ctrl", "k"}),
     }
 )
 
@@ -450,6 +481,7 @@ class AgyDiveApp:
         self._last_say_text: str = ""
         self._last_actions: list[DslAction] = []
         self._prev_turn_asked_or_failed: bool = False
+        self._fast_b0_active: bool = False
         self._started = False
         self._starting = False
 
@@ -1036,8 +1068,8 @@ class AgyDiveApp:
         return frame, kind
 
     def _build_system_prompt_block(self) -> str:
-        """Build the compact P12 system prompt injected on start, rotation, or restart."""
-        parts = [SYSTEM_PROMPT_P12]
+        """Build the compact P12/b0 system prompt injected on start, rotation, or restart."""
+        parts = [SYSTEM_PROMPT_FAST_B0 if self._fast_b0_active else SYSTEM_PROMPT_P12]
         with self._lock:
             active_goal = self._active_goal
             fg_title = self._last_fg_title
@@ -1071,6 +1103,7 @@ class AgyDiveApp:
         recent_history: list[str] | None = None,
         loop_warning: str = "",
         uia_context: str = "",
+        info_result: str = "",
     ) -> str:
         fg_title = getattr(frame, "foreground_title", "") or ""
         with self._lock:
@@ -1096,6 +1129,8 @@ class AgyDiveApp:
         parts.append(view)
         if uia_context:
             parts.append(uia_context)
+        if info_result:
+            parts.append(info_result[:1450])
         if steering_note:
             parts.append(f"Update: {steering_note}")
         elif step_idx == 0:
@@ -1330,6 +1365,7 @@ class AgyDiveApp:
         prev_action_note = ""
         prev_error_note = ""
         pending_steering = ""
+        pending_info_text = ""
         loop_warning = ""
         turn_history: deque[str] = deque(maxlen=8)
         with self._lock:
@@ -1338,6 +1374,7 @@ class AgyDiveApp:
         watch_timeout_streak = 0
         done_watch_streak = 0
         clean_progress_streak = 0
+        p12_non_rich_streak = 0
         steps_since_rotate = 0
         prev_uia_sig = ""
         pending_visual_eval: dict[str, Any] | None = None
@@ -1360,9 +1397,13 @@ class AgyDiveApp:
         escalated_any = False
         final_metrics: AgentTurnMetrics | None = None
         has_provider = bool(getattr(self.backend, "supports_system_prompt_provider", False))
+        adaptive_b0 = bool(getattr(self.config, "adaptive_thinking", False)) and has_provider and hasattr(self.backend, "rotate_session")
+        self._fast_b0_active = bool(adaptive_b0 and not is_correction and not goal_wants_dense and not escalated_mode)
+        if self._fast_b0_active:
+            self._trace("THINK", "starting turn in fast b0 mode (zero-thought)")
         self._trace(
             "TURN",
-            f"#{turn_id} mode={active_mode} continuous={is_continuous} dense={dense_mode} escalated={escalated_mode} prompt={clean!r}",
+            f"#{turn_id} mode={active_mode} continuous={is_continuous} dense={dense_mode} escalated={escalated_mode} b0={self._fast_b0_active} prompt={clean!r}",
         )
 
         try:
@@ -1430,12 +1471,25 @@ class AgyDiveApp:
                     self._handle_ask(ask_act, frame=None, reason=ask_act.text)
                     break
 
-                def _call_uia_snap(w: int, h: int, ox: int, oy: int) -> str:
+                def _call_uia_snap(w: int, h: int, ox: int, oy: int) -> tuple[str, str | None]:
                     assert self.uia is not None
+                    if hasattr(self.uia, "snapshot"):
+                        try:
+                            snap_obj = self.uia.snapshot(w, h, origin_left=ox, origin_top=oy)
+                        except TypeError:
+                            snap_obj = self.uia.snapshot(w, h)
+                        if isinstance(snap_obj, dict):
+                            txt_val = (
+                                str(snap_obj.get("text") or snap_obj.get("value") or "")
+                                if not snap_obj.get("isPassword")
+                                else None
+                            )
+                            return (format_uia_snapshot(snap_obj), txt_val)
+                        return ("", None)
                     try:
-                        return self.uia.snapshot_text(w, h, origin_left=ox, origin_top=oy)
+                        return (self.uia.snapshot_text(w, h, origin_left=ox, origin_top=oy), None)
                     except TypeError:
-                        return self.uia.snapshot_text(w, h)
+                        return (self.uia.snapshot_text(w, h), None)
 
                 uia_future = None
                 if self.uia is not None and self.uia.enabled and zoom_center is None:
@@ -1464,30 +1518,33 @@ class AgyDiveApp:
                     last_screen_origin = (int(frame.orig_left), int(frame.orig_top))
 
                 uia_block = ""
+                step_uia_text: str | None = None
                 if uia_future is not None:
-                    uia_wait_s = 2.5 if not getattr(self.uia, "_first_query_done", True) else 0.45
+                    uia_wait_s = 2.5 if not getattr(self.uia, "_first_query_done", True) else 0.65
                     try:
-                        uia_block = uia_future.result(timeout=uia_wait_s) or ""
+                        res_u = uia_future.result(timeout=uia_wait_s)
+                        if isinstance(res_u, tuple):
+                            uia_block = res_u[0] or ""
+                            step_uia_text = res_u[1]
+                        else:
+                            uia_block = str(res_u or "")
                     except Exception:
                         uia_block = ""
+                        step_uia_text = None
                 elif self.uia is not None and self.uia.enabled:
                     with self._lock:
                         prev_fut = self._uia_future
                     if prev_fut is None or prev_fut.done():
                         try:
-                            uia_block = self.uia.snapshot_text(
+                            uia_block, step_uia_text = _call_uia_snap(
                                 frame.orig_width,
                                 frame.orig_height,
-                                origin_left=int(frame.orig_left),
-                                origin_top=int(frame.orig_top),
+                                int(frame.orig_left),
+                                int(frame.orig_top),
                             )
-                        except TypeError:
-                            try:
-                                uia_block = self.uia.snapshot_text(frame.orig_width, frame.orig_height)
-                            except Exception:
-                                uia_block = ""
                         except Exception:
                             uia_block = ""
+                            step_uia_text = None
                 if uia_block:
                     first_ln = uia_block.splitlines()[0][:90]
                     self._trace("UIA", f"{len(uia_block)}c {first_ln}")
@@ -1557,6 +1614,54 @@ class AgyDiveApp:
                     use_model = self.config.escalation_model
                 else:
                     use_model = self.config.model
+                if adaptive_b0:
+                    first_uia_line = uia_block.splitlines()[0] if uia_block else ""
+                    is_transient_menu = any(
+                        tok in first_uia_line for tok in ("Фокус: ListItem ", "Фокус: MenuItem ", "Фокус: ComboBox ", "Фокус: Menu ")
+                    )
+                    has_mixed_rich = (
+                        ("Текст с разметкой(" in uia_block)
+                        and ("Фокус: Document " not in first_uia_line)
+                        and ("Фокус: Edit " in first_uia_line or "Фокус: Group " in first_uia_line or "B=" in uia_block)
+                    )
+                    # Detect repeated action signature in recent history so b0 escalates to P12 before stalling.
+                    recent_acts = [h.split(" ", 1)[1].split(" -> ", 1)[0][:36] for h in list(turn_history)[-3:] if " " in h]
+                    action_loop = len(recent_acts) >= 2 and any(recent_acts.count(sig) >= 2 for sig in set(recent_acts))
+                    want_think = bool(
+                        escalated_mode
+                        or is_correction
+                        or unchanged_streak >= 1
+                        or error_streak >= 1
+                        or empty_retries >= 1
+                        or loop_warning
+                        or watch_timeout_streak >= 1
+                        or has_mixed_rich
+                        or action_loop
+                    )
+                    if want_think and self._fast_b0_active:
+                        self._fast_b0_active = False
+                        p12_non_rich_streak = 0
+                        clean_progress_streak = 0
+                        try:
+                            self.backend.rotate_session(select_model=use_model)
+                            steps_since_rotate = 0
+                            self._trace("THINK", f"switching b0 -> P12 thinking at step {step_idx + 1} (rich={has_mixed_rich}, unch={unchanged_streak}, err={error_streak})")
+                        except Exception:
+                            pass
+                    elif not self._fast_b0_active:
+                        if want_think or is_transient_menu:
+                            p12_non_rich_streak = 0
+                        elif clean_progress_streak >= 1 and step_idx > 0:
+                            p12_non_rich_streak += 1
+                        if p12_non_rich_streak >= 4:
+                            self._fast_b0_active = True
+                            p12_non_rich_streak = 0
+                            try:
+                                self.backend.rotate_session(select_model=use_model)
+                                steps_since_rotate = 0
+                                self._trace("THINK", f"switching P12 -> b0 fast at step {step_idx + 1}")
+                            except Exception:
+                                pass
                 req_timeout_s = (
                     self.config.escalation_timeout_s
                     if (self.config.escalation_model and use_model == self.config.escalation_model)
@@ -1584,7 +1689,9 @@ class AgyDiveApp:
                     recent_history=list(turn_history),
                     loop_warning=loop_warning,
                     uia_context=uia_block,
+                    info_result=pending_info_text,
                 )
+                pending_info_text = ""
                 if pending_steering:
                     clean = f"{clean}. Уточнение: {pending_steering}"
                     with self._lock:
@@ -1599,6 +1706,8 @@ class AgyDiveApp:
                     "saw_watch": False,
                     "watch_ms": 0,
                     "mutated": False,
+                    "had_mouse_action": False,
+                    "opened_new_tab": False,
                     "force_continue": False,
                     "slow_settle": False,
                     "non_visual_step": False,
@@ -1616,6 +1725,8 @@ class AgyDiveApp:
                     "say_text": "",
                     "last_say_for_tts": "",
                 }
+                if step_uia_text is not None:
+                    step_state["pre_type_text"] = step_uia_text
 
                 def _on_say_delta(delta: str, full_text: str) -> None:
                     step_state["say_text"] = full_text
@@ -1723,12 +1834,27 @@ class AgyDiveApp:
                     ):
                         guard.arm()
                         step_state["guard_armed"] = True
-                    # Brief settle derived from settle_delay_ms; skip sleep between chained KEY/TYPE!
+                    # Brief settle derived from settle_delay_ms; wait after focus-spawning hotkeys or long TYPE->enter!
                     prev_verb = step_state.get("last_verb", "")
-                    fast_kbd_chain = action.verb in ("KEY", "TYPE") and prev_verb in ("KEY", "TYPE")
-                    if action.verb == "TYPE" and prev_verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT"):
-                        click_type_s = min(0.1, (self.config.settle_delay_ms * 1.5) / 1000.0)
+                    prev_hk_spawn = bool(step_state.get("last_key_spawns_focus"))
+                    prev_long_type_enter = (
+                        action.verb == "KEY"
+                        and _hotkey_tokens(action.text) == frozenset({"enter"})
+                        and prev_verb == "TYPE"
+                        and int(step_state.get("last_type_len", 0)) >= 12
+                    )
+                    fast_kbd_chain = (
+                        action.verb in ("KEY", "TYPE")
+                        and prev_verb in ("KEY", "TYPE")
+                        and not (action.verb == "TYPE" and prev_hk_spawn)
+                        and not prev_long_type_enter
+                    )
+                    if action.verb == "TYPE" and (prev_verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT") or prev_hk_spawn):
+                        click_type_s = min(0.1, (self.config.settle_delay_ms * 1.85) / 1000.0) if prev_hk_spawn else min(0.1, (self.config.settle_delay_ms * 1.5) / 1000.0)
                         if click_type_s > 0 and self._abort_event.wait(click_type_s):
+                            return
+                    elif prev_long_type_enter:
+                        if self._abort_event.wait(0.11):
                             return
                     elif step_state["actions"] > 0 and action.verb in _MUTATING_VERBS and not fast_kbd_chain and self.config.settle_delay_ms > 0:
                         inter_s = min(0.025, self.config.settle_delay_ms / 4000.0)
@@ -1747,6 +1873,12 @@ class AgyDiveApp:
                     if executed:
                         step_state["actions"] += 1
                         step_state["last_verb"] = action.verb
+                        if action.verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT", "DRAG", "SCROLL", "SCROLL_TO"):
+                            step_state["had_mouse_action"] = True
+                        step_state["last_type_len"] = len(action.text) if action.verb == "TYPE" else 0
+                        step_state["last_key_spawns_focus"] = (
+                            action.verb == "KEY" and _hotkey_tokens(action.text) in _FOCUS_SPAWN_HOTKEYS
+                        )
                         if action.verb in (
                             "CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT",
                             "DRAG", "MOVE", "POINT", "BOX", "SCROLL", "SCROLL_TO",
@@ -2088,11 +2220,16 @@ class AgyDiveApp:
                             guard.disarm()
                         except Exception:
                             pass
+                    watch_settle = (
+                        max(float(self.config.watch_settle_s), 0.45)
+                        if step_state.get("opened_new_tab")
+                        else float(self.config.watch_settle_s)
+                    )
                     woke = self._watch_for_screen_change(
                         frame,
                         max_wait_s=wait_cap,
                         poll_s=float(self.config.watch_poll_interval_s),
-                        settle_s=float(self.config.watch_settle_s),
+                        settle_s=watch_settle,
                         guard=guard,
                         require_hash_jump=pure_done_turn,
                     )
@@ -2132,6 +2269,7 @@ class AgyDiveApp:
                 exec_hist = step_state["executed_list"]
                 prev_action_note = "; ".join(exec_hist[-6:]) if exec_hist else step_state["last_action"]
                 prev_error_note = step_state["last_error"]
+                pending_info_text = str(step_state.get("info_result") or "")
                 action_sig = ";".join(exec_hist[-4:])
 
                 if step_state["zoom_target"] is not None:
@@ -2188,8 +2326,13 @@ class AgyDiveApp:
                             self._trace("TYPECHK", f"UIA verified '{typed_tail}' delta in {(time.monotonic()-t_chk0)*1000:.0f}ms")
                             break
                 if not verified_early:
+                    mouse_settle_ms = (
+                        max(self.config.settle_delay_ms, 85)
+                        if (self.config.settle_delay_ms > 0 and step_state.get("had_mouse_action"))
+                        else self.config.settle_delay_ms
+                    )
                     settle_ms = max(
-                        self.config.settle_delay_ms,
+                        mouse_settle_ms,
                         type_settle_ms,
                         220 if step_state["slow_settle"] else 0,
                     )
@@ -2243,6 +2386,7 @@ class AgyDiveApp:
                 self._active_goal = ""
                 self._last_fg_title = ""
                 self._steer_paused = False
+                self._fast_b0_active = False
                 self._turn_history = deque()
                 leftover = list(self._steer_queue)
                 self._steer_queue.clear()
@@ -2819,7 +2963,8 @@ class AgyDiveApp:
             clear_last_input_error()
             if self.input.hotkey is engine_hotkey:
                 is_single = "+" not in action.text
-                hold_ms = 0 if is_single else 4
+                key_low = action.text.strip().lower()
+                hold_ms = 8 if key_low in ("enter", "return", "tab", "escape", "esc") else (0 if is_single else 4)
                 delay_ms = 0 if is_single else 4
                 for i in range(reps):
                     if self._abort_event.is_set():
@@ -2839,6 +2984,10 @@ class AgyDiveApp:
             self._note_step_action(step_state, f"KEY {label} ok")
             if step_state is not None:
                 toks = _hotkey_tokens(action.text)
+                if toks == frozenset({"ctrl", "t"}):
+                    step_state["opened_new_tab"] = True
+                if toks == frozenset({"ctrl", "a"}):
+                    step_state["pre_type_text"] = ""
                 if toks in _INTERMEDIATE_HOTKEYS:
                     pure_desktop = toks in (frozenset({"win", "d"}), frozenset({"win", "m"})) and _is_pure_show_desktop_prompt(
                         str(step_state.get("user_prompt", ""))
@@ -2928,6 +3077,37 @@ class AgyDiveApp:
             self._record_action(f"FOCUS {action.text[:32]}")
             return True
 
+        if verb == "READ_PAGE":
+            self._set_state("acting", "READ")
+            if self.overlay is not None:
+                self.overlay.set_status("Читаю страницу…", action="SEARCH")
+            query = (action.text or "").strip()
+            self._trace("EXEC", f"READ_PAGE {query!r}")
+            if step_state is not None:
+                if step_state.get("saw_watch") and frame is not None:
+                    wait_s = min(4.0, max(0.5, float(step_state.get("watch_ms") or 2000) / 1000.0))
+                    guard = getattr(self.engine, "guard", None) if self.engine is not None else None
+                    self._watch_for_screen_change(
+                        frame,
+                        max_wait_s=wait_s,
+                        poll_s=0.2,
+                        settle_s=0.35,
+                        guard=guard,
+                        require_hash_jump=True,
+                    )
+                    step_state["saw_watch"] = False
+                elif step_state.get("had_mouse_action") or step_state.get("last_verb") == "KEY":
+                    self._abort_event.wait(0.5)
+            formatted = self._read_active_page_excerpt(query, frame)
+            self._trace("PAGE", f"len={len(formatted)} q={query!r}")
+            self._note_step_action(step_state, formatted[:140])
+            if step_state is not None:
+                step_state["info_result"] = formatted
+                step_state["force_continue"] = True
+                step_state["non_visual_step"] = True
+            self._record_action(f"READ_PAGE {query[:24]}")
+            return bool(formatted and not formatted.startswith("READ_PAGE err"))
+
         if verb == "WEB_SEARCH":
             self._set_state("acting", "SEARCH")
             if self.overlay is not None:
@@ -2938,6 +3118,7 @@ class AgyDiveApp:
             self._trace("WEB", f"ok={res.get('ok')} len={len(formatted)} n={len(res.get('results') or [])}")
             self._note_step_action(step_state, formatted)
             if step_state is not None:
+                step_state["info_result"] = formatted
                 step_state["force_continue"] = True
                 step_state["non_visual_step"] = True
                 if not res.get("ok"):
@@ -3150,6 +3331,163 @@ class AgyDiveApp:
                 fn()
             except Exception:
                 pass
+
+    @staticmethod
+    @staticmethod
+    def _extract_page_windows(raw_text: str, query: str, *, max_chars: int = 1350) -> str:
+        """Select up to 3 compact, non-overlapping text windows matching `query` from copied page text."""
+        plain = re.sub(r"\s+", " ", str(raw_text or "")).strip()
+        if not plain:
+            return ""
+        q = (query or "").strip()
+        if not q:
+            return plain[:max_chars]
+        low = plain.lower()
+        ql = q.lower()
+        stop = {"the", "and", "for", "what", "with", "that", "from", "this", "are", "was"}
+        tokens = [t for t in re.findall(r"[A-Za-zА-Яа-яЁё0-9#]{2,}", ql) if t not in stop]
+        if not tokens:
+            return plain[:max_chars]
+        win_len = min(len(plain), 420)
+        scored: list[tuple[float, int]] = []
+        seen_buckets: set[int] = set()
+        anchors: list[int] = []
+        for tok in tokens:
+            for m in re.finditer(re.escape(tok), low):
+                pos = max(0, m.start() - 120)
+                bucket = pos // 80
+                if bucket not in seen_buckets:
+                    seen_buckets.add(bucket)
+                    anchors.append(pos)
+                if len(anchors) >= 80:
+                    break
+            if len(anchors) >= 80:
+                break
+        if ql in low:
+            for m in re.finditer(re.escape(ql), low):
+                pos = max(0, m.start() - 120)
+                anchors.insert(0, pos)
+                if len(anchors) >= 90:
+                    break
+        if not anchors:
+            return plain[:max_chars]
+        for pos in anchors:
+            w = low[pos : pos + win_len]
+            uniq = sum(1 for t in tokens if t in w)
+            score = uniq * 3.0
+            if ql in w:
+                score += 6.0
+            if re.search(r"\b(?:is|are|answer|solution|result|total|price|date)\s*[:\-]?\s*[\"']?[a-z0-9]", w):
+                score += 2.0
+            scored.append((score, pos))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        picked: list[tuple[int, int]] = []
+        half = len(plain) // 2
+        for _, pos in scored:
+            if any(abs(pos - p0) < win_len for p0, _ in picked):
+                continue
+            picked.append((pos, pos + win_len))
+            if len(picked) >= 2:
+                break
+        # For the 3rd window, prefer a non-overlapping match in the second half if the first two are both in the first half.
+        if len(picked) < 3:
+            if len(picked) == 2 and all(p0 < half for p0, _ in picked):
+                for _, pos in scored:
+                    if pos >= half and not any(abs(pos - p0) < win_len for p0, _ in picked):
+                        picked.append((pos, pos + win_len))
+                        break
+            if len(picked) < 3:
+                for _, pos in scored:
+                    if not any(abs(pos - p0) < win_len for p0, _ in picked):
+                        picked.append((pos, pos + win_len))
+                        if len(picked) >= 3:
+                            break
+        picked.sort()
+        chunks = [plain[a:b].strip() for a, b in picked]
+        out = " ... ".join(chunks)
+        return out[:max_chars]
+
+    def _read_active_page_excerpt(self, query: str, frame: CaptureFrame | None) -> str:
+        """Copy visible text from the active browser/document view (clipboard restored cleanly)."""
+        if frame is None:
+            return "READ_PAGE err (no frame)"
+        if self.uia is not None and self.uia.enabled:
+            try:
+                snap = self.uia.snapshot(
+                    frame.orig_width,
+                    frame.orig_height,
+                    minimal=True,
+                    origin_left=int(frame.orig_left),
+                    origin_top=int(frame.orig_top),
+                )
+                if isinstance(snap, dict) and snap.get("isPassword"):
+                    return "READ_PAGE err (password field focused)"
+            except Exception:
+                pass
+        prev_clip = ""
+        try:
+            prev_clip = engine_clipboard_get()
+        except Exception:
+            prev_clip = ""
+        sentinel = "__AGYDIVE_PAGE_SENTINEL__"
+        margin_x = int(frame.orig_left) + max(8, min(18, frame.orig_width // 120))
+        margin_y = int(frame.orig_top) + max(150, min(260, frame.orig_height // 4))
+        copied = ""
+        try:
+            self._set_hud_passthrough(True)
+            try:
+                for attempt in range(2):
+                    if attempt > 0:
+                        if self._abort_event.wait(0.35):
+                            return "READ_PAGE err (aborted)"
+                    try:
+                        engine_clipboard_set(sentinel)
+                    except Exception:
+                        pass
+                    self.input.hotkey("esc")
+                    if self._abort_event.wait(0.025):
+                        return "READ_PAGE err (aborted)"
+                    self.input.click(margin_x, margin_y, button="left", duration_ms=10)
+                    if self._abort_event.wait(0.04):
+                        return "READ_PAGE err (aborted)"
+                    self.input.hotkey("ctrl+a")
+                    if self._abort_event.wait(0.04):
+                        return "READ_PAGE err (aborted)"
+                    self.input.hotkey("ctrl+c")
+                    cand_found = ""
+                    for _ in range(10):
+                        if self._abort_event.wait(0.025):
+                            break
+                        try:
+                            cand = engine_clipboard_get()
+                        except Exception:
+                            cand = ""
+                        if cand and cand != sentinel:
+                            cand_found = cand
+                            break
+                    self.input.click(margin_x, margin_y, button="left", duration_ms=0)
+                    if len(cand_found) >= 120:
+                        copied = cand_found
+                        break
+                    if cand_found and len(cand_found) > len(copied):
+                        copied = cand_found
+            finally:
+                self._set_hud_passthrough(False)
+        except Exception as exc:
+            return f"READ_PAGE err ({sanitize_log_text(str(exc), 80)})"
+        finally:
+            try:
+                if prev_clip:
+                    engine_clipboard_set(prev_clip)
+                else:
+                    engine_clipboard_clear()
+            except Exception:
+                pass
+        if not copied:
+            return "READ_PAGE err (empty clipboard — page may block copy or focus was not in document)"
+        excerpt = self._extract_page_windows(copied, query, max_chars=1350)
+        head = f"[PAGE len={len(copied)}] «{query}»:\n" if query else f"[PAGE len={len(copied)}]:\n"
+        return head + excerpt
 
     @staticmethod
     def _note_step_action(step_state: dict[str, Any] | None, summary: str) -> None:
