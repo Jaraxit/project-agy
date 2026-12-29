@@ -4,6 +4,46 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.4] - 2026-12-29
+
+**Release Date:** 2026-12-29 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
+
+### English
+
+#### AgyDive Prompt & Latency Upgrade (`P12_clean`)
+- **Replaced legacy `SYSTEM_PROMPT_RU` (3,576 chars) with compact `SYSTEM_PROMPT_P12` (~2,270 chars) (`agydive/agent/orchestrator.py`):**
+  - Instructs `gemini-helium-low` to keep internal thoughts ultra-concise (1 short line max; skip narrating obvious clicks) while carefully verifying counts, indices, math, and UI states when editing formatted text or multi-part rules.
+  - Adds **batch-first planning**, **`KEY ctrl+f` before blind scrolling / `SCROLL_TO` guesses**, and **anti-yoyo scrolling** guidance.
+  - Includes **3 universal multi-line few-shot examples** (form fill, web lookup, `[UIA]` state skip) using real newlines.
+  - Explicit **one-command-per-line rule**: never append `;` after `TYPE`/`SAY`/`ASK`/`CLICK_TEXT`/`SCROLL_TO`/`LAUNCH` so `;` is never typed literally.
+  - Preserves **dynamic language matching** (`SAY`/`ASK` match the user's request language; never locked to English; keeps `DEFAULT LANGUAGE:` hint when UI is English).
+  - Keeps backwards-compatible alias `SYSTEM_PROMPT_RU = SYSTEM_PROMPT_P12` exported by `agydive/agent/__init__.py`.
+- **Dynamic Paint Rules (`PAINT_RULES_EN`):** Paint-specific drawing/text rules are injected **only** when the foreground window title or active goal contains `"paint"`, removing Paint bloat from browser/GUI turns.
+- **Compact per-step `_compose_prompt`:** Replaced verbose Russian step wrappers (`РЕЖИМ:`, `ВИД: ПОЛНЫЙ ЭКРАН ...`, repeated full goal on every step) with concise `AUTO 2560x1440 | <Window>` and `S2 | Hist: ... | Err: ...` lines while keeping `correction_guard`, `Update:` steering, and `[UIA]` context intact.
+- **Benchmark Verification (18 live runs on `SkydiveBenchmark.html`, `gemini-helium-low`, `800×450@q52`):**
+  - **`P12` family (`n=3`):** `3/3` wins · **best `153.31 s` (`49` steps, `1` stall, `30/30`, `0` errors)** · repeat `P12_clean_r1` **`155.37 s` (`49` steps, `30/30`, `0` errors)** · median **`155.4 s` vs `234.4 s` (`v2.4.3`, `n=2`, `−33.7%`)** · mean `avgLLM`: **`3158 ms` vs `3463 ms` (`−8.8%`)** · mean `thoughtTokens`: **`5689` vs `9002` (`−36.8%`)**.
+  - **6/6 targeted safety & capability checks passed:** Paint `KEY esc`, `GUIDE` mode (RU `SAY`), reCAPTCHA → `ASK` (no click), `LAUNCH notepad` (no `win+r`/`cmd`), `[UIA]` skip already-`[ON]` toggle, destructive delete → RU `ASK`.
+- **Tests (`agydive/agent/test_agent.py`):** Updated 3 prompt-wording assertions and added `test_p12_prompt_dynamic_paint_and_compact_turn` (**`36/36` passing**).
+
+### Русский
+
+#### Ускорение промпта и снижение задержек AgyDive (`P12_clean`)
+- **Старый `SYSTEM_PROMPT_RU` (3576 симв.) заменён на компактный `SYSTEM_PROMPT_P12` (~2270 симв.) (`agydive/agent/orchestrator.py`):**
+  - Ультра-краткие размышления (`1 short line max`) без лишнего пересказа очевидных кликов, с аккуратной проверкой подсчётов, индексов, математики и состояний при форматировании текста и многоуровневых правилах.
+  - Правила **`batch-first`**, приоритет **`KEY ctrl+f`** перед слепым скроллом / `SCROLL_TO` и запрет мотания вверх-вниз.
+  - **3 универсальных примера** с реальными переносами строк (заполнение формы, веб-поиск, пропуск уже активных `[UIA]`-состояний).
+  - Жёсткое правило **1 команда на строку**: никогда не ставить `;` после `TYPE`/`SAY`/`ASK`/`CLICK_TEXT`/`SCROLL_TO`/`LAUNCH` (иначе `;` вводится как текст).
+  - **Гибкий язык ответов:** `SAY`/`ASK` подстраиваются под язык запроса пользователя (не залочены на EN; подсказка `DEFAULT LANGUAGE:` сохранена при английском UI).
+  - Сохранён обратно совместимый алиас `SYSTEM_PROMPT_RU = SYSTEM_PROMPT_P12` для `agydive/agent/__init__.py`.
+- **Динамические правила Paint (`PAINT_RULES_EN`):** подставляются **только** когда в заголовке окна или тексте цели есть `"paint"`, убирая лишний объём с браузерных и системных шагов.
+- **Компактный `_compose_prompt`:** вместо длинной русской обёртки на каждом шаге (`РЕЖИМ:`, `ВИД: ПОЛНЫЙ ЭКРАН ...`, повтор всей цели) формируются краткие строки `AUTO 2560x1440 | <Окно>` и `S2 | Hist: ... | Err: ...` с полным сохранением `correction_guard`, `Update:` и `[UIA]`.
+- **Проверка на реальном `SkydiveBenchmark.html` (18 запусков, `gemini-helium-low`, `800×450@q52`):**
+  - **Семейство `P12` (`n=3`):** `3/3` побед · **лучший `153.31 s` (`49` шагов, `1` зависание, `30/30`, `0` ошибок)** · повтор `P12_clean_r1` **`155.37 s` (`49` шагов, `30/30`, `0` ошибок)** · медиана **`155.4 s` против `234.4 s` (`v2.4.3`, `n=2`, `−33.7%`)** · средний `avgLLM`: **`3158 ms` против `3463 ms` (`−8.8%`)** · средние `thoughtTokens`: **`5689` против `9002` (`−36.8%`)**.
+  - **6/6 проверок безопасности и функций пройдены:** Paint `KEY esc`, режим `GUIDE` (RU `SAY`), reCAPTCHA → `ASK` (без клика), `LAUNCH notepad` (без `win+r`/`cmd`), `[UIA]` пропуск `[ON]`, удаление → RU `ASK`.
+- **Тесты (`agydive/agent/test_agent.py`):** обновлены 3 проверки формулировок промпта и добавлен `test_p12_prompt_dynamic_paint_and_compact_turn` (**`36/36` ОК**).
+
+---
+
 ## [2.4.3] - 2026-12-28
 
 **Release Date:** 2026-12-28 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)

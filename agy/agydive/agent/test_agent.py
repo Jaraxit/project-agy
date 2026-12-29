@@ -941,6 +941,44 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         finally:
             app2.stop()
 
+    def test_p12_prompt_dynamic_paint_and_compact_turn(self) -> None:
+        from types import SimpleNamespace
+        from agydive.agent.orchestrator import PAINT_RULES_EN, SYSTEM_PROMPT_P12, SYSTEM_PROMPT_RU
+
+        self.assertEqual(SYSTEM_PROMPT_RU, SYSTEM_PROMPT_P12)
+        self.assertIn("NEVER append ';'", SYSTEM_PROMPT_P12)
+        self.assertIn("match the user's request language", SYSTEM_PROMPT_P12)
+        self.assertNotIn("PAINT: Drag a wide box", SYSTEM_PROMPT_P12)
+
+        app, *_ = self._make_app([["DONE\n"]], mode="auto")
+        try:
+            frame_chrome = SimpleNamespace(orig_width=2560, orig_height=1440, foreground_title="Google Chrome")
+            p_chrome = app._compose_prompt(
+                "Click Start",
+                mode="auto",
+                step_idx=0,
+                frame=frame_chrome,  # type: ignore[arg-type]
+                frame_kind="full",
+                include_system=True,
+            )
+            self.assertNotIn(PAINT_RULES_EN, p_chrome)
+            self.assertIn("AUTO 2560x1440 | Google Chrome", p_chrome)
+
+            frame_paint = SimpleNamespace(orig_width=2560, orig_height=1440, foreground_title="Untitled - Paint")
+            p_paint = app._compose_prompt(
+                "Draw a circle",
+                mode="auto",
+                step_idx=1,
+                frame=frame_paint,  # type: ignore[arg-type]
+                frame_kind="full",
+                include_system=True,
+                recent_history=["#1 CLICK 100 100", "#2 CIRCLE 500 500 100"],
+            )
+            self.assertIn(PAINT_RULES_EN, p_paint)
+            self.assertIn("S2 | Hist: #1 CLICK 100 100 | #2 CIRCLE 500 500 100", p_paint)
+        finally:
+            app.stop()
+
     def test_frame_label_and_full_verb_executed_history(self) -> None:
         app, eng, ov, be, _, _ = self._make_app(
             [
@@ -963,7 +1001,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         app.input.focus_window = lambda *a, **kw: True
         try:
             app.run_turn("Напиши текст в Paint")
-            self.assertIn("ВИД: ПОЛНЫЙ ЭКРАН 2560x1440px", seen_prompts[0])
+            self.assertIn("ACTION 2560x1440", seen_prompts[0])
             self.assertIn("DRAG", seen_prompts[1])
             self.assertIn("TYPE", seen_prompts[1])
             self.assertIn("SCROLL", seen_prompts[1])
@@ -1284,7 +1322,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app_cor.run_turn("Нет, не всё собрано.")
             self.assertEqual(cor_models, ["gemini-helium-low"])
             self.assertEqual(eng_cor.capture.full_calls, [(1280, 68)])
-            self.assertIn("НЕ нажимай сброс", cor_prompts[0])
+            self.assertIn("do NOT reset/refresh", cor_prompts[0])
         finally:
             app_cor.stop()
 
@@ -1387,7 +1425,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             self.assertFalse(t.is_alive())
             self.assertTrue(be.cancelled)
             self.assertGreaterEqual(be.calls, 2)
-            self.assertTrue(any("Уточнение пользователя" in p and "правее" in p for p in seen_prompts))
+            self.assertTrue(any("Update:" in p and "правее" in p for p in seen_prompts))
             self.assertEqual(clicks, [(1536, 720, "left")])
             # Steering bubble must NOT echo raw input text!
             for b_text, _ in ov.bubbles:

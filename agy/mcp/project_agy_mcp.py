@@ -431,7 +431,7 @@ def _load_dynamic_instructions() -> str:
 
 mcp = MCPServer(
     name="project-agy",
-    version="2.4.3",
+    version="2.4.4",
     instructions=_load_dynamic_instructions(),
 )
 

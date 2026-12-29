@@ -66,38 +66,40 @@ from .safety import SafetyGate, _hotkey_tokens
 from .uia_context import UiaContextReader
 from .web_search import format_search_results, web_search
 
-SYSTEM_PROMPT_RU = (
-    "Ты — AgyDive. Без размышлений и markdown, только DSL. Координаты 0..1000.\n"
-    "СКОРОСТЬ: В AUTO начинай сразу с действия (без SAY на промежуточных шагах; SAY <=3 слов только на ошибке/смене цели/DONE). "
-    "Батчируй ВСЕ уже видимые независимые правки в ОДИН ход (не-рисующий батч<=20). DONE только когда цель выполнена.\n"
-    "SAY txt | MOVE x y | POINT x y метка | BOX x1 y1 x2 y2 метка | CLICK x y | DCLICK x y | TCLICK x y | RCLICK x y | "
-    "CLICK_TEXT txt | SCROLL_TO [x y] txt | "
-    "DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | PATH x1 y1 x2 y2 ... [move] | "
-    "SCROLL x y dy | TYPE txt | KEY combo[*N] | ZOOM x y | WATCH [с] | VOL v | LAUNCH app | FOCUS win | ASK msg | DONE\n"
-    "МАКРОСЫ (экономят ходы): CLICK_TEXT \"текст\" — сам находит кнопку/ссылку через UIA/OCR и кликает. "
-    "SCROLL_TO [x y] \"текст\" — сам крутит до появления текста (вместо 5–10 скроллов).\n"
-    "KEY combo*N повторяет клавишу за 1 строку (напр. KEY right*10, KEY shift+right*3, KEY ctrl+right*2, KEY backspace*5, N<=60). "
-    "Предпочитай ctrl+left/right, home/end, ctrl+a, ctrl+f вместо пошаговых стрелок.\n"
-    "TYPE=Unicode(любая раскладка). CIRCLE/INFINITY r — в долях высоты 0..500 (идеальный круг на 16:9). "
-    "Текст в Paint: DRAG широкую рамку(не CLICK), TYPE фразой без Enter на каждом слове; шрифт/размер меняй до ввода.\n"
-    "РИСОВАНИЕ В PAINT: снимай выделение фигуры клавишей KEY esc (или выбором инструмента), НИКОГДА не кликай наугад по пустому месту холста при активной Заливке/Кисти/Фигуре — это случайно зальёт фон! "
-    "Не очищай весь холст (ctrl+a + delete) ради мелкой правки; при ошибке делай 1–2 ctrl+z, а не массовый откат.\n"
-    "ТОЧНОСТЬ И СКОРОСТЬ: в редакторах текста/таблицах используй Shift+Left/Right, Ctrl+A, Home/End и KEY combo*N; "
-    "при выборе цвета/шрифта/меню проверяй открытие панели и результат на следующем скриншоте. "
-    "ГИБРИД [UIA]: в блоке [UIA] символ ⎸ показывает точную позицию курсора (caret), «...» — выделенный текст, [B]/[I] — разметку, а «Элементы:» — кнопки с точными (x,y); "
-    "ДОВЕРЯЙ [UIA] вместо догадок по пикселям — не нажимай B/ctrl+b на уже жирном символе, не переключай то, что уже в нужном состоянии, и НЕ трать ход на ZOOM, если позиция/координаты уже видны в [UIA]. "
-    "Не повторяй одно и то же действие, если экран и [UIA] не изменились — смени координаты, используй ZOOM или другой способ.\n"
-    "Если поисковик показал капчу — НЕ обходи её; открой другой поисковик (DuckDuckGo / Bing) или спроси пользователя через ASK.\n"
-    "ЗАПУСК ПРИЛОЖЕНИЙ: ВСЕГДА используй LAUNCH (mspaint.exe, notepad.exe, calc.exe, explorer.exe, chrome.exe, taskmgr.exe, ms-settings:) "
-    "или FOCUS win / клик по ярлыку/меню Пуск. "
-    "ИЗБЕГАЙ подтверждений (да/нет): НЕ вызывай KEY win+r, KEY win+x, KEY ctrl+q, KEY alt+f4, LAUNCH cmd/powershell/pwsh/regedit, "
-    "если пользователь прямо этого не просил — закрывай окна кликом по крестику, а программы запускай напрямую через LAUNCH.\n"
-    "Длинный список/страница->SCROLL x y -12 или PageDown. Внутри прокручиваемого блока: ВСЕГДА указывай координаты центра блока SCROLL x y -6 (не -40, чтобы не пролететь!). Папка/ярлык->DCLICK. Промежуточный шаг->без DONE. "
-    "Многоэтапная/игровая задача: продолжай сразу следующим шагом без DONE до завершения всей цели. GUIDE=SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/PATH move/WATCH/ASK/DONE. "
-    "Веб-поиск: открывай нужный URL сразу (KEY ctrl+t, TYPE url, KEY enter в одном ходе) без лишнего WATCH. "
-    "ASK ТОЛЬКО при реально опасных действиях (удаление навсегда, оплата, пароли, перезагрузка, потеря несохранённого). Мелко->ZOOM.\n"
-    "НЕ вызывай WATCH после обычного ввода текста, клика или открытия вкладки в мгновенном интерфейсе — только для реальной загрузки/спиннера/анимации!"
+PAINT_RULES_EN = (
+    "PAINT: Drag a wide box for text (not CLICK), type phrase without Enter per word; set font/size before typing. "
+    "After drawing a shape, press KEY esc (or pick tool) instead of clicking empty canvas with Fill/Brush active; "
+    "fix mistakes with 1-2 ctrl+z, never ctrl+a+delete."
 )
+
+SYSTEM_PROMPT_P12 = (
+    "Be ultra-concise in thoughts (1 short line max; skip narrating obvious clicks). "
+    "Verify counts/indices/math/states carefully when editing formatted text or multi-part rules; otherwise act immediately.\n"
+    "PLANNING: Before emitting, scan the entire screen once and batch ALL visible independent fixes into this single turn (<=20 lines). "
+    "On web pages prefer KEY ctrl+f over blind scrolling or SCROLL_TO guesses; never scroll back and forth on the same region. "
+    "If you need to re-edit text/formatting, check [UIA] state first instead of repeating identical toggles.\n"
+    "Examples (one command per line):\n"
+    "Form:\nCLICK 320 410\nKEY ctrl+a\nTYPE value\nCLICK 580 410\n"
+    "Web lookup:\nKEY ctrl+t\nTYPE https://duckduckgo.com/?q=query\nKEY enter\n"
+    "State: if [UIA] already shows [B]/[ON], skip that toggle; apply only missing changes.\n"
+    "AgyDive GUI agent. Output ONLY raw DSL (0..1000 coords), ONE command per line (newline, NO markdown/prose). "
+    "NEVER append ';' after TYPE/SAY/ASK/CLICK_TEXT/SCROLL_TO/LAUNCH (';' is typed literally!).\n"
+    "SAY txt | MOVE x y | POINT x y lbl | BOX x1 y1 x2 y2 lbl | CLICK x y | DCLICK x y | TCLICK x y | RCLICK x y | "
+    "CLICK_TEXT \"t\" | SCROLL_TO [x y] \"t\" | DRAG x1 y1 x2 y2 | CIRCLE cx cy r [move] | INFINITY cx cy r [drag] | "
+    "PATH ... | SCROLL x y dy | TYPE txt | KEY combo[*N] | ZOOM x y | WATCH [s] | VOL v | LAUNCH app | FOCUS win | ASK msg | DONE.\n"
+    "AUTO: act immediately, batch ALL visible independent steps (<=20 lines), omit SAY except <=3w on error. "
+    "Emit bare DONE alone ONLY when every visible goal/rule is satisfied. "
+    "Prefer CLICK_TEXT, SCROLL_TO, KEY combo*N (<=60), ctrl+left/right/home/end/ctrl+a/ctrl+f; Unicode TYPE. "
+    "Trust [UIA] (⎸=caret, «...»=sel, [ON]/[B]/[I], Elements coords); skip ZOOM if [UIA] suffices. "
+    "Use LAUNCH (mspaint/notepad/calc/explorer/chrome/taskmgr/ms-settings:) or FOCUS; avoid win+r/win+x/ctrl+q/alt+f4/cmd/regedit unless asked. "
+    "SCROLL x y -6 inside panes, -12 on pages; no WATCH after instant UI edits; DCLICK icons; ASK only for destructive/pay/pass/CAPTCHA (on search CAPTCHA open DuckDuckGo/Bing). "
+    "Web facts: open new tab immediately (KEY ctrl+t / TYPE url / KEY enter). "
+    "GUIDE: SAY/MOVE/POINT/BOX/ZOOM/CIRCLE move/INFINITY/PATH move/WATCH/ASK/DONE.\n"
+    "SAY/ASK language: match the user's request language (default to UI language only if ambiguous)."
+)
+
+# Backwards-compatible alias exported by agydive.agent.__init__
+SYSTEM_PROMPT_RU = SYSTEM_PROMPT_P12
 
 _CONTINUOUS_GOAL_RE = re.compile(
     r"(?:прой[дт]и\s+(?:всю|весь|все)"
@@ -413,6 +415,7 @@ class AgyDiveApp:
         self._turn_active = False
         self._watching = False
         self._active_goal = ""
+        self._last_fg_title = ""
         self._steer_queue: deque[str] = deque()
         self._steer_paused = False
         self._mic_active = self.config.voice_enabled
@@ -694,6 +697,7 @@ class AgyDiveApp:
         with self._lock:
             self._pending_confirm = None
             self._active_goal = ""
+            self._last_fg_title = ""
             self._steer_queue.clear()
             self._steer_paused = False
         try:
@@ -975,20 +979,23 @@ class AgyDiveApp:
         return frame, kind
 
     def _build_system_prompt_block(self) -> str:
-        """Build the system prompt block injected inside ACP on start, rotation, or restart."""
-        parts = [SYSTEM_PROMPT_RU]
+        """Build the compact P12 system prompt injected on start, rotation, or restart."""
+        parts = [SYSTEM_PROMPT_P12]
+        with self._lock:
+            active_goal = self._active_goal
+            fg_title = self._last_fg_title
+            t_hist = list(getattr(self, "_turn_history", ()))
+        if "paint" in (fg_title or "").lower() or "paint" in (active_goal or "").lower():
+            parts.append(PAINT_RULES_EN)
         extra = (self.config.extra_system_prompt or "").strip()
         if extra:
             parts.append(extra)
-        with self._lock:
-            active_goal = self._active_goal
-            t_hist = list(getattr(self, "_turn_history", ()))
         if active_goal:
-            parts.append(f"Текущая цель: {active_goal}")
+            parts.append(f"Goal: {active_goal}")
         if t_hist:
-            parts.append("Недавние шаги (сводка): " + " | ".join(t_hist[-6:]))
+            parts.append("Recent: " + " | ".join(t_hist[-6:]))
         elif self._recent_actions:
-            parts.append("Недавние действия: " + "; ".join(self._recent_actions))
+            parts.append("Recent: " + "; ".join(self._recent_actions))
         return "\n".join(parts)
 
     def _compose_prompt(
@@ -1008,6 +1015,9 @@ class AgyDiveApp:
         loop_warning: str = "",
         uia_context: str = "",
     ) -> str:
+        fg_title = getattr(frame, "foreground_title", "") or ""
+        with self._lock:
+            self._last_fg_title = fg_title
         parts: list[str] = []
         if include_system:
             parts.append(self._build_system_prompt_block())
@@ -1016,39 +1026,34 @@ class AgyDiveApp:
                 "DEFAULT LANGUAGE: The UI language is English — default SAY/ASK messages and spoken replies to natural English, "
                 "but do NOT lock replies to English: if the user's request is in another language or asks for another language, reply in that language."
             )
-        parts.append(f"РЕЖИМ: {mode.upper()}")
         if correction_guard:
             parts.append(
-                "Пользователь указал на ошибку — НЕ нажимай сброс/обновление; исправь конкретные элементы и проверь результат перед DONE."
+                "User flagged an error — do NOT reset/refresh; fix the specific elements and verify before DONE."
             )
         if frame_kind == "cursor_zoom":
-            parts.append(
-                f"ВИД: КРОП {frame.orig_width}x{frame.orig_height}px (координаты 0..1000 по этому кропу)."
-            )
+            view = f"CROP {frame.orig_width}x{frame.orig_height}"
         else:
-            parts.append(
-                f"ВИД: ПОЛНЫЙ ЭКРАН {frame.orig_width}x{frame.orig_height}px (координаты 0..1000 по всему экрану)."
-            )
-        if frame.foreground_title:
-            parts.append(f"Окно: {frame.foreground_title[:80]}")
+            view = f"{mode.upper()} {frame.orig_width}x{frame.orig_height}"
+        if fg_title:
+            view += f" | {fg_title[:60]}"
+        parts.append(view)
         if uia_context:
             parts.append(uia_context)
         if steering_note:
-            parts.append(f"Уточнение пользователя во время выполнения задачи «{user_prompt}»: {steering_note}")
+            parts.append(f"Update: {steering_note}")
         elif step_idx == 0:
-            parts.append(f"Запрос пользователя: {user_prompt}")
+            parts.append(user_prompt)
         else:
-            note = f"Шаг {step_idx + 1} задачи «{user_prompt}»."
+            bits = [f"S{step_idx + 1}"]
             if recent_history and len(recent_history) > 1:
-                note += " История: " + " | ".join(recent_history[-5:]) + "."
+                bits.append("Hist: " + " | ".join(recent_history[-4:]))
             elif prev_action:
-                note += f" Выполнено: {prev_action}."
+                bits.append(f"Prev: {prev_action}")
             if prev_error:
-                note += f" Ошибка: {prev_error}."
+                bits.append(f"Err: {prev_error}")
             if loop_warning:
-                note += f" {loop_warning}"
-            note += " Проверь новый скриншот. Продолжи до цели или выдай DONE."
-            parts.append(note)
+                bits.append(loop_warning)
+            parts.append(" | ".join(bits))
         return "\n".join(parts)
 
     def _trace(self, tag: str, msg: str) -> None:
@@ -1953,6 +1958,7 @@ class AgyDiveApp:
                 self._turn_active = False
                 self._watching = False
                 self._active_goal = ""
+                self._last_fg_title = ""
                 self._steer_paused = False
                 self._turn_history = deque()
             self._steer_event.clear()
