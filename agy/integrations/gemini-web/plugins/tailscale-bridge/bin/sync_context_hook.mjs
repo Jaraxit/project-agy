@@ -18,7 +18,11 @@ function maybeRefreshRuntimeEnv() {
   if (!lsAddress || !csrfToken) return;
   try {
     let cur = {};
-    try { cur = JSON.parse(fs.readFileSync(RUNTIME_ENV_PATH, "utf8")); } catch {}
+    try {
+      cur = JSON.parse(fs.readFileSync(RUNTIME_ENV_PATH, "utf8"));
+    } catch (err) {
+      if (err?.code !== "ENOENT") console.error(`[sync_context_hook] read runtime_env: ${err?.message || err}`);
+    }
     if (cur.ANTIGRAVITY_LS_ADDRESS === lsAddress && cur.ANTIGRAVITY_CSRF_TOKEN === csrfToken) return;
     const next = {
       ANTIGRAVITY_LS_ADDRESS: lsAddress,

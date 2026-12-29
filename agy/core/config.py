@@ -18,7 +18,12 @@ _DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 _LEGACY_AGY_PHONE_CONFIG = (
     Path.home() / ".gemini" / "antigravity" / "scratch" / "agy-phone" / "server" / "data" / "config.json"
 )
-_DEFAULT_AGY_EXE = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
+_DEFAULT_AGY_EXE = (
+    Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    / "agy"
+    / "bin"
+    / "agy.exe"
+)
 
 DEFAULT_WAKE_WORDS = [
     "невада",
@@ -413,6 +418,10 @@ class ProjectAgyConfig:
     _lock: threading.RLock = field(
         default_factory=threading.RLock, repr=False, compare=False
     )
+    _save_lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
+    _persisted_gaming_mode: bool | None = field(default=None, repr=False, compare=False)
     _last_mtime: int = field(default=0, repr=False, compare=False)
     _watcher_stop: threading.Event | None = field(default=None, repr=False, compare=False)
     _watcher_thread: threading.Thread | None = field(default=None, repr=False, compare=False)
@@ -554,7 +563,10 @@ class ProjectAgyConfig:
                     coerced = cleaned_name or "Nevada"
                 elif key == "uiLanguage":
                     coerced = "en" if str(value or "ru").strip().lower().startswith("en") else "ru"
-                elif key == "modules" and isinstance(value, dict):
+                elif key == "modules":
+                    if not isinstance(value, dict):
+                        get_logger("config").warning("Invalid modules value %r ignored (expected dict)", value)
+                        continue
                     merged = {
                         "agyDive": bool((self.modules or {}).get("agyDive", True)),
                         "agyPhone": bool((self.modules or {}).get("agyPhone", True)),
@@ -570,9 +582,22 @@ class ProjectAgyConfig:
                 elif key == "disabledMcpTools":
                     if isinstance(value, (list, tuple, set)):
                         coerced = sorted({str(x).strip() for x in value if str(x).strip()})
+                    elif isinstance(value, str):
+                        parts = sorted({p.strip() for p in value.split(",") if p.strip()})
+                        if not value.strip():
+                            coerced = []
+                        elif parts:
+                            coerced = parts
+                        else:
+                            get_logger("config").warning("Invalid disabledMcpTools value %r ignored", value)
+                            continue
                     else:
-                        coerced = []
-                elif key == "promptModules" and isinstance(value, dict):
+                        get_logger("config").warning("Invalid disabledMcpTools value %r ignored (expected list)", value)
+                        continue
+                elif key == "promptModules":
+                    if not isinstance(value, dict):
+                        get_logger("config").warning("Invalid promptModules value %r ignored (expected dict)", value)
+                        continue
                     from . import prompt_builder as _pb
 
                     merged_pm = _pb.normalize_prompt_modules(self.promptModules)
@@ -580,7 +605,10 @@ class ProjectAgyConfig:
                         if sid in value:
                             merged_pm[sid] = _parse_bool(value[sid], merged_pm[sid])
                     coerced = merged_pm
-                elif key == "promptSectionTexts" and isinstance(value, dict):
+                elif key == "promptSectionTexts":
+                    if not isinstance(value, dict):
+                        get_logger("config").warning("Invalid promptSectionTexts value %r ignored (expected dict)", value)
+                        continue
                     from . import prompt_builder as _pb
 
                     coerced = _pb.normalize_section_texts(value)
@@ -622,18 +650,22 @@ class ProjectAgyConfig:
                     changed.append(key)
             if self.disableXhigh:
                 for attr in ("diveModel", "scoutModel", "callModel", "diveDeepModel", "scoutDeepModel"):
-                    if "xhigh" in getattr(self, attr).lower():
+                    if "xhigh" in str(getattr(self, attr) or "").lower():
                         setattr(self, attr, "" if "Deep" in attr else "gemini-helium-low")
-                        changed.append(attr)
+                        if attr not in changed:
+                            changed.append(attr)
                 if "xhigh" in str(self.voiceModel or "").lower():
                     self.voiceModel = "gemini-helium-low"
-                    changed.append("voiceModel")
+                    if "voiceModel" not in changed:
+                        changed.append("voiceModel")
                 if "xhigh" in str(self.chatModel or "").lower():
                     self.chatModel = "gemini-helium-low"
-                    changed.append("chatModel")
+                    if "chatModel" not in changed:
+                        changed.append("chatModel")
                 if self.fallbackModel:
                     self.fallbackModel = ""
-                    changed.append("fallbackModel")
+                    if "fallbackModel" not in changed:
+                        changed.append("fallbackModel")
         return changed
 
     def apply_env(self, env: dict[str, str] | None = None) -> list[str]:
@@ -657,22 +689,45 @@ class ProjectAgyConfig:
                 get_logger("config").warning("Invalid env %s=%r ignored", env_key, raw)
         return self.apply_dict(updates)
 
-    def save(self, path: str | Path | None = None) -> Path:
-        """Atomically persist configuration to disk."""
-        target = Path(path) if path is not None else self._config_path
+    def set_transient_gaming_mode(self, enabled: bool) -> list[str]:
+        """Temporarily override runtime ``gamingMode`` without persisting it on unrelated saves."""
+        eff = bool(enabled)
         with self._lock:
-            payload = self.to_dict(include_secrets=True)
+            if self._persisted_gaming_mode is None:
+                self._persisted_gaming_mode = bool(self.gamingMode)
+            if self.gamingMode == eff:
+                return []
+            self.gamingMode = eff
+            return ["gamingMode"]
+
+    def save(self, path: str | Path | None = None) -> Path:
+        """Atomically persist configuration to disk (disk I/O runs outside ``_lock``)."""
+        with self._save_lock:
+            with self._lock:
+                target = Path(path) if path is not None else self._config_path
+                payload = self.to_dict(include_secrets=True)
+                if self._persisted_gaming_mode is not None:
+                    payload["gamingMode"] = bool(self._persisted_gaming_mode)
             _atomic_write_json(target, payload)
-            self._config_path = target
             try:
-                self._last_mtime = target.stat().st_mtime_ns
+                mtime_ns = target.stat().st_mtime_ns
             except OSError:
-                pass
+                mtime_ns = 0
+            with self._lock:
+                self._config_path = target
+                if mtime_ns:
+                    self._last_mtime = mtime_ns
         return target
 
     def update(self, patch: dict[str, Any], persist: bool = True) -> list[str]:
         """Update fields atomically and optionally save to ``data/config.json``."""
         changed = self.apply_dict(patch)
+        if persist and ("gamingMode" in patch or "gaming_mode" in patch):
+            with self._lock:
+                self._persisted_gaming_mode = None
+            if not changed:
+                self.save()
+                return changed
         if persist and changed:
             self.save()
         return changed
@@ -699,22 +754,40 @@ class ProjectAgyConfig:
                 self.apply_dict({"disableXhigh": True})
             else:
                 self.theme = "agy" if self.theme == "agystorm" else self.theme
+                self.lowSpec = False
                 self.disableXhigh = False
+                self.reducedEffects = False
+                self.cpuOnly = False
+                self.gigaamThreads = 0
+                self.enableDenoiser = True
+                self.enableSileroGate = True
+                self.whisperBeamSize = 5
+                self.sttEngine = "smart"
+                self.wakeEngine = "whisper"
+                self.ttsProvider = "silero"
+                self.voiceName = "baya"
 
     def reload(self, apply_env_overrides: bool = True) -> list[str]:
         """Reload values from ``self._config_path`` if readable."""
         if not self._config_path.exists():
             return []
         try:
-            raw = json.loads(self._config_path.read_text(encoding="utf-8"))
+            raw = json.loads(self._config_path.read_text(encoding="utf-8-sig"))
         except Exception:
             get_logger("config").exception("Failed to reload config from %s", self._config_path)
             return []
         if not isinstance(raw, dict):
             return []
-        changed = self.apply_dict(raw)
-        if apply_env_overrides:
-            changed.extend(k for k in self.apply_env() if k not in changed)
+        with self._lock:
+            before = self.to_dict(include_secrets=True)
+            saved_transient = self._persisted_gaming_mode
+            self.apply_dict(raw)
+            if apply_env_overrides:
+                self.apply_env()
+            if saved_transient is not None and "gamingMode" in raw:
+                self._persisted_gaming_mode = _parse_bool(raw["gamingMode"], saved_transient)
+            after = self.to_dict(include_secrets=True)
+            changed = [k for k in after if before.get(k) != after.get(k)]
         try:
             self._last_mtime = self._config_path.stat().st_mtime_ns
         except OSError:
@@ -777,7 +850,7 @@ class ProjectAgyConfig:
 
         if target.exists():
             try:
-                raw = json.loads(target.read_text(encoding="utf-8"))
+                raw = json.loads(target.read_text(encoding="utf-8-sig"))
                 if isinstance(raw, dict):
                     cfg.apply_dict(raw)
                 cfg._last_mtime = target.stat().st_mtime_ns
@@ -789,7 +862,7 @@ class ProjectAgyConfig:
                 legacy = Path(legacy_config_path)
                 if legacy.exists():
                     try:
-                        legacy_data = json.loads(legacy.read_text(encoding="utf-8"))
+                        legacy_data = json.loads(legacy.read_text(encoding="utf-8-sig"))
                         if isinstance(legacy_data, dict):
                             safe_patch = {
                                 k: legacy_data[k]
@@ -833,9 +906,7 @@ class ProjectAgyConfig:
 
     @pairing_token.setter
     def pairing_token(self, value: str) -> None:
-        tok = str(value).strip()
-        if tok:
-            self.pairingToken = tok
+        self.apply_dict({"pairingToken": value})
 
     @property
     def voice_model(self) -> str:
@@ -891,7 +962,7 @@ class ProjectAgyConfig:
 
     @agydive_mode.setter
     def agydive_mode(self, value: str) -> None:
-        self.agydiveMode = "" if value is None else str(value)
+        self.apply_dict({"agydiveMode": value})
 
     @property
     def stt_engine(self) -> str:
@@ -956,8 +1027,7 @@ class ProjectAgyConfig:
 
     @wake_engine.setter
     def wake_engine(self, value: Any) -> None:
-        val = str(value or "whisper").strip().lower()
-        self.wakeEngine = "gigaam" if val in ("gigaam", "cpu") else "whisper"
+        self.apply_dict({"wakeEngine": value})
 
     @property
     def wake_actors(self) -> list[str]:
@@ -968,8 +1038,7 @@ class ProjectAgyConfig:
     @wake_actors.setter
     def wake_actors(self, value: Any) -> None:
         if isinstance(value, (list, tuple, set)):
-            cleaned = [str(x).strip().lower() for x in value if str(x).strip()]
-            self.wakeActors = cleaned or ["nevada"]
+            self.apply_dict({"wakeActors": value})
 
     @property
     def wake_words(self) -> list[str]:
@@ -977,7 +1046,7 @@ class ProjectAgyConfig:
 
     @wake_words.setter
     def wake_words(self, value: Any) -> None:
-        self.wakeWords = _parse_list(value, DEFAULT_WAKE_WORDS)
+        self.apply_dict({"wakeWords": value})
 
     @property
     def overlay_enabled(self) -> bool:
@@ -1066,9 +1135,7 @@ class ProjectAgyConfig:
 
     @disable_xhigh.setter
     def disable_xhigh(self, value: Any) -> None:
-        self.disableXhigh = _parse_bool(value, self.disableXhigh)
-        if self.disableXhigh:
-            self.fallbackModel = ""
+        self.apply_dict({"disableXhigh": value})
 
     @property
     def reduced_effects(self) -> bool:
@@ -1092,10 +1159,7 @@ class ProjectAgyConfig:
 
     @gigaam_threads.setter
     def gigaam_threads(self, value: Any) -> None:
-        try:
-            self.gigaamThreads = max(0, min(16, int(value)))
-        except (TypeError, ValueError):
-            pass
+        self.apply_dict({"gigaamThreads": value})
 
     @property
     def enable_denoiser(self) -> bool:
@@ -1119,10 +1183,7 @@ class ProjectAgyConfig:
 
     @whisper_beam_size.setter
     def whisper_beam_size(self, value: Any) -> None:
-        try:
-            self.whisperBeamSize = max(1, min(8, int(value)))
-        except (TypeError, ValueError):
-            pass
+        self.apply_dict({"whisperBeamSize": value})
 
     @property
     def assistant_name(self) -> str:
@@ -1130,8 +1191,7 @@ class ProjectAgyConfig:
 
     @assistant_name.setter
     def assistant_name(self, value: Any) -> None:
-        cleaned = " ".join(str(value or "").strip().split())[:32]
-        self.assistantName = cleaned or "Nevada"
+        self.apply_dict({"assistantName": value})
 
 
 def load_config(**kwargs: Any) -> ProjectAgyConfig:

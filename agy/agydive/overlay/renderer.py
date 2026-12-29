@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -20,6 +21,7 @@ from .theme import (
     STATE_SECONDARY_COLORS,
     CursorState,
     OverlayMode,
+    get_theme_version,
     latency_color,
     lerp_rgb,
     load_font,
@@ -30,17 +32,49 @@ from .theme import (
 )
 
 
+def _text_width(text: str, font) -> float:
+    if not text:
+        return 0.0
+    if hasattr(font, "getlength"):
+        return float(font.getlength(text))
+    bbox = font.getbbox(text)
+    return float(max(0, bbox[2] - bbox[0]))
+
+
 def _measure_text(
-    draw: ImageDraw.ImageDraw, text: str, font
+    _draw: Optional[ImageDraw.ImageDraw], text: str, font
 ) -> Tuple[int, int]:
     if not text:
         return (0, 0)
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return (max(0, bbox[2] - bbox[0]), max(0, bbox[3] - bbox[1]))
+    bbox = font.getbbox(text)
+    return (max(0, int(bbox[2] - bbox[0])), max(0, int(bbox[3] - bbox[1])))
+
+
+def _truncate_prefix_binary(text: str, font, max_width_px: float, suffix: str = "…") -> str:
+    """O(log N) prefix truncation via binary search using font.getlength()."""
+    if not text or max_width_px <= 0:
+        return ""
+    if _text_width(text, font) <= max_width_px:
+        return text
+    suffix_w = _text_width(suffix, font) if suffix else 0.0
+    budget = max_width_px - suffix_w
+    if budget <= 0:
+        return suffix if suffix_w <= max_width_px else ""
+    lo, hi = 0, len(text)
+    best = 0
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if _text_width(text[:mid], font) <= budget:
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    trimmed = text[:best].rstrip()
+    return (trimmed + suffix) if trimmed else (suffix if suffix_w <= max_width_px else "")
 
 
 def _fit_chain_badge(
-    draw: ImageDraw.ImageDraw,
+    draw: Optional[ImageDraw.ImageDraw],
     text: str,
     font,
     max_width_px: int,
@@ -52,12 +86,8 @@ def _fit_chain_badge(
         parts = [p.strip() for p in text.split(" → ") if p.strip()]
         if len(parts) >= 2:
             active = parts[-1]
-            # Try shortening parent qualifiers like "(ТИХО)" first, then drop leading parents.
             compact_parents = [p.replace(" (ТИХО)", "") for p in parts[:-1]]
-            candidates: list[str] = []
-            # Full parents with "(ТИХО)" removed
-            candidates.append(" → ".join(compact_parents + [active]))
-            # Keep trailing parents prefixed with ellipsis
+            candidates: list[str] = [" → ".join(compact_parents + [active])]
             for i in range(1, len(parts) - 1):
                 candidates.append("… → " + " → ".join(parts[i:]))
                 candidates.append("… → " + " → ".join(compact_parents[i:] + [active]))
@@ -66,15 +96,11 @@ def _fit_chain_badge(
             for cand in candidates:
                 if _measure_text(draw, cand, font)[0] <= max_width_px:
                     return cand
-    # Last-resort ellipsis truncation
-    out = text
-    while len(out) > 4 and _measure_text(draw, out + "…", font)[0] > max_width_px:
-        out = out[:-1].rstrip()
-    return out + "…" if out != text else out
+    return _truncate_prefix_binary(text, font, max_width_px, "…")
 
 
 def _fit_bubble_header_status(
-    draw: ImageDraw.ImageDraw,
+    draw: Optional[ImageDraw.ImageDraw],
     actor_badge_str: str,
     short_status: str,
     font,
@@ -87,25 +113,12 @@ def _fit_bubble_header_status(
     if _measure_text(draw, full, font)[0] <= max_width_px:
         return full
     if actor_badge_str and short_status:
-        # First fit the chain + status keeping rightmost actor if possible, or drop secondary status.
         fitted_actor = _fit_chain_badge(draw, actor_badge_str, font, max_width_px)
         with_status = f"{fitted_actor} · {short_status}"
         if _measure_text(draw, with_status, font)[0] <= max_width_px:
             return with_status
         return fitted_actor
     return _fit_chain_badge(draw, full, font, max_width_px)
-
-
-def _draw_text_top(
-    draw: ImageDraw.ImageDraw,
-    xy: Tuple[float, float],
-    text: str,
-    font,
-    fill: RGBA,
-) -> None:
-    if not text:
-        return
-    draw.text(xy, text, font=font, fill=fill, anchor="lt")
 
 
 def _draw_text_center(
@@ -127,49 +140,57 @@ def wrap_compact_text(
     max_lines: int = 3,
 ) -> List[str]:
     """Wrap Russian/English text cleanly into at most `max_lines` compact lines."""
-    clean = " ".join(text.replace("\r", " ").replace("\n", " \n ").split())
-    if not clean:
+    if max_lines <= 0 or not text.strip():
         return []
-    dummy = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     lines: List[str] = []
+    truncated = False
     paragraphs = text.replace("\r", "").split("\n")
-    for para in paragraphs:
+    for p_idx, para in enumerate(paragraphs):
         words = para.split()
         if not words:
             continue
         cur = ""
-        for word in words:
+        for w_idx, word in enumerate(words):
             candidate = f"{cur} {word}".strip() if cur else word
-            w, _ = _measure_text(dummy, candidate, font)
-            if w <= max_width_px or not cur:
-                # Truncate extraordinarily long single tokens safely
-                if w > max_width_px and not cur:
-                    part = word
-                    while len(part) > 3 and _measure_text(dummy, part + "…", font)[0] > max_width_px:
-                        part = part[:-1]
-                    lines.append(part + ("…" if part != word else ""))
+            if _text_width(candidate, font) <= max_width_px or not cur:
+                if _text_width(candidate, font) > max_width_px and not cur:
+                    lines.append(_truncate_prefix_binary(word, font, max_width_px, "…"))
+                    truncated = True
                     cur = ""
+                    if len(lines) >= max_lines:
+                        break
                 else:
                     cur = candidate
             else:
                 lines.append(cur)
                 if len(lines) >= max_lines:
+                    truncated = True
+                    cur = ""
                     break
-                cur = word
+                if _text_width(word, font) > max_width_px:
+                    lines.append(_truncate_prefix_binary(word, font, max_width_px, "…"))
+                    truncated = True
+                    cur = ""
+                    if len(lines) >= max_lines:
+                        break
+                else:
+                    cur = word
         if cur and len(lines) < max_lines:
             lines.append(cur)
+        elif cur and len(lines) >= max_lines:
+            truncated = True
         if len(lines) >= max_lines:
+            if p_idx + 1 < len(paragraphs) and any(p.strip() for p in paragraphs[p_idx + 1 :]):
+                truncated = True
+            if w_idx + 1 < len(words):
+                truncated = True
             break
 
-    # Ellipsize last line if input overflowed
-    joined_len = sum(len(ln) for ln in lines)
-    orig_len = len(" ".join(text.split()))
-    if lines and len(lines) == max_lines and orig_len > joined_len + max_lines:
-        last = lines[-1]
-        while len(last) > 3 and _measure_text(dummy, last + "…", font)[0] > max_width_px:
-            last = last[:-1].rstrip()
-        if not last.endswith("…"):
-            lines[-1] = last.rstrip(" .,;:") + "…"
+    if lines and truncated and not lines[-1].endswith("…"):
+        last = lines[-1].rstrip(" .,;:")
+        lines[-1] = _truncate_prefix_binary(last, font, max_width_px, "…")
+        if not lines[-1].endswith("…"):
+            lines[-1] = (last + "…") if last else "…"
     return lines[:max_lines]
 
 
@@ -178,21 +199,6 @@ def _rounded_rect_mask(size: Tuple[int, int], box: Tuple[float, float, float, fl
     d = ImageDraw.Draw(mask)
     d.rounded_rectangle(box, radius=radius, fill=255)
     return mask
-
-
-def _add_drop_shadow(
-    size: Tuple[int, int],
-    box: Tuple[int, int, int, int],
-    radius: float,
-    blur: float,
-    offset_y: float,
-    color: RGBA,
-) -> Image.Image:
-    layer = Image.new("RGBA", size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    x0, y0, x1, y1 = box
-    d.rounded_rectangle((x0, y0 + offset_y, x1, y1 + offset_y), radius=radius, fill=color)
-    return layer.filter(ImageFilter.GaussianBlur(radius=blur))
 
 
 def _vertical_gradient(width: int, height: int, top: RGBA, bottom: RGBA) -> Image.Image:
@@ -240,19 +246,21 @@ def _cached_bubble_backdrop(
     accent: RGB,
     active: bool,
     scale_q: int,
+    theme_ver: int,
 ) -> Image.Image:
+    del theme_ver
     s = scale_q / 100.0
     x0, y0 = shadow_pad, shadow_pad
     x1, y1 = w - shadow_pad, h - shadow_pad
     canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     canvas.alpha_composite(
-        _fast_shadow_layer((w, h), (x0, y0, x1, y1), radius, 7.5 * s, 3.5 * s, (2, 6, 18, 172))
+        _fast_shadow_layer((w, h), (x0, y0, x1, y1), radius, 7.5 * s, 3.5 * s, DIVE_THEME.shadow_color)
     )
     canvas.alpha_composite(
         _fast_shadow_layer((w, h), (x0, y0, x1, y1), radius, 5.0 * s, 0.0, rgba(accent, 52 if active else 28))
     )
     mask = _rounded_rect_mask((w, h), (x0, y0, x1, y1), radius)
-    fill_grad = _vertical_gradient(w, h, (17, 24, 42, 240), (10, 14, 26, 236))
+    fill_grad = _vertical_gradient(w, h, DIVE_THEME.glass_bg_elevated, DIVE_THEME.glass_bg)
     card = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     card.paste(fill_grad, (0, 0), mask)
 
@@ -267,15 +275,17 @@ def _cached_bubble_backdrop(
     canvas.alpha_composite(card)
 
     d = ImageDraw.Draw(canvas)
+    border_col = accent if active else DIVE_THEME.glass_border[:3]
+    border_alpha = DIVE_THEME.chip_border_alpha if active else DIVE_THEME.glass_border[3]
     d.rounded_rectangle(
         (x0, y0, x1, y1),
         radius=radius,
-        outline=rgba(accent, 148 if active else 96),
+        outline=rgba(border_col, border_alpha),
         width=max(1, int(round(1.2 * s))),
     )
     d.line(
         (x0 + radius, y0 + s_px(1, s), x1 - radius, y0 + s_px(1, s)),
-        fill=(255, 255, 255, 52),
+        fill=DIVE_THEME.glass_highlight_top,
         width=max(1, int(round(0.9 * s))),
     )
     return canvas
@@ -294,18 +304,20 @@ def _cached_hud_backdrop(
     border_rgb: RGB,
     border_alpha: int,
     scale_q: int,
+    theme_ver: int,
 ) -> Image.Image:
+    del theme_ver
     s = scale_q / 100.0
     pill_r = (by1 - by0) * 0.5
     canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     canvas.alpha_composite(
-        _fast_shadow_layer((w, h), (bx0, by0, bx1, by1), pill_r, 8.5 * s, 4.0 * s, (2, 6, 18, 165))
+        _fast_shadow_layer((w, h), (bx0, by0, bx1, by1), pill_r, 8.5 * s, 4.0 * s, DIVE_THEME.shadow_color)
     )
     canvas.alpha_composite(
         _fast_shadow_layer((w, h), (bx0, by0, bx1, by1), pill_r, 6.0 * s, 0.0, rgba(aura_rgb, aura_alpha))
     )
     mask = _rounded_rect_mask((w, h), (bx0, by0, bx1, by1), pill_r)
-    fill_grad = _vertical_gradient(w, h, (18, 25, 44, 242), (10, 14, 26, 240))
+    fill_grad = _vertical_gradient(w, h, DIVE_THEME.glass_bg_elevated, DIVE_THEME.glass_bg)
     bar = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     bar.paste(fill_grad, (0, 0), mask)
     canvas.alpha_composite(bar)
@@ -319,7 +331,7 @@ def _cached_hud_backdrop(
     )
     d.line(
         (bx0 + pill_r, by0 + max(1, int(round(1.2 * s))), bx1 - pill_r, by0 + max(1, int(round(1.2 * s)))),
-        fill=(255, 255, 255, 50),
+        fill=DIVE_THEME.glass_highlight_top,
         width=max(1, int(round(0.9 * s))),
     )
     return canvas
@@ -394,9 +406,9 @@ class CursorSpriteRenderer:
             self.size += 1
         # Hotspot (tip of arrow) relative to top-left of sprite
         self.hotspot = (self.size // 2, self.size // 2)
+        self._theme_version = get_theme_version()
         self._base_arrow = self._build_arrow_sprite()
-        self._glow_cache: dict[Tuple[RGB, int], Image.Image] = {}
-        self._hotspot_dot_cache: dict[RGB, Image.Image] = {}
+        self._glow_cache: OrderedDict[Tuple[RGB, int], Image.Image] = OrderedDict()
 
     def _arrow_polygon(self, ox: float, oy: float, s: float) -> List[Tuple[float, float]]:
         # Sleek modern AgyDive/Figma-inspired asymmetric arrow with crisp waist
@@ -456,7 +468,7 @@ class CursorSpriteRenderer:
         )
         bd.line(
             [pts[0], pts[-1]],
-            fill=(186, 230, 253, 225),
+            fill=DIVE_THEME.cursor_stroke_inner,
             width=max(1, int(round(0.95 * s))),
         )
         canvas.alpha_composite(bevel)
@@ -467,6 +479,7 @@ class CursorSpriteRenderer:
         key = (color, strength_bucket)
         cached = self._glow_cache.get(key)
         if cached is not None:
+            self._glow_cache.move_to_end(key)
             return cached
         W = self.size
         hx, hy = self.hotspot
@@ -480,10 +493,17 @@ class CursorSpriteRenderer:
         d.ellipse((bx - rb, by - rb, bx + rb, by + rb), fill=rgba(color, int(95 * strength)))
         glow = glow.filter(ImageFilter.GaussianBlur(radius=9.0 * self.scale))
         self._glow_cache[key] = glow
+        if len(self._glow_cache) > 32:
+            self._glow_cache.popitem(last=False)
         return glow
 
     def render(self, state: CursorState, t: float) -> Image.Image:
         """Render one animated cursor frame for `state` at time `t` seconds."""
+        tv = get_theme_version()
+        if tv != self._theme_version:
+            self._theme_version = tv
+            self._base_arrow = self._build_arrow_sprite()
+            self._glow_cache.clear()
         primary = STATE_COLORS.get(state, DIVE_THEME.sky)
         secondary = STATE_SECONDARY_COLORS.get(state, DIVE_THEME.indigo)
         if state == CursorState.THINKING:
@@ -588,8 +608,6 @@ def render_bubble(
     max_w = s_px(max_width_logical, s)
     min_w = s_px(116, s)
 
-    dummy = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
-
     actor_badge_str = ""
     actor_rgb: RGB | None = None
     if actor or chain_label:
@@ -613,17 +631,17 @@ def render_bubble(
     dot_r = 3.2 * s
     dot_lead_w = int(round(dot_r * 2 + 5.5 * s)) if status_str else 0
     lat_icon_w = s_px(11.0, s) if latency_str else 0
-    lat_tw = _measure_text(dummy, latency_str, font_status)[0] if latency_str else 0
+    lat_tw = _measure_text(None, latency_str, font_status)[0] if latency_str else 0
     lat_gap_w = s_px(9, s) if (status_str and latency_str) else 0
     lat_total_w = (lat_gap_w + lat_icon_w + lat_tw) if latency_str else 0
 
     chip_w = 0
     chip_h = s_px(17, s)
     if action_key:
-        tw, _ = _measure_text(dummy, action_key, font_chip)
+        tw, _ = _measure_text(None, action_key, font_chip)
         chip_w = tw + s_px(13, s)
 
-    status_tw = _measure_text(dummy, status_str, font_status)[0] if status_str else 0
+    status_tw = _measure_text(None, status_str, font_status)[0] if status_str else 0
     status_total_w = (dot_lead_w + status_tw) if status_str else 0
     header_gap = s_px(10, s) if ((status_total_w or lat_total_w) and chip_w) else 0
     header_content_w = int(math.ceil(status_total_w + lat_total_w + header_gap + chip_w))
@@ -634,7 +652,7 @@ def render_bubble(
     line_h = s_px(18.5, s)
     max_line_w = 0
     for idx, ln in enumerate(lines):
-        lw, _ = _measure_text(dummy, ln, font_body)
+        lw, _ = _measure_text(None, ln, font_body)
         if streaming and idx == len(lines) - 1:
             lw += s_px(8, s)
         max_line_w = max(max_line_w, lw)
@@ -652,7 +670,7 @@ def render_bubble(
     # Hard-fit header status text strictly inside remaining budget so it NEVER overlaps latency or chip!
     if status_str:
         avail_status_w = int((card_w - pad_x * 2) - dot_lead_w - lat_total_w - header_gap - chip_w)
-        status_str = _fit_bubble_header_status(dummy, actor_badge_str, raw_status, font_status, max(0, avail_status_w))
+        status_str = _fit_bubble_header_status(None, actor_badge_str, raw_status, font_status, max(0, avail_status_w))
         if not status_str:
             lat_gap_w = 0
             lat_total_w = (lat_icon_w + lat_tw) if latency_str else 0
@@ -664,11 +682,11 @@ def render_bubble(
     W = card_w + shadow_pad * 2
     H = card_h + shadow_pad * 2
     x0, y0 = shadow_pad, shadow_pad
-    x1, y1 = x0 + card_w, y0 + card_h
+    x1 = x0 + card_w
     radius = s_px(13, s)
 
     canvas = _cached_bubble_backdrop(
-        W, H, shadow_pad, radius, accent, state != CursorState.IDLE, int(round(s * 100))
+        W, H, shadow_pad, radius, accent, state != CursorState.IDLE, int(round(s * 100)), get_theme_version()
     ).copy()
     draw = ImageDraw.Draw(canvas)
 
@@ -737,60 +755,6 @@ def render_bubble(
             )
 
     return canvas
-
-
-def render_click_ripple(
-    progress: float,
-    *,
-    button: str = "left",
-    scale: float = 1.0,
-) -> Image.Image:
-    """Render an expanding dual-ring click ripple wave (progress in 0..1)."""
-    p = max(0.0, min(1.0, progress))
-    ease = 1.0 - (1.0 - p) ** 3
-    ss = 2
-    size_log = s_px(120, scale)
-    W = size_log * ss
-    c = W * 0.5
-    s = scale * ss
-
-    color = (
-        DIVE_THEME.violet
-        if button == "right"
-        else DIVE_THEME.emerald
-        if button == "middle"
-        else DIVE_THEME.cyan
-    )
-    img = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-
-    # Central crisp flash dot
-    if p < 0.55:
-        fa = int((1.0 - p / 0.55) ** 1.6 * 220)
-        fr = (4.0 + ease * 10.0) * s
-        d.ellipse((c - fr, c - fr, c + fr, c + fr), fill=rgba(lerp_rgb(color, (255, 255, 255), 0.55), fa))
-
-    # Primary outer wave
-    r1 = (8.0 + ease * 42.0) * s
-    a1 = int((1.0 - p) ** 1.45 * 245)
-    w1 = max(1, int(round((3.4 - 2.0 * p) * s)))
-    d.ellipse((c - r1, c - r1, c + r1, c + r1), outline=rgba(color, a1), width=w1)
-
-    # Secondary inner trailing wave
-    if p > 0.14:
-        p2 = (p - 0.14) / 0.86
-        ease2 = 1.0 - (1.0 - p2) ** 2.6
-        r2 = (6.0 + ease2 * 29.0) * s
-        a2 = int((1.0 - p2) ** 1.4 * 175)
-        w2 = max(1, int(round((2.4 - 1.4 * p2) * s)))
-        d.ellipse((c - r2, c - r2, c + r2, c + r2), outline=rgba(DIVE_THEME.indigo, a2), width=w2)
-
-    # Subtle glow blur pass on primary ring
-    glow = img.filter(ImageFilter.GaussianBlur(radius=3.5 * s))
-    out = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    out.alpha_composite(glow)
-    out.alpha_composite(img)
-    return out.resize((size_log, size_log), Image.Resampling.LANCZOS)
 
 
 def _eval_quad_bezier(
@@ -937,8 +901,10 @@ def render_annotations_and_effects(
             draw.rounded_rectangle(box, radius=radius, outline=rgba(col, int(alpha * 0.36)), width=cw + max(2, int(round(3.2 * s))))
         draw.rounded_rectangle(box, radius=radius, outline=rgba(lerp_rgb(col, (255, 255, 255), 0.36), alpha), width=cw)
 
-    # 1. Drag / glide trail
+    # 1. Drag / glide trail — bucketed contiguous polylines (joint="curve") avoid vertex beads & 3x overdraw.
     if len(trail) >= 2:
+        runs: List[Tuple[bool, int, List[Tuple[float, float]]]] = []
+        n_buckets = 6
         for i in range(1, len(trail)):
             p0, p1 = trail[i - 1], trail[i]
             max_age = TRAIL_TTL_DRAG_S if p1.dragging else TRAIL_TTL_GLIDE_S
@@ -946,11 +912,30 @@ def render_annotations_and_effects(
             if age >= max_age:
                 continue
             life = max(0.0, 1.0 - age / max_age)
-            col = DIVE_THEME.violet if p1.dragging else DIVE_THEME.cyan
-            base_w = 5.2 if p1.dragging else 3.2
-            lw = max(1.0, base_w * (0.30 + 0.70 * life) * s)
-            alpha = int((life ** 1.15) * (210 if p1.dragging else 175))
-            _glow_line([(lx(p0.x), ly(p0.y)), (lx(p1.x), ly(p1.y))], col, alpha, lw, joint="none")
+            bucket = max(0, min(n_buckets - 1, int(life * n_buckets)))
+            pt0 = (lx(p0.x), ly(p0.y))
+            pt1 = (lx(p1.x), ly(p1.y))
+            # Skip sub-pixel jitter segments to reduce polyline vertex count
+            if runs and runs[-1][0] == p1.dragging and runs[-1][1] == bucket:
+                prev_pt = runs[-1][2][-1]
+                if (pt1[0] - prev_pt[0]) ** 2 + (pt1[1] - prev_pt[1]) ** 2 >= 2.25 or i == len(trail) - 1:
+                    runs[-1][2].append(pt1)
+            else:
+                runs.append((p1.dragging, bucket, [pt0, pt1]))
+
+        for is_drag, bucket, pts in runs:
+            if len(pts) < 2:
+                continue
+            life_mid = (bucket + 0.5) / n_buckets
+            col = DIVE_THEME.violet if is_drag else DIVE_THEME.cyan
+            base_w = 5.2 if is_drag else 3.2
+            lw = max(1.0, base_w * (0.30 + 0.70 * life_mid) * s)
+            alpha = int((life_mid ** 1.15) * (210 if is_drag else 175))
+            if bucket >= 2:
+                _glow_line(pts, col, alpha, lw, joint="curve")
+            else:
+                # Faint tail uses 1 crisp pass to cut fill-rate overhead
+                draw.line(pts, fill=rgba(col, alpha), width=max(1, int(round(lw))), joint="curve")
 
     # 2. Annotations (ring / rounded highlight + curved pointer arrow + label pill)
     font_lbl = load_font("semibold", int(round(12.0 * s)))
@@ -1013,7 +998,13 @@ def render_annotations_and_effects(
             dx = cx - sx
             dy = cy - sy
             dist = math.hypot(dx, dy)
-            if dist > max(rw, rh) * 0.5 + 32.0 * scale:
+            if ann.shape == "ring":
+                near_dist = dist - max(rw, rh) * 0.5
+            else:
+                nx_pt = max(rx0, min(rx1, sx))
+                ny_pt = max(ry0, min(ry1, sy))
+                near_dist = math.hypot(sx - nx_pt, sy - ny_pt)
+            if near_dist > 32.0 * scale and dist > 1.0:
                 ux, uy = dx / dist, dy / dist
                 if ann.shape == "ring":
                     edge_dist = max(rw, rh) * 0.5 + 10.0 * scale
@@ -1060,7 +1051,7 @@ def render_annotations_and_effects(
             tw, _ = _measure_text(draw, ann.label, font_lbl)
             pw = tw + s_px(20, s)
             ph = s_px(24, s)
-            place_below = (ry0 - by0) < s_px(44, scale)
+            place_below = (ry0 - screen_bounds[1]) < s_px(44, scale)
             py_top = ly(ry1 + 12 * scale) if place_below else ly(ry0 - 12 * scale) - ph
             px_left = max(4 * s, min(w - pw - 4 * s, lx(cx) - pw * 0.5))
             py_top = max(4 * s, min(h - ph - 4 * s, py_top))
@@ -1142,7 +1133,6 @@ def render_hud_bar(
     scale: float = 1.0,
     mode: OverlayMode = OverlayMode.AUTO,
     actor: str = "agydive",
-    actor_label: str | None = None,
     silent: bool = False,
     chain_label: str | None = None,
     input_text: str = "",
@@ -1166,11 +1156,10 @@ def render_hud_bar(
     badge_text, actor_rgb = resolve_actor_style(
         actor,
         silent=silent,
-        chain_label=chain_label or actor_label,
+        chain_label=chain_label,
     )
     font_badge = load_font("bold", int(round(9.8 * s)))
-    _dummy = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
-    badge_tw, _ = _measure_text(_dummy, badge_text, font_badge)
+    badge_tw, _ = _measure_text(None, badge_text, font_badge)
     badge_w = max(s_px(64, s), min(s_px(252, s), badge_tw + s_px(24, s)))
 
     font_mode = load_font("bold", int(round(10.2 * s)))
@@ -1184,7 +1173,7 @@ def render_hud_bar(
     sil_w = s_px(28, s)
     stop_w = s_px(56, s)
     meta_text_pre = f"{model_label} • {int(latency_ms)} ms" if latency_ms is not None else f"{model_label}"
-    meta_tw_pre, _ = _measure_text(_dummy, meta_text_pre, font_meta)
+    meta_tw_pre, _ = _measure_text(None, meta_text_pre, font_meta)
     min_input_w = s_px(120, s)
     left_fixed_w = s_px(28, s) + badge_w + s_px(6, s) + mp_w + s_px(6, s) + mic_w + s_px(5, s) + sil_w + s_px(7, s)
     right_fixed_w = s_px(12, s) + meta_tw_pre + s_px(9, s) + s_px(9, s) + stop_w + s_px(8, s)
@@ -1209,17 +1198,19 @@ def render_hud_bar(
     border_alpha = 195 if (input_focused or mic_active) else 140
 
     canvas = _cached_hud_backdrop(
-        W, H, bx0, by0, bx1, by1, aura_rgb, aura_alpha, border_col, border_alpha, int(round(s * 100))
+        W, H, bx0, by0, bx1, by1, aura_rgb, aura_alpha, border_col, border_alpha, int(round(s * 100)), get_theme_version()
     ).copy()
     d = ImageDraw.Draw(canvas)
 
     # Optional User Override toast floating gracefully above the pill
     if override_toast and override_alpha > 0.02:
         font_toast = load_font("semibold", int(round(11.0 * s)))
-        ttw, _ = _measure_text(d, override_toast, font_toast)
-        tw = ttw + s_px(28, s)
+        max_toast_text_w = max(s_px(80, s), (W - 2 * shadow_pad) - s_px(30, s))
+        shown_toast = _truncate_prefix_binary(override_toast, font_toast, max_toast_text_w, "…")
+        ttw, _ = _measure_text(d, shown_toast, font_toast)
+        tw = min(W - 2 * shadow_pad, ttw + s_px(28, s))
         th = s_px(24, s)
-        tx0 = (W - tw) * 0.5
+        tx0 = max(shadow_pad, (W - tw) * 0.5)
         ty0 = by0 - th - s_px(8, s)
         a = max(0.0, min(1.0, override_alpha))
         d.rounded_rectangle(
@@ -1238,7 +1229,7 @@ def render_hud_bar(
         dx = tx0 + s_px(11, s)
         dmy = ty0 + th * 0.5
         d.ellipse((dx - dot_r, dmy - dot_r, dx + dot_r, dmy + dot_r), fill=rgba(DIVE_THEME.amber, int(255 * a)))
-        d.text((tx0 + s_px(19, s), dmy), override_toast, font=font_toast, fill=rgba((254, 243, 199), int(255 * a)), anchor="lm")
+        d.text((tx0 + s_px(19, s), dmy), shown_toast, font=font_toast, fill=rgba((254, 243, 199), int(255 * a)), anchor="lm")
 
     # 1. Grip handle (drag zone)
     gx = bx0 + s_px(13, s)
@@ -1402,17 +1393,38 @@ def render_hud_bar(
     visible_w = (inp_rect[2] - inp_rect[0]) - text_pad_x * 2
     tx = inp_rect[0] + text_pad_x
     if input_text:
-        shown = input_text
         cpos = max(0, min(len(input_text), caret_pos))
-        prefix = input_text[:cpos]
-        while shown and _measure_text(d, shown, font_input)[0] > visible_w:
-            if _measure_text(d, prefix, font_input)[0] > visible_w - s_px(8, s) and len(prefix) > 0:
-                shown = shown[1:]
-                prefix = prefix[1:]
+        # O(log N) caret-centered windowing via font.getlength() (never stalls on huge pastes).
+        if _text_width(input_text, font_input) <= visible_w:
+            shown = input_text
+            prefix = input_text[:cpos]
+        else:
+            caret_budget = max(0.0, visible_w - s_px(8, s))
+            if _text_width(input_text[:cpos], font_input) <= caret_budget:
+                start_idx = 0
             else:
-                shown = shown[:-1]
+                lo, hi = 0, cpos
+                start_idx = cpos
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    if _text_width(input_text[mid:cpos], font_input) <= caret_budget:
+                        start_idx = mid
+                        hi = mid - 1
+                    else:
+                        lo = mid + 1
+            lo, hi = cpos, len(input_text)
+            end_idx = cpos
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if _text_width(input_text[start_idx:mid], font_input) <= visible_w:
+                    end_idx = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            shown = input_text[start_idx:end_idx]
+            prefix = input_text[start_idx:cpos]
         if select_all and input_focused:
-            sw, _ = _measure_text(d, shown, font_input)
+            sw = int(_text_width(shown, font_input))
             d.rounded_rectangle(
                 (tx - s_px(2, s), cy - 8.5 * s, tx + sw + s_px(2, s), cy + 8.5 * s),
                 radius=s_px(3, s),
@@ -1420,7 +1432,7 @@ def render_hud_bar(
             )
         d.text((tx, cy + 0.2 * s), shown, font=font_input, fill=DIVE_THEME.text_primary, anchor="lm")
         if input_focused and caret_on and not select_all:
-            pw, _ = _measure_text(d, prefix, font_input)
+            pw = _text_width(prefix, font_input)
             cx_caret = min(inp_rect[2] - text_pad_x + 2 * s, tx + pw + 1 * s)
             d.rectangle((cx_caret, cy - 8.2 * s, cx_caret + 1.8 * s, cy + 8.2 * s), fill=rgba(actor_rgb, 255))
     else:

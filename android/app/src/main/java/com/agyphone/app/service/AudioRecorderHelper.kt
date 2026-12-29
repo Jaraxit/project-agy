@@ -8,6 +8,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,6 +17,7 @@ import kotlin.math.sqrt
 
 class AudioRecorderHelper {
     companion object {
+        private const val TAG = "AudioRecorderHelper"
         private const val SAMPLE_RATE = 16000
         private const val FRAME_SAMPLES = 320 // 20 ms at 16 kHz
         private const val PRE_ROLL_FRAMES = 38 // ~760 ms pre-roll so soft initial consonants are NEVER clipped
@@ -77,7 +79,8 @@ class AudioRecorderHelper {
                     if (AcousticEchoCanceler.isAvailable()) {
                         aec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to enable AcousticEchoCanceler", e)
                 }
 
                 recorder.startRecording()
@@ -226,9 +229,21 @@ class AudioRecorderHelper {
                 mainHandler.post { onError(e.message ?: "Ошибка записи микрофона") }
             } finally {
                 isRunning = false
-                try { aec?.release() } catch (_: Exception) {}
-                try { recorder?.stop() } catch (_: Exception) {}
-                try { recorder?.release() } catch (_: Exception) {}
+                try {
+                    aec?.release()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to release AcousticEchoCanceler", e)
+                }
+                try {
+                    recorder?.stop()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to stop AudioRecord", e)
+                }
+                try {
+                    recorder?.release()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to release AudioRecord", e)
+                }
                 mainHandler.post { onLevel(0f) }
             }
         }, "AgyAudioRecorder").apply { start() }
@@ -251,7 +266,9 @@ class AudioRecorderHelper {
         if (t != null && t !== Thread.currentThread()) {
             try {
                 t.join(300)
-            } catch (_: Exception) {
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                Log.w(TAG, "Interrupted waiting for recorder thread", e)
             }
         }
     }

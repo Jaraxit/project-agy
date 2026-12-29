@@ -13,15 +13,16 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from core.ssl_utils import get_ssl_context
+from .scout_connectors import safe_xml_fromstring
 
 try:
     import psutil  # type: ignore
@@ -45,11 +46,26 @@ _IGNORE_PROC = {
 _SKIP_APP_PREFIXES = ("microsoft visual c++", "windows sdk", "update for ", "security update", "kb")
 
 
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+
+
+def is_reparse_or_symlink(entry: os.DirEntry[str]) -> bool:
+    """Return True for symlinks and Windows NTFS junctions/reparse points."""
+    try:
+        if entry.is_symlink():
+            return True
+        if hasattr(os.path, "isjunction") and os.path.isjunction(entry.path):
+            return True
+        st = entry.stat(follow_symlinks=False)
+        return bool(getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+    except OSError:
+        return True
+
+
 def _safe_redact(value: Any, limit: int = 160) -> str:
+    from .scout_reader import redact_text
     text = " ".join(str(value or "").split())
-    if re.search(r"(?i)парол|секрет|токен|\b(?:token|secret|password|api[_ -]?key|bearer|private key)\b|[A-Za-z0-9_=-]{36,}", text):
-        return "[redacted]"
-    return text[:limit]
+    return redact_text(text, limit=limit)
 
 
 def _extract_exe_path(raw: str) -> str:
@@ -84,7 +100,7 @@ def _dir_size_bounded(root: Path, *, max_files: int = 4000, max_depth: int = 4, 
                     if count >= max_files or (deadline and time.monotonic() > deadline):
                         return total, count, True
                     try:
-                        if entry.is_symlink():
+                        if is_reparse_or_symlink(entry):
                             continue
                         if entry.is_file(follow_symlinks=False):
                             total += entry.stat(follow_symlinks=False).st_size
@@ -254,29 +270,34 @@ def scan_storage_hotspots(*, home: Path | None = None, budget_seconds: float = 4
         })
     hotspots.sort(key=lambda x: x["sizeMb"], reverse=True)
 
-    # Large files (>250 MB) in Downloads / Desktop / Videos (top-level + 1 nested level, names only)
+    # Large files (>250 MB) in Downloads / Desktop / Videos (names only, top-level + 1 nested level)
     large_files: list[dict[str, Any]] = []
+    now_s = time.time()
     for folder in (base_home / "Downloads", base_home / "Desktop", base_home / "Videos"):
         if not folder.exists() or time.monotonic() > deadline:
             continue
-        for sub_depth, cur in ((0, folder),):
+        scan_stack: list[tuple[Path, int]] = [(folder, 0)]
+        while scan_stack and time.monotonic() <= deadline:
+            cur, sub_depth = scan_stack.pop()
             try:
                 with os.scandir(cur) as it:
                     for entry in it:
                         if time.monotonic() > deadline:
                             break
                         try:
-                            if entry.is_symlink():
+                            if is_reparse_or_symlink(entry):
                                 continue
                             if entry.is_file(follow_symlinks=False):
-                                sz = entry.stat(follow_symlinks=False).st_size
-                                if sz >= 250 * 1024 * 1024:
+                                st = entry.stat(follow_symlinks=False)
+                                if st.st_size >= 250 * 1024 * 1024:
                                     large_files.append({
                                         "name": _safe_redact(entry.name, 90),
                                         "folder": folder.name,
-                                        "sizeMb": _mb(sz),
-                                        "ageDays": int(max(0.0, (time.time() - entry.stat(follow_symlinks=False).st_mtime) / 86400)),
+                                        "sizeMb": _mb(st.st_size),
+                                        "ageDays": int(max(0.0, (now_s - st.st_mtime) / 86400)),
                                     })
+                            elif sub_depth < 1 and entry.is_dir(follow_symlinks=False):
+                                scan_stack.append((Path(entry.path), sub_depth + 1))
                         except OSError:
                             continue
             except OSError:
@@ -323,40 +344,54 @@ def inspect_directory_breakdown(
     deadline = time.monotonic() + max(0.8, budget_seconds)
     subfolders: list[dict[str, Any]] = []
     files: list[dict[str, Any]] = []
+    truncated = False
+    skipped_count = 0
     try:
         with os.scandir(target) as it:
-            for entry in it:
-                if time.monotonic() > deadline:
-                    break
-                try:
-                    if entry.is_symlink():
-                        continue
-                    if entry.is_dir(follow_symlinks=False):
-                        child_deadline = min(deadline, time.monotonic() + 2.5)
-                        b, n, trunc = _dir_size_bounded(
-                            Path(entry.path),
-                            max_files=max_files_per_child,
-                            max_depth=5,
-                            deadline=child_deadline,
-                        )
-                        if b >= 20 * 1024 * 1024:
-                            subfolders.append({
-                                "name": _safe_redact(entry.name, 70),
-                                "sizeMb": _mb(b),
-                                "sizeGb": round(b / (1024 ** 3), 2),
-                                "files": n,
-                                "truncated": trunc,
-                            })
-                    elif entry.is_file(follow_symlinks=False):
-                        st = entry.stat(follow_symlinks=False)
-                        if st.st_size >= 50 * 1024 * 1024:
-                            files.append({
-                                "name": _safe_redact(entry.name, 90),
-                                "sizeMb": _mb(st.st_size),
-                                "ageDays": int(max(0.0, (time.time() - st.st_mtime) / 86400)),
-                            })
-                except OSError:
-                    continue
+            entries = list(it)
+        dir_entries = [e for e in entries if not is_reparse_or_symlink(e) and e.is_dir(follow_symlinks=False)]
+        file_entries = [e for e in entries if not is_reparse_or_symlink(e) and e.is_file(follow_symlinks=False)]
+        now_s = time.time()
+        for entry in file_entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+                if st.st_size >= 50 * 1024 * 1024:
+                    files.append({
+                        "name": _safe_redact(entry.name, 90),
+                        "sizeMb": _mb(st.st_size),
+                        "ageDays": int(max(0.0, (now_s - st.st_mtime) / 86400)),
+                    })
+            except OSError:
+                continue
+        total_dirs = len(dir_entries)
+        for idx, entry in enumerate(dir_entries):
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0:
+                truncated = True
+                skipped_count = total_dirs - idx
+                break
+            try:
+                remaining_dirs = max(1, total_dirs - idx)
+                share = max(0.4, min(2.5, remaining_s / remaining_dirs))
+                child_deadline = min(deadline, time.monotonic() + share)
+                b, n, trunc = _dir_size_bounded(
+                    Path(entry.path),
+                    max_files=max_files_per_child,
+                    max_depth=5,
+                    deadline=child_deadline,
+                )
+                if trunc:
+                    truncated = True
+                if b >= 20 * 1024 * 1024:
+                    subfolders.append({
+                        "name": _safe_redact(entry.name, 70),
+                        "sizeMb": _mb(b),
+                        "sizeGb": round(b / (1024 ** 3), 2),
+                        "files": n,
+                        "truncated": trunc,
+                    })
+            except OSError:
+                continue
     except OSError as exc:
         return {"ok": False, "path": _safe_redact(str(target), 120), "error": type(exc).__name__}
 
@@ -367,7 +402,53 @@ def inspect_directory_breakdown(
         "path": _safe_redact(str(target), 120),
         "subfolders": subfolders[:max_subfolders],
         "largeFiles": files[:12],
+        "truncated": truncated,
+        "skippedCount": skipped_count,
     }
+
+
+def iter_uninstall_apps(*, include_system: bool = False) -> Iterable[dict[str, str]]:
+    """Shared read-only enumerator for Windows Uninstall registry entries."""
+    if winreg is None or sys.platform != "win32":
+        return
+    uninstall_roots = [
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM32"),
+    ]
+    for hive, subkey, scope in uninstall_roots:
+        try:
+            with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as root_key:
+                i = 0
+                while i < 1500:
+                    try:
+                        child_name = winreg.EnumKey(root_key, i)
+                    except OSError:
+                        break
+                    i += 1
+                    try:
+                        with winreg.OpenKey(root_key, child_name, 0, winreg.KEY_READ) as app_key:
+                            disp = _reg_str(app_key, "DisplayName")
+                            if not disp:
+                                continue
+                            sys_comp = _reg_str(app_key, "SystemComponent") == "1"
+                            if sys_comp and not include_system:
+                                continue
+                            yield {
+                                "scope": scope,
+                                "key": child_name,
+                                "name": disp,
+                                "version": _reg_str(app_key, "DisplayVersion"),
+                                "publisher": _reg_str(app_key, "Publisher"),
+                                "installLocation": _reg_str(app_key, "InstallLocation"),
+                                "displayIcon": _reg_str(app_key, "DisplayIcon"),
+                                "uninstallString": _reg_str(app_key, "UninstallString"),
+                                "systemComponent": "1" if sys_comp else "0",
+                            }
+                    except OSError:
+                        continue
+        except OSError:
+            continue
 
 
 def _reg_str(key: Any, name: str) -> str:
@@ -390,65 +471,45 @@ def scan_registry_and_startup() -> dict[str, Any]:
     if not out["supported"]:
         return out
 
-    uninstall_roots = [
-        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU"),
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM"),
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM32"),
-    ]
     seen_orphans: set[str] = set()
     app_names: list[str] = []
     seen_apps: set[str] = set()
-    for hive, subkey, scope in uninstall_roots:
-        try:
-            with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as root_key:
-                i = 0
-                while i < 1500:
-                    try:
-                        child_name = winreg.EnumKey(root_key, i)
-                    except OSError:
-                        break
-                    i += 1
-                    try:
-                        with winreg.OpenKey(root_key, child_name, 0, winreg.KEY_READ) as app_key:
-                            disp = _reg_str(app_key, "DisplayName")
-                            if not disp:
-                                continue
-                            low = disp.lower()
-                            if not any(low.startswith(p) for p in _SKIP_APP_PREFIXES) and low not in seen_apps:
-                                seen_apps.add(low)
-                                app_names.append(_safe_redact(disp, 64))
-                            if _reg_str(app_key, "SystemComponent") == "1":
-                                continue
-                            install_loc = os.path.expandvars(_reg_str(app_key, "InstallLocation")).strip().strip('"')
-                            icon_exe = _extract_exe_path(_reg_str(app_key, "DisplayIcon"))
-                            uninst_exe = _extract_exe_path(_reg_str(app_key, "UninstallString"))
-                            loc_missing = bool(install_loc and re.match(r"^[A-Za-z]:\\", install_loc) and not os.path.exists(install_loc))
-                            exe_missing = bool(
-                                uninst_exe
-                                and "msiexec" not in uninst_exe.lower()
-                                and "rundll32" not in uninst_exe.lower()
-                                and not os.path.exists(uninst_exe)
-                            )
-                            icon_missing = bool(icon_exe and not os.path.exists(icon_exe) and loc_missing)
-                            if (loc_missing and (exe_missing or icon_missing or not uninst_exe)) or exe_missing:
-                                sig = f"{scope}:{disp.lower()}"
-                                if sig not in seen_orphans:
-                                    seen_orphans.add(sig)
-                                    out["orphanedUninstall"].append({
-                                        "scope": scope,
-                                        "key": _safe_redact(child_name, 80),
-                                        "name": _safe_redact(disp, 80),
-                                        "version": _safe_redact(_reg_str(app_key, "DisplayVersion"), 24),
-                                        "reason": "missing_install_dir" if loc_missing else "missing_uninstaller",
-                                    })
-                    except OSError:
-                        continue
-        except OSError:
+    for app in iter_uninstall_apps(include_system=True):
+        disp = app["name"]
+        scope = app["scope"]
+        low = disp.lower()
+        if not any(low.startswith(p) for p in _SKIP_APP_PREFIXES) and low not in seen_apps:
+            seen_apps.add(low)
+            app_names.append(_safe_redact(disp, 64))
+        if app["systemComponent"] == "1":
             continue
+        install_loc = os.path.expandvars(app["installLocation"]).strip().strip('"')
+        icon_exe = _extract_exe_path(app["displayIcon"])
+        uninst_exe = _extract_exe_path(app["uninstallString"])
+        loc_missing = bool(install_loc and re.match(r"^[A-Za-z]:\\", install_loc) and not os.path.exists(install_loc))
+        exe_missing = bool(
+            uninst_exe
+            and "msiexec" not in uninst_exe.lower()
+            and "rundll32" not in uninst_exe.lower()
+            and not os.path.exists(uninst_exe)
+        )
+        icon_missing = bool(icon_exe and not os.path.exists(icon_exe) and loc_missing)
+        if (loc_missing and (exe_missing or icon_missing or not uninst_exe)) or exe_missing:
+            sig = f"{scope}:{disp.lower()}"
+            if sig not in seen_orphans:
+                seen_orphans.add(sig)
+                out["orphanedUninstall"].append({
+                    "scope": scope,
+                    "key": _safe_redact(app["key"], 80),
+                    "name": _safe_redact(disp, 80),
+                    "version": _safe_redact(app["version"], 24),
+                    "reason": "missing_install_dir" if loc_missing else "missing_uninstaller",
+                })
 
     run_roots = [
         (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "HKCU"),
         (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run", "HKLM"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "HKLM32"),
     ]
     for hive, subkey, scope in run_roots:
         try:
@@ -521,7 +582,7 @@ def scan_environment_signals(*, home: Path | None = None) -> dict[str, Any]:
 
 
 def _parse_rss_items(xml_bytes: bytes, limit: int = 4) -> list[dict[str, str]]:
-    root = ET.fromstring(xml_bytes)
+    root = safe_xml_fromstring(xml_bytes)
     items: list[dict[str, str]] = []
     for item in root.findall(".//item")[:limit]:
         title = (item.findtext("title") or "").strip()
@@ -542,6 +603,36 @@ def _parse_rss_items(xml_bytes: bytes, limit: int = 4) -> list[dict[str, str]]:
     return items
 
 
+def _resolve_news_locale(lang: str) -> tuple[str, str, str]:
+    raw = str(lang or "ru").strip().replace("_", "-")
+    parts = raw.split("-")
+    base = parts[0].lower() if parts else "ru"
+    region = parts[1].upper() if len(parts) > 1 and len(parts[1]) == 2 else ""
+    defaults = {
+        "ru": ("ru", "RU"),
+        "en": ("en-US", "US"),
+        "uk": ("uk", "UA"),
+        "de": ("de", "DE"),
+        "fr": ("fr", "FR"),
+        "es": ("es", "ES"),
+        "pl": ("pl", "PL"),
+        "it": ("it", "IT"),
+        "pt": ("pt-BR", "BR"),
+        "ja": ("ja", "JP"),
+        "zh": ("zh-CN", "CN"),
+    }
+    if base in defaults:
+        hl, gl = defaults[base]
+        if region:
+            gl = region
+            if "-" not in hl:
+                hl = f"{base}-{region}" if base == "en" else base
+    else:
+        gl = region or "US"
+        hl = f"{base}-{region}" if region else (base if len(base) == 2 else "en-US")
+    return hl, gl, f"{gl}:{hl.split('-')[0]}"
+
+
 def fetch_topic_updates(
     topics: Iterable[dict[str, Any]],
     *,
@@ -554,9 +645,7 @@ def fetch_topic_updates(
     approved = [t for t in topics if str(t.get("status") or "").lower() == "approved" and str(t.get("query") or t.get("name") or "").strip()]
     if not approved:
         return []
-    hl = "ru" if str(lang or "ru").lower().startswith("ru") else "en-US"
-    gl = "RU" if hl == "ru" else "US"
-    ceid = f"{gl}:{hl.split('-')[0]}"
+    hl, gl, ceid = _resolve_news_locale(lang)
     ssl_ctx = get_ssl_context()
     opener = urlopen_fn or urllib.request.urlopen
     results: list[dict[str, Any]] = []
@@ -566,10 +655,12 @@ def fetch_topic_updates(
             "https://news.google.com/rss/search?"
             + urllib.parse.urlencode({"q": query, "hl": hl, "gl": gl, "ceid": ceid})
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.4"})
+        req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.5"})
         try:
             with opener(req, timeout=10, context=ssl_ctx) as res:
-                raw = res.read(1_000_000)
+                raw = res.read(1_000_001)
+            if len(raw) > 1_000_000:
+                raise ValueError("RSS feed truncated (>1 MB)")
             items = _parse_rss_items(raw, limit=items_per_topic)
             results.append({
                 "topicId": str(topic.get("id") or ""),

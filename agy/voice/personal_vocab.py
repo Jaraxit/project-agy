@@ -11,22 +11,83 @@ Corrupt or missing JSON degrades gracefully to empty defaults without crashing v
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
 import re
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 DEFAULT_VOCAB_PATH = Path(__file__).resolve().parent.parent / "data" / "personal_vocab.json"
 
 _EDGE_PUNCT = " \t\r\n,.;:!?\"'«»„“”()[]{}"
 _WORD_CHAR_CLASS = r"a-zA-Zа-яА-ЯёЁ0-9"
+_WS_RE = re.compile(r"\s+")
+
+
+@lru_cache(maxsize=32)
+def _compile_correction_regex(keys_desc: tuple[str, ...]) -> re.Pattern[str]:
+    # Match longest phrases first; treat ё and е equivalently in pattern
+    alts = [re.escape(wk).replace("е", "[её]") for wk in keys_desc]
+    pat = rf"(?<![{_WORD_CHAR_CLASS}])(?:{'|'.join(alts)})(?![{_WORD_CHAR_CLASS}])"
+    return re.compile(pat, re.IGNORECASE)
+
+
+@contextmanager
+def _file_lock(path: Path, timeout_s: float = 5.0) -> Iterator[None]:
+    """Cross-process advisory sidecar lock (`<path>.lock`) around read-modify-replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    locked = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"0")
+            deadline = time.monotonic() + max(0.5, float(timeout_s))
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out waiting for vocab lock: {lock_path}")
+                    time.sleep(0.01)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+        yield
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _clean_term(value: str, *, max_len: int = 80) -> str:
-    cleaned = re.sub(r"\s+", " ", str(value or "").strip(_EDGE_PUNCT))
+    cleaned = _WS_RE.sub(" ", str(value or "").strip(_EDGE_PUNCT))
     if len(cleaned) > max_len:
         cleaned = cleaned[:max_len].strip()
     return cleaned
@@ -92,19 +153,14 @@ class PersonalVocab:
         if not lookup:
             self._corr_pattern = None
             return
-        # Match longest phrases first; treat ё and е equivalently in pattern
-        alts: list[str] = []
-        for wk in sorted(lookup.keys(), key=len, reverse=True):
-            esc = re.escape(wk).replace("е", "[её]")
-            alts.append(esc)
-        pat = rf"(?<![{_WORD_CHAR_CLASS}])(?:{'|'.join(alts)})(?![{_WORD_CHAR_CLASS}])"
-        self._corr_pattern = re.compile(pat, re.IGNORECASE)
+        keys_desc = tuple(sorted(lookup.keys(), key=len, reverse=True))
+        self._corr_pattern = _compile_correction_regex(keys_desc)
 
     def _load_locked(self, *, force: bool = False) -> None:
         try:
             st = self.path.stat()
             mtime_ns = int(st.st_mtime_ns)
-        except OSError:
+        except FileNotFoundError:
             if force or self._loaded_mtime_ns != 0:
                 self._hotwords = []
                 self._corrections = {}
@@ -112,6 +168,9 @@ class PersonalVocab:
                 self._loaded_mtime_ns = 0
                 self._rebuild_correction_regex_locked()
                 self._revision += 1
+            return
+        except OSError:
+            # Preserve existing in-memory vocab on transient stat()/sharing errors.
             return
 
         if not force and mtime_ns == self._loaded_mtime_ns:
@@ -162,8 +221,11 @@ class PersonalVocab:
     def _maybe_reload_locked(self) -> None:
         try:
             cur_mtime = int(self.path.stat().st_mtime_ns)
-        except OSError:
+        except FileNotFoundError:
             cur_mtime = 0
+        except OSError:
+            # Preserve existing in-memory vocab on transient IO errors.
+            return
         if cur_mtime != self._loaded_mtime_ns:
             self._load_locked(force=False)
 
@@ -204,27 +266,29 @@ class PersonalVocab:
         cleaned = _clean_term(word)
         key = _norm_key(cleaned)
         with self._lock:
-            self._maybe_reload_locked()
-            if len(cleaned) < 2 or not key:
-                return {"ok": False, "changed": False, "error": "word_too_short", "vocab": self._snapshot_locked()}
-            existing = next((w for w in self._hotwords if _norm_key(w) == key), None)
-            if existing is not None:
-                return {"ok": True, "changed": False, "word": existing, "vocab": self._snapshot_locked()}
-            self._hotwords.append(cleaned)
-            self._save_locked()
-            return {"ok": True, "changed": True, "word": cleaned, "vocab": self._snapshot_locked()}
+            with _file_lock(self.path):
+                self._load_locked(force=True)
+                if len(cleaned) < 2 or not key:
+                    return {"ok": False, "changed": False, "error": "word_too_short", "vocab": self._snapshot_locked()}
+                existing = next((w for w in self._hotwords if _norm_key(w) == key), None)
+                if existing is not None:
+                    return {"ok": True, "changed": False, "word": existing, "vocab": self._snapshot_locked()}
+                self._hotwords.append(cleaned)
+                self._save_locked()
+                return {"ok": True, "changed": True, "word": cleaned, "vocab": self._snapshot_locked()}
 
     def remove_word(self, word: str) -> dict[str, Any]:
         cleaned = _clean_term(word)
         key = _norm_key(cleaned)
         with self._lock:
-            self._maybe_reload_locked()
-            before = len(self._hotwords)
-            self._hotwords = [w for w in self._hotwords if _norm_key(w) != key]
-            changed = len(self._hotwords) != before
-            if changed:
-                self._save_locked()
-            return {"ok": True, "changed": changed, "word": cleaned, "vocab": self._snapshot_locked()}
+            with _file_lock(self.path):
+                self._load_locked(force=True)
+                before = len(self._hotwords)
+                self._hotwords = [w for w in self._hotwords if _norm_key(w) != key]
+                changed = len(self._hotwords) != before
+                if changed:
+                    self._save_locked()
+                return {"ok": True, "changed": changed, "word": cleaned, "vocab": self._snapshot_locked()}
 
     def learn_correction(self, wrong: str, right: str) -> dict[str, Any]:
         wc = _clean_term(wrong)
@@ -232,73 +296,78 @@ class PersonalVocab:
         wk = _norm_key(wc)
         rk = _norm_key(rc)
         with self._lock:
-            self._maybe_reload_locked()
-            if len(wc) < 2 or len(rc) < 1 or not wk or not rk or wk == rk:
+            with _file_lock(self.path):
+                self._load_locked(force=True)
+                if len(wc) < 2 or len(rc) < 1 or not wk or not rk or wk == rk:
+                    return {
+                        "ok": False,
+                        "changed": False,
+                        "error": "invalid_correction",
+                        "vocab": self._snapshot_locked(),
+                    }
+                # Inspect prior case/ё-equivalent mapping before mutating keys
+                matching_keys = [existing_k for existing_k in self._corrections.keys() if _norm_key(existing_k) == wk]
+                prev_same = len(matching_keys) == 1 and matching_keys[0] == wc and self._corrections[wc] == rc
+                changed = not prev_same
+                for existing_k in matching_keys:
+                    if existing_k != wc:
+                        del self._corrections[existing_k]
+                self._corrections[wc] = rc
+                # Also boost target word in hotwords if not already present (helps Whisper emit it natively)
+                if len(rc) >= 2 and all(_norm_key(w) != rk for w in self._hotwords):
+                    self._hotwords.append(rc)
+                    changed = True
+                if changed:
+                    self._save_locked()
                 return {
-                    "ok": False,
-                    "changed": False,
-                    "error": "invalid_correction",
+                    "ok": True,
+                    "changed": changed,
+                    "wrong": wc,
+                    "right": rc,
                     "vocab": self._snapshot_locked(),
                 }
-            # Replace any case/ё-equivalent existing key cleanly
-            for existing_k in list(self._corrections.keys()):
-                if _norm_key(existing_k) == wk and existing_k != wc:
-                    del self._corrections[existing_k]
-            prev = self._corrections.get(wc)
-            changed = prev != rc
-            self._corrections[wc] = rc
-            # Also boost target word in hotwords if not already present (helps Whisper emit it natively)
-            if len(rc) >= 2 and all(_norm_key(w) != rk for w in self._hotwords):
-                self._hotwords.append(rc)
-                changed = True
-            if changed:
-                self._save_locked()
-            return {
-                "ok": True,
-                "changed": changed,
-                "wrong": wc,
-                "right": rc,
-                "vocab": self._snapshot_locked(),
-            }
 
     def remove_correction(self, wrong: str) -> dict[str, Any]:
         wc = _clean_term(wrong)
         wk = _norm_key(wc)
         with self._lock:
-            self._maybe_reload_locked()
-            removed = False
-            for k in list(self._corrections.keys()):
-                if _norm_key(k) == wk:
-                    del self._corrections[k]
-                    removed = True
-            if removed:
-                self._save_locked()
-            return {"ok": True, "changed": removed, "wrong": wc, "vocab": self._snapshot_locked()}
+            with _file_lock(self.path):
+                self._load_locked(force=True)
+                removed = False
+                for k in list(self._corrections.keys()):
+                    if _norm_key(k) == wk:
+                        del self._corrections[k]
+                        removed = True
+                if removed:
+                    self._save_locked()
+                return {"ok": True, "changed": removed, "wrong": wc, "vocab": self._snapshot_locked()}
 
     def add_wake_alias(self, alias: str) -> dict[str, Any]:
         cleaned = _clean_term(alias)
         key = _norm_key(cleaned)
         with self._lock:
-            self._maybe_reload_locked()
-            if len(cleaned) < 3 or not key:
-                return {"ok": False, "changed": False, "error": "alias_too_short", "vocab": self._snapshot_locked()}
-            if any(_norm_key(a) == key for a in self._wake_aliases):
-                return {"ok": True, "changed": False, "alias": cleaned, "vocab": self._snapshot_locked()}
-            self._wake_aliases.append(cleaned)
-            self._save_locked()
-            return {"ok": True, "changed": True, "alias": cleaned, "vocab": self._snapshot_locked()}
+            with _file_lock(self.path):
+                self._load_locked(force=True)
+                if len(cleaned) < 3 or not key:
+                    return {"ok": False, "changed": False, "error": "alias_too_short", "vocab": self._snapshot_locked()}
+                if any(_norm_key(a) == key for a in self._wake_aliases):
+                    return {"ok": True, "changed": False, "alias": cleaned, "vocab": self._snapshot_locked()}
+                self._wake_aliases.append(cleaned)
+                self._save_locked()
+                return {"ok": True, "changed": True, "alias": cleaned, "vocab": self._snapshot_locked()}
 
     def remove_wake_alias(self, alias: str) -> dict[str, Any]:
         cleaned = _clean_term(alias)
         key = _norm_key(cleaned)
         with self._lock:
-            self._maybe_reload_locked()
-            before = len(self._wake_aliases)
-            self._wake_aliases = [a for a in self._wake_aliases if _norm_key(a) != key]
-            changed = len(self._wake_aliases) != before
-            if changed:
-                self._save_locked()
-            return {"ok": True, "changed": changed, "alias": cleaned, "vocab": self._snapshot_locked()}
+            with _file_lock(self.path):
+                self._load_locked(force=True)
+                before = len(self._wake_aliases)
+                self._wake_aliases = [a for a in self._wake_aliases if _norm_key(a) != key]
+                changed = len(self._wake_aliases) != before
+                if changed:
+                    self._save_locked()
+                return {"ok": True, "changed": changed, "alias": cleaned, "vocab": self._snapshot_locked()}
 
     def apply_corrections(self, text: str) -> str:
         """Apply learned `wrong -> right` corrections in a single Unicode word-boundary pass."""
@@ -312,8 +381,14 @@ class PersonalVocab:
             return text
 
         def _repl(match: re.Match[str]) -> str:
-            key = match.group(0).lower().replace("ё", "е")
-            return lookup.get(key, match.group(0))
+            orig = match.group(0)
+            key = orig.lower().replace("ё", "е")
+            rep = lookup.get(key)
+            if rep is None:
+                return orig
+            if orig and orig[0].isupper() and rep and rep[0].islower():
+                return rep[0].upper() + rep[1:]
+            return rep
 
         return pat.sub(_repl, text)
 
@@ -366,7 +441,7 @@ _SINGLETONS: dict[str, PersonalVocab] = {}
 def get_personal_vocab(path: str | os.PathLike[str] | None = None) -> PersonalVocab:
     """Return the process-wide `PersonalVocab` singleton for `path` (default `data/personal_vocab.json`)."""
     resolved = str((Path(path).expanduser().resolve() if path is not None else DEFAULT_VOCAB_PATH))
-    key = resolved.lower()
+    key = os.path.normcase(resolved)
     with _SINGLETON_LOCK:
         inst = _SINGLETONS.get(key)
         if inst is None:

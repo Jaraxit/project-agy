@@ -71,6 +71,7 @@ import com.agyphone.app.R
 import com.agyphone.app.data.AppIconManager
 import com.agyphone.app.data.AppIconOption
 import com.agyphone.app.data.AppSettings
+import com.agyphone.app.data.CleartextPolicy
 import com.agyphone.app.data.ReadinessItem
 import com.agyphone.app.data.ReadinessLevel
 import com.agyphone.app.data.ServerRuntimeSettings
@@ -80,7 +81,6 @@ import com.agyphone.app.data.VoiceOption
 import com.agyphone.app.ui.theme.AgySignalRed
 import com.agyphone.app.ui.theme.AgyStormPurple
 import com.agyphone.app.ui.theme.AntigravityColor
-import com.agyphone.app.ui.theme.BgDark
 import com.agyphone.app.ui.theme.BorderSubtle
 import com.agyphone.app.ui.theme.CallGreen
 import com.agyphone.app.ui.theme.HangupRed
@@ -806,6 +806,7 @@ private suspend fun fetchAntigravityLimits(baseUrlRaw: String, token: String, fo
         if (base.isEmpty()) return@withContext AntigravityLimitsUi(ok = false, error = "no_host")
         try {
             val url = URL("$base/api/limits" + if (forceRefresh) "?refresh=1" else "")
+            CleartextPolicy.enforce(url.protocol, url.host)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 5000

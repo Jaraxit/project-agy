@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,8 @@ import tempfile
 from typing import Any
 
 from .events import Mode
+
+_log = logging.getLogger("project_agy.agydive.config")
 
 VALID_MODES: frozenset[str] = frozenset({"auto", "guide", "action", "pause"})
 
@@ -105,18 +108,11 @@ class AppConfig:
     hud_position: str = "bottom"
     bubble_fade_after_s: float = 5.0
 
-    # Voice (quiet-first default; None values defer to unified `voice` tuned defaults, e.g. end_silence=600 ms)
+    # Voice (quiet-first default; unified `voice` engine is managed externally by Project AGY)
     voice_enabled: bool = True
     tts_enabled: bool = False
     silent: bool = False
-    tts_backend: str = "auto"
-    stt_model: str | None = None
-    stt_device: str = "auto"
-    stt_language: str | None = None
-    voice_mode: str = "vad"
-    partial_interval_ms: float | None = None
-    end_silence_ms: float | None = None
-    energy_threshold: float | None = None
+    language: str = "ru"
 
     # Global hotkeys (non-conflicting with typing)
     hotkey_toggle: str = "ctrl+alt+space"
@@ -127,6 +123,7 @@ class AppConfig:
         if m not in VALID_MODES:
             raise ValueError(f"Unsupported mode: {self.mode!r} (expected one of {sorted(VALID_MODES)})")
         self.mode = m  # type: ignore[assignment]
+        self.language = "en" if str(self.language or "ru").strip().lower().startswith("en") else "ru"
         self.max_steps = max(1, min(32, int(self.max_steps)))
         self.continuous_max_steps = max(self.max_steps, min(200, int(self.continuous_max_steps)))
         self.watch_poll_interval_s = max(0.05, float(self.watch_poll_interval_s))
@@ -135,6 +132,8 @@ class AppConfig:
         self.session_rotate_turns = max(1, int(self.session_rotate_turns))
         self.session_max_images = max(1, int(self.session_max_images))
         self.scout_max_edge = max(320, int(self.scout_max_edge))
+        self.turbo_max_edge = max(320, int(self.turbo_max_edge))
+        self.turbo_quality = max(25, min(95, int(self.turbo_quality)))
         self.dense_max_edge = max(self.scout_max_edge, int(self.dense_max_edge))
         self.scout_quality = max(25, min(95, int(self.scout_quality)))
         self.dense_quality = max(25, min(95, int(self.dense_quality)))
@@ -183,7 +182,11 @@ def load_config(
     if config_path:
         p = Path(config_path)
         if p.is_file():
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                _log.warning("Failed to load AgyDive config %s: %s (using defaults)", p, exc)
+                raw = None
             if isinstance(raw, dict):
                 for k, v in raw.items():
                     if k in valid_names:
@@ -193,7 +196,6 @@ def load_config(
     env_map: dict[str, tuple[str, Any]] = {
         "AGY_DIVE_MODEL": ("model", str),
         "AGY_DIVE_MODE": ("mode", str),
-        "AGY_DIVE_STT_MODEL": ("stt_model", str),
         "AGY_DIVE_DIRECT_MODEL": ("direct_gemini_model", str),
         "AGY_DIVE_AGY_PATH": ("agy_path", str),
         "AGY_DIVE_TTS": ("tts_enabled", lambda s: s.strip().lower() in {"1", "true", "yes", "on"}),
@@ -204,7 +206,10 @@ def load_config(
     for env_name, (cfg_key, conv) in env_map.items():
         raw_val = os.environ.get(env_name)
         if raw_val is not None and raw_val.strip() != "":
-            data[cfg_key] = conv(raw_val)
+            try:
+                data[cfg_key] = conv(raw_val)
+            except (ValueError, TypeError) as exc:
+                _log.warning("Ignoring invalid env var %s=%r: %s", env_name, raw_val, exc)
 
     # 3. Explicit overrides (e.g. CLI flags)
     if overrides:

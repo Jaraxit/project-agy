@@ -20,6 +20,7 @@ import gc
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -52,10 +53,7 @@ from .audio_utils import (
 STT_GPU_LOCK = threading.Lock()
 AUDIO_IO_LOCK = threading.Lock()
 
-# Counter of currently active sounddevice.OutputStream playbacks (guarded by AUDIO_IO_LOCK).
-_ACTIVE_OUTPUT_STREAMS = 0
-
-
+# Counters of currently active sounddevice streams (guarded by AUDIO_IO_LOCK).
 _ACTIVE_OUTPUT_STREAMS = 0
 _ACTIVE_INPUT_STREAMS = 0
 
@@ -73,11 +71,6 @@ def register_output_stream_active(delta: int) -> int:
     global _ACTIVE_OUTPUT_STREAMS
     with AUDIO_IO_LOCK:
         _ACTIVE_OUTPUT_STREAMS = max(0, _ACTIVE_OUTPUT_STREAMS + delta)
-        return _ACTIVE_OUTPUT_STREAMS
-
-
-def active_output_stream_count() -> int:
-    with AUDIO_IO_LOCK:
         return _ACTIVE_OUTPUT_STREAMS
 
 
@@ -160,6 +153,7 @@ class EnergyVAD:
         self._voiced_frames: int = 0
         self._pre_roll: deque[np.ndarray] = deque(maxlen=self.pre_roll_frames)
         self._utterance: list[np.ndarray] = []
+        self._utt_rms: list[float] = []
         self._smoothed_level: float = 0.0
 
     def set_end_silence_ms(self, ms: float) -> None:
@@ -184,6 +178,7 @@ class EnergyVAD:
         self._voiced_frames = 0
         self._pre_roll.clear()
         self._utterance.clear()
+        self._utt_rms.clear()
 
     def get_current_audio(self) -> np.ndarray:
         if not self._utterance:
@@ -226,6 +221,7 @@ class EnergyVAD:
             return events
 
         self._utterance.append(f.copy())
+        self._utt_rms.append(rms)
         self._speech_frames_count += 1
         events.append(VADEvent("speech_frame", rms, level, thresh))
 
@@ -237,10 +233,26 @@ class EnergyVAD:
 
         reached_max = self._speech_frames_count >= self.max_utterance_frames
         reached_end = self._silence_count >= self.end_silence_frames
-        if reached_end or reached_max:
+        # Adapt noise floor upward slowly when sustained flat noise (fan/AC) keeps VAD locked open
+        flat_fan_lock = False
+        if self._speech_frames_count >= 167 and len(self._utt_rms) >= 167:
+            recent = self._utt_rms[-167:]
+            p10 = float(np.percentile(recent, 10))
+            p90 = float(np.percentile(recent, 90))
+            if p10 > 0.002 and (p90 / max(p10, 1e-6)) < 1.5:
+                flat_fan_lock = True
+                target_floor = float(np.percentile(recent, 30)) * 0.85
+                self.noise_floor = min(0.025, max(self.noise_floor, 0.90 * self.noise_floor + 0.10 * target_floor))
+        if reached_end or reached_max or flat_fan_lock:
+            if reached_max and self._utt_rms:
+                p10 = float(np.percentile(self._utt_rms, 10))
+                p90 = float(np.percentile(self._utt_rms, 90))
+                if p10 > 0.002 and (p90 / max(p10, 1e-6)) < 1.8:
+                    target_floor = float(np.percentile(self._utt_rms, 30)) * 0.85
+                    self.noise_floor = min(0.025, max(self.noise_floor, target_floor))
             audio = np.concatenate(self._utterance).astype(np.float32, copy=False)
             duration_s = audio.size / float(self.config.sample_rate)
-            valid = reached_max or self._voiced_frames >= self.min_speech_frames
+            valid = (not flat_fan_lock) and (reached_max or self._voiced_frames >= self.min_speech_frames)
             self.reset()
             if valid and duration_s >= (self.config.min_speech_ms / 1000.0):
                 events.append(VADEvent("speech_end", rms, level, thresh, audio, duration_s))
@@ -308,6 +320,7 @@ class SileroSpeechGate:
         self._lock = threading.Lock()
         self._load_ms: float = 0.0
         self._last_error: str = ""
+        self._fail_until: float = 0.0
 
     @property
     def is_ready(self) -> bool:
@@ -331,10 +344,13 @@ class SileroSpeechGate:
         with self._lock:
             if self._vad is not None:
                 return True
+            if time.monotonic() < self._fail_until:
+                return False
             self._last_error = ""
             path = discover_silero_vad_asset(self.models_dir)
             if not path:
                 self._last_error = "Silero VAD asset not found under models/vad/"
+                self._fail_until = time.monotonic() + 120.0
                 return False
             try:
                 import sherpa_onnx
@@ -354,9 +370,11 @@ class SileroSpeechGate:
                 self._vad = sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=35)
                 self._model_path = path
                 self._load_ms = (time.perf_counter() - t0) * 1000.0
+                self._fail_until = 0.0
                 return True
             except Exception as exc:
                 self._last_error = str(exc)
+                self._fail_until = time.monotonic() + 120.0
                 return False
 
     def contains_speech(self, audio_16k: np.ndarray) -> bool:
@@ -377,7 +395,10 @@ class SileroSpeechGate:
             return False
         # Scale only when speech-like crest factor is plausible (avoids amplifying flat hiss)
         if 0.003 <= peak < 0.12:
-            arr = np.clip(arr * min(0.35 / peak, 12.0), -1.0, 1.0).astype(np.float32)
+            rms = float(np.sqrt(np.mean(arr * arr)))
+            crest = peak / max(rms, 1e-6)
+            if crest >= 3.5:
+                arr = np.clip(arr * min(0.35 / peak, 12.0), -1.0, 1.0).astype(np.float32)
 
         win = 512
         # Add short trailing silence so pending speech segments flush cleanly
@@ -432,6 +453,7 @@ class AdaptiveSpeechDenoiser:
         self._lock = threading.Lock()
         self._load_ms: float = 0.0
         self._last_error: str = ""
+        self._fail_until: float = 0.0
 
     @property
     def is_ready(self) -> bool:
@@ -455,10 +477,13 @@ class AdaptiveSpeechDenoiser:
         with self._lock:
             if self._denoiser is not None:
                 return True
+            if time.monotonic() < self._fail_until:
+                return False
             self._last_error = ""
             path = discover_denoiser_asset(self.models_dir)
             if not path:
                 self._last_error = "GTCRN denoiser asset not found under models/denoiser/"
+                self._fail_until = time.monotonic() + 120.0
                 return False
             try:
                 import sherpa_onnx
@@ -473,9 +498,11 @@ class AdaptiveSpeechDenoiser:
                 self._denoiser = sherpa_onnx.OfflineSpeechDenoiser(cfg)
                 self._model_path = path
                 self._load_ms = (time.perf_counter() - t0) * 1000.0
+                self._fail_until = 0.0
                 return True
             except Exception as exc:
                 self._last_error = str(exc)
+                self._fail_until = time.monotonic() + 120.0
                 return False
 
     @staticmethod
@@ -664,6 +691,9 @@ class GigaAMStt:
 # ---------------------------------------------------------------------------
 
 
+_HAS_LATIN_OR_CYR_RE = re.compile(r"[a-zA-Zа-яА-ЯёЁ]")
+
+
 class WhisperTurboStt:
     """CUDA-accelerated faster-whisper engine (default large-v3 float16) with CPU fallback and GPU arbitration."""
 
@@ -710,6 +740,7 @@ class WhisperTurboStt:
 
         self._model: Any = None
         self._load_lock = threading.Lock()
+        self._load_gen: int = 0
         self._device_label: str = "unloaded"
         self._model_label: str = model
         self._loaded_alias: str = ""
@@ -721,10 +752,6 @@ class WhisperTurboStt:
     @property
     def is_ready(self) -> bool:
         return self._model is not None
-
-    @property
-    def is_cuda(self) -> bool:
-        return self._device_label.startswith("cuda")
 
     @property
     def last_error(self) -> str:
@@ -747,25 +774,36 @@ class WhisperTurboStt:
 
     def unload(self) -> None:
         """Release Whisper model & CUDA VRAM immediately (used by gaming mode)."""
+        old_model = None
         with self._load_lock:
+            self._load_gen += 1
             with self.gpu_lock:
                 if self._model is not None:
+                    old_model = self._model
                     self._model = None
                     self._device_label = "unloaded"
                     self._loaded_alias = ""
-                    gc.collect()
+        if old_model is not None:
+            del old_model
+            gc.collect()
 
     def load(self, *, model: str | None = None, warmup: bool = True) -> bool:
         target_model = (model or self.requested_model or "large-v3").strip()
         with self._load_lock:
             if self._model is not None and self._loaded_alias == target_model.lower():
                 return True
+            self._load_gen += 1
+            my_gen = self._load_gen
+            old_model = None
             if self._model is not None:
                 with self.gpu_lock:
+                    old_model = self._model
                     self._model = None
                     self._device_label = "unloaded"
                     self._loaded_alias = ""
-                    gc.collect()
+            if old_model is not None:
+                del old_model
+                gc.collect()
 
             self._last_error = ""
             add_nvidia_dll_dirs()
@@ -845,9 +883,17 @@ class WhisperTurboStt:
                     }
                     if dev == "cpu":
                         kwargs["cpu_threads"] = self.cpu_threads
+                    # Download/construct outside gpu_lock so concurrent STT/Phone callers never freeze.
+                    loaded = WhisperModel(model_src, **kwargs)
+                    load_ms = (time.perf_counter() - t0) * 1000.0
+                    warmup_ms = 0.0
+                    if self._load_gen != my_gen:
+                        del loaded
+                        return False
                     with self.gpu_lock:
-                        loaded = WhisperModel(model_src, **kwargs)
-                        self._load_ms = (time.perf_counter() - t0) * 1000.0
+                        if self._load_gen != my_gen:
+                            del loaded
+                            return False
                         if warmup:
                             tw = time.perf_counter()
                             dummy = np.zeros(self.sample_rate, dtype=np.float32)
@@ -860,12 +906,13 @@ class WhisperTurboStt:
                                 condition_on_previous_text=False,
                             )
                             list(segs)
-                            self._warmup_ms = (time.perf_counter() - tw) * 1000.0
+                            warmup_ms = (time.perf_counter() - tw) * 1000.0
                         self._model = loaded
                         self._device_label = f"{dev}/{ctype}"
                         self._model_label = display_name
                         self._loaded_alias = target_model.lower()
-                        self.requested_model = target_model
+                        self._load_ms = load_ms
+                        self._warmup_ms = warmup_ms
                     return True
                 except Exception as exc:
                     errors.append(f"{dev}/{ctype} ({display_name}): {exc}")
@@ -1017,9 +1064,10 @@ class WhisperTurboStt:
                 duration_s=duration_s,
                 unbiased=unbiased,
             )
-            # AgyPhone {ru, uk, en} auto-detect confidence fallback
+            # AgyPhone {ru, uk, en} auto-detect confidence fallback:
+            # skip redundant second decode when detected language is allowed and text has valid Latin/Cyrillic.
             if req_lang == "auto" and effective_lang == "auto":
-                if detected not in ALLOWED_AUTO_LANGS or prob < 0.45:
+                if detected not in ALLOWED_AUTO_LANGS or (prob < 0.45 and not _HAS_LATIN_OR_CYR_RE.search(text)):
                     fallback = "ru"
                     text, detected, prob, avg_lp, avg_nsp = self._run_transcribe(
                         normed,
@@ -1104,11 +1152,17 @@ class MicStreamer:
         self._stop_event = threading.Event()
         self._audio_queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=256)
         self._stream: Any = None
+        self._stream_registered: bool = False
         self._stream_lock = threading.Lock()
         self._stream_samplerate: int = sample_rate
         self._stream_channels: int = 1
         self._stream_hostapi: str = ""
         self._resampler: StreamingResampler | None = None
+        self._active_channel_mode: str = "both"  # "both" | "c0" | "c1"
+        self._dead_ch0_streak: int = 0
+        self._dead_ch1_streak: int = 0
+        self._live_ch0_streak: int = 0
+        self._live_ch1_streak: int = 0
         self._active_device_name: str = ""
         self._active_endpoint_id: str | None = None
         self._last_callback_monotonic: float = 0.0
@@ -1179,16 +1233,22 @@ class MicStreamer:
         with self._stream_lock:
             stream = self._stream
             self._stream = None
-        if stream is not None:
-            with AUDIO_IO_LOCK:
-                try:
-                    stream.stop()
-                except Exception:
-                    pass
-                try:
-                    stream.close()
-                except Exception:
-                    pass
+            was_registered = self._stream_registered
+            self._stream_registered = False
+        try:
+            if stream is not None:
+                with AUDIO_IO_LOCK:
+                    try:
+                        stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+        finally:
+            if was_registered:
+                register_input_stream_active(-1)
 
     def _resolve_open_candidates(self, sd: Any) -> list[tuple[int | str | None, str, str]]:
         """Return ordered (device, hostapi_name, device_name) candidates favoring WASAPI default."""
@@ -1224,76 +1284,126 @@ class MicStreamer:
     def _open_stream(self, *, reinit_pa: bool = False) -> bool:
         import sounddevice as sd
 
+        if self._stop_event.is_set():
+            return False
         self._close_stream()
         if reinit_pa:
-            # Wait briefly if TTS is mid-utterance before refreshing PortAudio device table
+            # Wait briefly if TTS/input stream is mid-utterance before refreshing PortAudio device table
             reinit_portaudio_if_idle(wait_s=1.2)
+        if self._stop_event.is_set():
+            return False
+
+        # Probe candidates & device metadata outside AUDIO_IO_LOCK so TTS barge-in is never stalled.
+        probe_plans: list[tuple[int | str | None, str, str, list[tuple[int, int]]]] = []
+        last_exc: Exception | None = None
+        for dev, hapi_name, cand_name in self._resolve_open_candidates(sd):
+            try:
+                info = sd.query_devices(dev, kind="input")
+                native_sr = int(round(info["default_samplerate"]))
+                max_ch = int(info.get("max_input_channels", 1))
+                prefer_native = "wasapi" in hapi_name.lower() or max_ch >= 2
+                open_plans: list[tuple[int, int]] = []
+                if prefer_native:
+                    native_ch = 2 if max_ch >= 2 else 1
+                    open_plans.append((native_sr, native_ch))
+                open_plans.append((self.sample_rate, 1))
+                open_plans.append((native_sr, 1))
+                dedup: list[tuple[int, int]] = []
+                seen_plans: set[tuple[int, int]] = set()
+                for try_sr, try_ch in open_plans:
+                    if try_sr > 0 and (try_sr, try_ch) not in seen_plans:
+                        seen_plans.add((try_sr, try_ch))
+                        dedup.append((try_sr, try_ch))
+                if dedup:
+                    probe_plans.append((dev, hapi_name, cand_name or str(info.get("name", "")), dedup))
+            except Exception as exc_dev:
+                last_exc = exc_dev
 
         stream = None
+        stream_registered = False
         chosen_sr = self.sample_rate
         chosen_ch = 1
         chosen_hapi = ""
         dev_name = ""
-        last_exc: Exception | None = None
 
-        with AUDIO_IO_LOCK:
-            for dev, hapi_name, cand_name in self._resolve_open_candidates(sd):
+        for dev, hapi_name, cand_name, dedup in probe_plans:
+            if self._stop_event.is_set():
+                return False
+            for try_sr, try_ch in dedup:
+                if self._stop_event.is_set():
+                    return False
+                block = max(1, int(round(try_sr * self.frame_ms / 1000.0)))
+                s = None
+                cand_reg = False
                 try:
-                    info = sd.query_devices(dev, kind="input")
-                    native_sr = int(round(info["default_samplerate"]))
-                    max_ch = int(info.get("max_input_channels", 1))
-                    # Open WASAPI/mic-array at native rate & up to 2ch so we avoid MME 16k resampling
-                    # and gain +3 dB SNR by averaging stereo mic array channels cleanly!
-                    prefer_native = "wasapi" in hapi_name.lower() or max_ch >= 2
-                    open_plans: list[tuple[int, int]] = []
-                    if prefer_native:
-                        native_ch = 2 if max_ch >= 2 else 1
-                        open_plans.append((native_sr, native_ch))
-                    open_plans.append((self.sample_rate, 1))
-                    open_plans.append((native_sr, 1))
-
-                    seen_plans: set[tuple[int, int]] = set()
-                    for try_sr, try_ch in open_plans:
-                        if (try_sr, try_ch) in seen_plans or try_sr <= 0:
-                            continue
-                        seen_plans.add((try_sr, try_ch))
-                        block = max(1, int(round(try_sr * self.frame_ms / 1000.0)))
-                        try:
-                            s = sd.InputStream(
-                                samplerate=try_sr,
-                                channels=try_ch,
-                                dtype="float32",
-                                blocksize=block,
-                                device=dev,
-                                callback=self._audio_callback,
-                            )
-                            # Configure sample rate & resampler BEFORE starting callback thread!
-                            self._stream_samplerate = try_sr
-                            self._stream_channels = try_ch
-                            self._stream_hostapi = hapi_name
-                            self._resampler = (
-                                StreamingResampler(try_sr, self.sample_rate)
-                                if try_sr != self.sample_rate
-                                else None
-                            )
-                            while True:
-                                try:
-                                    self._audio_queue.get_nowait()
-                                except queue.Empty:
-                                    break
-                            s.start()
-                            stream = s
-                            chosen_sr = try_sr
-                            chosen_ch = try_ch
-                            chosen_hapi = hapi_name
-                            dev_name = cand_name or str(info.get("name", ""))
-                            break
-                        except Exception as exc_plan:
-                            last_exc = exc_plan
-                    if stream is not None:
-                        break
-                except Exception as exc_dev:
-                    last_exc = exc_dev
+                    # Register active input stream BEFORE creating/starting so PortAudio reinit never races it.
+                    register_input_stream_active(1)
+                    cand_reg = True
+                    with AUDIO_IO_LOCK:
+                        if self._stop_event.is_set():
+                            raise RuntimeError("stopped")
+                        s = sd.InputStream(
+                            samplerate=try_sr,
+                            channels=try_ch,
+                            dtype="float32",
+                            blocksize=block,
+                            device=dev,
+                            callback=self._audio_callback,
+                        )
+                    if self._stop_event.is_set():
+                        raise RuntimeError("stopped")
+                    new_resampler = (
+                        StreamingResampler(try_sr, self.sample_rate)
+                        if try_sr != self.sample_rate
+                        else None
+                    )
+                    # Swap resampler/sample_rate atomically at queue boundary before starting callback thread.
+                    with self._stream_lock:
+                        while True:
+                            try:
+                                self._audio_queue.get_nowait()
+                            except queue.Empty:
+                                break
+                        self._stream_samplerate = try_sr
+                        self._stream_channels = try_ch
+                        self._stream_hostapi = hapi_name
+                        self._resampler = new_resampler
+                        self._active_channel_mode = "both"
+                        self._dead_ch0_streak = 0
+                        self._dead_ch1_streak = 0
+                        self._live_ch0_streak = 0
+                        self._live_ch1_streak = 0
+                    s.start()
+                    if self._stop_event.is_set():
+                        raise RuntimeError("stopped")
+                    stream = s
+                    stream_registered = cand_reg
+                    cand_reg = False
+                    s = None
+                    chosen_sr = try_sr
+                    chosen_ch = try_ch
+                    chosen_hapi = hapi_name
+                    dev_name = cand_name
+                    break
+                except Exception as exc_plan:
+                    if str(exc_plan) != "stopped":
+                        last_exc = exc_plan
+                    if s is not None:
+                        with AUDIO_IO_LOCK:
+                            try:
+                                s.stop()
+                            except Exception:
+                                pass
+                            try:
+                                s.close()
+                            except Exception:
+                                pass
+                    if cand_reg:
+                        register_input_stream_active(-1)
+                    if self._stop_event.is_set():
+                        return False
+            if stream is not None:
+                break
 
         if stream is None:
             self._last_error = str(last_exc or "No input stream available")
@@ -1301,15 +1411,33 @@ class MicStreamer:
             return False
 
         with self._stream_lock:
-            self._stream = stream
+            if self._stop_event.is_set():
+                abort_stream = stream
+                abort_reg = stream_registered
+            else:
+                self._stream = stream
+                self._stream_registered = stream_registered
+                abort_stream = None
+                abort_reg = False
+        if abort_stream is not None:
+            try:
+                with AUDIO_IO_LOCK:
+                    try:
+                        abort_stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        abort_stream.close()
+                    except Exception:
+                        pass
+            finally:
+                if abort_reg:
+                    register_input_stream_active(-1)
+            return False
+
         self._stream_samplerate = chosen_sr
         self._stream_channels = chosen_ch
         self._stream_hostapi = chosen_hapi
-        self._resampler = (
-            StreamingResampler(chosen_sr, self.sample_rate)
-            if chosen_sr != self.sample_rate
-            else None
-        )
         self._active_device_name = dev_name
         self._active_endpoint_id = get_windows_default_endpoint_id(capture=True)
         self._last_callback_monotonic = time.monotonic()
@@ -1323,17 +1451,51 @@ class MicStreamer:
             return
         self._last_callback_monotonic = time.monotonic()
         if indata.ndim == 2 and indata.shape[1] >= 2:
-            # Smart stereo mic-array downmix: use live channel if one is dead, else average for +3 dB SNR
+            # Smart stereo mic-array downmix with zero temp energy arrays and hysteresis against pops.
             c0 = indata[:, 0]
             c1 = indata[:, 1]
-            r0 = float(np.sqrt(np.mean(c0 * c0)))
-            r1 = float(np.sqrt(np.mean(c1 * c1)))
-            if r0 < 1e-6 and r1 >= 1e-6:
+            n = c0.size
+            if n > 0:
+                ms0 = float(np.dot(c0, c0)) / n
+                ms1 = float(np.dot(c1, c1)) / n
+            else:
+                ms0 = 0.0
+                ms1 = 0.0
+            dead_thr = 1e-12   # (1e-6)^2
+            live_thr = 4e-12   # (2e-6)^2
+            if ms0 < dead_thr and ms1 >= live_thr:
+                self._dead_ch0_streak += 1
+                self._live_ch0_streak = 0
+                self._dead_ch1_streak = 0
+                if self._dead_ch0_streak >= 10:
+                    self._active_channel_mode = "c1"
+            elif ms1 < dead_thr and ms0 >= live_thr:
+                self._dead_ch1_streak += 1
+                self._live_ch1_streak = 0
+                self._dead_ch0_streak = 0
+                if self._dead_ch1_streak >= 10:
+                    self._active_channel_mode = "c0"
+            else:
+                self._dead_ch0_streak = 0
+                self._dead_ch1_streak = 0
+                if self._active_channel_mode == "c1" and ms0 >= live_thr:
+                    self._live_ch0_streak += 1
+                    if self._live_ch0_streak >= 5:
+                        self._active_channel_mode = "both"
+                        self._live_ch0_streak = 0
+                elif self._active_channel_mode == "c0" and ms1 >= live_thr:
+                    self._live_ch1_streak += 1
+                    if self._live_ch1_streak >= 5:
+                        self._active_channel_mode = "both"
+                        self._live_ch1_streak = 0
+            if self._active_channel_mode == "c1":
                 chunk = c1.copy()
-            elif r1 < 1e-6 and r0 >= 1e-6:
+            elif self._active_channel_mode == "c0":
                 chunk = c0.copy()
             else:
-                chunk = (0.5 * (c0 + c1)).astype(np.float32)
+                chunk = np.empty(c0.shape, dtype=np.float32)
+                np.add(c0, c1, out=chunk)
+                chunk *= 0.5
         else:
             chunk = indata[:, 0].copy() if indata.ndim == 2 else indata.copy()
         try:
@@ -1353,11 +1515,13 @@ class MicStreamer:
                 continue
             if chunk is None:
                 break
-            resampler = self._resampler
+            with self._stream_lock:
+                resampler = self._resampler
+                sr = self._stream_samplerate
             if resampler is not None:
                 chunk = resampler.process(chunk)
-            elif self._stream_samplerate != self.sample_rate:
-                chunk = resample_audio(chunk, self._stream_samplerate, self.sample_rate)
+            elif sr != self.sample_rate:
+                chunk = resample_audio(chunk, sr, self.sample_rate)
             if chunk.size == 0:
                 continue
             try:
@@ -1367,7 +1531,7 @@ class MicStreamer:
 
     def _watchdog_loop(self) -> None:
         while not self._stop_event.wait(self.watchdog_interval_s):
-            if not self._running:
+            if not self._running or self._stop_event.is_set():
                 break
             now = time.monotonic()
             if now < self._next_retry_at:

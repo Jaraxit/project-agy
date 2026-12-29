@@ -27,10 +27,12 @@ _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _SAFE_VERBS: frozenset[str] = frozenset(
     {
         "START",
+        "SAY",
         "CLICK",
         "DCLICK",
         "TCLICK",
         "RCLICK",
+        "CLICK_TEXT",
         "DOUBLE",
         "TRIPLE",
         "DRAG",
@@ -41,6 +43,8 @@ _SAFE_VERBS: frozenset[str] = frozenset(
         "POINT",
         "BOX",
         "SCROLL",
+        "SCROLL_TO",
+        "WEB_SEARCH",
         "TYPE",
         "KEY",
         "HOTKEY",
@@ -56,9 +60,9 @@ _SAFE_VERBS: frozenset[str] = frozenset(
         "STEP",
     }
 )
-_CLICK_VERBS: frozenset[str] = frozenset({"CLICK", "DCLICK", "TCLICK", "RCLICK", "DOUBLE", "TRIPLE", "DRAG"})
-_VERB_TOKEN_RE = re.compile(r"\b([A-Z]{2,12})\b")
-_COORD_PAIR_RE = re.compile(r"\b([A-Z]{2,12})\s+(\d{1,4})\s+(\d{1,4})\b")
+_CLICK_VERBS: frozenset[str] = frozenset({"CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT", "DOUBLE", "TRIPLE", "DRAG"})
+_VERB_TOKEN_RE = re.compile(r"\b([A-Z_]{2,14})\b")
+_COORD_PAIR_RE = re.compile(r"\b([A-Z_]{2,14})\s+(\d{1,4})\s+(\d{1,4})(?:\s*(?:->|\s)\s*(\d{1,4})\s+(\d{1,4}))?\b")
 _TIMELAPSE_FILE_RE = re.compile(r"^dive_.*\.(?:mp4|gif)$", re.IGNORECASE)
 _FONT_CACHE: dict[int, ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 _FONT_LOCK = threading.Lock()
@@ -85,13 +89,17 @@ def extract_action_badge(action_str: str) -> str:
 
 
 def extract_target_norm(action_str: str) -> tuple[float, float] | None:
-    """Extract normalized 0..1000 coordinates from an action summary string if present."""
+    """Extract normalized 0..1000 coordinates from an action summary string (destination on DRAG)."""
     raw = str(action_str or "")
     for seg in reversed([s.strip() for s in raw.split(";") if s.strip()]):
         m = _COORD_PAIR_RE.match(seg.upper())
         if m and m.group(1) in _SAFE_VERBS:
-            x = max(0.0, min(1000.0, float(m.group(2))))
-            y = max(0.0, min(1000.0, float(m.group(3))))
+            if m.group(1) == "DRAG" and m.group(4) is not None and m.group(5) is not None:
+                x = max(0.0, min(1000.0, float(m.group(4))))
+                y = max(0.0, min(1000.0, float(m.group(5))))
+            else:
+                x = max(0.0, min(1000.0, float(m.group(2))))
+                y = max(0.0, min(1000.0, float(m.group(3))))
             return (x, y)
     return None
 
@@ -258,13 +266,11 @@ def _draw_badge(img: Image.Image, text: str, scale: float) -> Image.Image:
     return Image.alpha_composite(img.convert("RGBA"), overlay)
 
 
-def _compose_rendered_frames(
+def _decode_timelapse_frames(
     frames: Sequence[TimelapseFrame],
     *,
     max_edge: int,
-    fps: int,
-    target_duration_s: float,
-) -> tuple[list[Image.Image], int, int, float]:
+) -> tuple[list[tuple[TimelapseFrame, Image.Image]], int, int]:
     decoded: list[tuple[TimelapseFrame, Image.Image]] = []
     target_w, target_h = 0, 0
     for tf in frames:
@@ -278,20 +284,34 @@ def _compose_rendered_frames(
                 decoded.append((tf, rgb))
         except Exception as exc:
             _log.debug("Skipping unreadable timelapse frame: %s", exc)
-    if not decoded:
-        return ([], 0, 0, 0.0)
+    return decoded, target_w, target_h
 
-    n_steps = len(decoded)
-    clamped_target = 10.0
+
+def _compute_timing(n_steps: int, fps: int, target_duration_s: float) -> tuple[int, float]:
+    clamped_target = max(10.0, min(30.0, float(target_duration_s)))
     total_out_frames = int(round(clamped_target * fps))
     per_step = max(1, total_out_frames // n_steps)
-    # Keep total duration at least 10.0s for every timelapse.
     if per_step * n_steps < total_out_frames:
         per_step = (total_out_frames + n_steps - 1) // n_steps
-    scale = max(0.75, min(1.35, target_w / 960.0))
+    actual_dur = (per_step * n_steps) / float(fps)
+    return per_step, actual_dur
 
-    rendered: list[Image.Image] = []
+
+def _iter_composed_rgb_frames(
+    decoded: Sequence[tuple[TimelapseFrame, Image.Image]],
+    target_w: int,
+    target_h: int,
+    *,
+    per_step: int,
+    sample_step: int = 1,
+):
+    """Yield composed RGB `PIL.Image` frames lazily (reusing static hold frame object)."""
+    n_steps = len(decoded)
+    scale = max(0.75, min(1.35, target_w / 960.0))
     prev_xy: tuple[float, float] | None = None
+    out_idx = 0
+    step_mod = max(1, int(sample_step))
+
     for idx, (tf, base_rgb) in enumerate(decoded):
         label = f"{idx + 1}/{n_steps} · {tf.action_badge}"
         base_rgba = _draw_badge(base_rgb, label, scale)
@@ -302,14 +322,23 @@ def _compose_rendered_frames(
                 max(0.0, min(float(target_h - 1), tf.target_norm[1] / 1000.0 * target_h)),
             )
         start_xy = prev_xy if prev_xy is not None else cur_xy
+        cached_hold_img: Image.Image | None = None
 
         for sub_i in range(per_step):
+            emit_now = (out_idx % step_mod) == 0
+            out_idx += 1
+            if not emit_now:
+                continue
             u = (sub_i / float(max(1, per_step - 1))) if per_step > 1 else 1.0
+            is_holding = (u >= 0.45) and ((not tf.is_click) or ((u - 0.30) / 0.65) >= 1.0)
+            if is_holding and cached_hold_img is not None:
+                yield cached_hold_img
+                continue
+
             canvas = base_rgba.copy()
             draw = ImageDraw.Draw(canvas, "RGBA")
             draw_xy: tuple[float, float] | None = None
             if cur_xy is not None and start_xy is not None:
-                # Glide over first 45% of the step, then hold cleanly on target.
                 glide_u = _ease_out_cubic(min(1.0, u / 0.45))
                 draw_xy = (
                     start_xy[0] + (cur_xy[0] - start_xy[0]) * glide_u,
@@ -318,18 +347,26 @@ def _compose_rendered_frames(
             if draw_xy is not None:
                 if tf.is_click and u >= 0.30:
                     rip_u = (u - 0.30) / 0.65
-                    _draw_ripple(draw, draw_xy[0], draw_xy[1], rip_u, scale)
+                    if rip_u < 1.0:
+                        _draw_ripple(draw, draw_xy[0], draw_xy[1], rip_u, scale)
                 _draw_cursor(draw, draw_xy[0], draw_xy[1], scale)
-            rendered.append(canvas.convert("RGB"))
+            rgb_img = canvas.convert("RGB")
+            if is_holding:
+                cached_hold_img = rgb_img
+            yield rgb_img
 
         if cur_xy is not None:
             prev_xy = cur_xy
 
-    actual_dur = len(rendered) / float(fps)
-    return (rendered, target_w, target_h, actual_dur)
 
-
-def _encode_mp4(frames: Sequence[Image.Image], width: int, height: int, fps: int, out_path: Path) -> bool:
+def _encode_mp4_stream(
+    decoded: Sequence[tuple[TimelapseFrame, Image.Image]],
+    width: int,
+    height: int,
+    fps: int,
+    per_step: int,
+    out_path: Path,
+) -> bool:
     try:
         import imageio_ffmpeg
 
@@ -388,8 +425,13 @@ def _encode_mp4(frames: Sequence[Image.Image], width: int, height: int, fps: int
         err_thread.start()
 
         assert proc.stdin is not None
-        for im in frames:
-            proc.stdin.write(im.tobytes())
+        last_im: Image.Image | None = None
+        last_bytes = b""
+        for im in _iter_composed_rgb_frames(decoded, width, height, per_step=per_step, sample_step=1):
+            if im is not last_im:
+                last_im = im
+                last_bytes = im.tobytes()
+            proc.stdin.write(last_bytes)
         proc.stdin.close()
         rc = proc.wait(timeout=20.0)
         if err_thread is not None:
@@ -427,12 +469,36 @@ def _encode_mp4(frames: Sequence[Image.Image], width: int, height: int, fps: int
                         pass
 
 
-def _encode_gif(frames: Sequence[Image.Image], fps: int, out_path: Path) -> bool:
+def _build_shared_palette(rgb_frames: Sequence[Image.Image], colors: int = 128) -> Image.Image:
+    """Build one shared adaptive palette across sample frames to eliminate GIF flicker."""
+    n = len(rgb_frames)
+    if n == 1:
+        return rgb_frames[0].quantize(colors=colors, method=Image.Quantize.MEDIANCUT)
+    picks = sorted({0, n // 3, (2 * n) // 3, n - 1})
+    tw = min(320, rgb_frames[0].width)
+    th = min(180, rgb_frames[0].height)
+    collage = Image.new("RGB", (tw * len(picks), th))
+    for i, idx in enumerate(picks):
+        thumb = rgb_frames[idx].resize((tw, th), Image.Resampling.BILINEAR)
+        collage.paste(thumb, (i * tw, 0))
+    return collage.quantize(colors=colors, method=Image.Quantize.MEDIANCUT)
+
+
+def _encode_gif_stream(
+    decoded: Sequence[tuple[TimelapseFrame, Image.Image]],
+    width: int,
+    height: int,
+    fps: int,
+    per_step: int,
+    out_path: Path,
+) -> bool:
     # Subsample GIF to ~8 fps so files remain small and fast to send to phone.
     step = max(1, int(round(fps / 8.0)))
-    gif_frames = [im.quantize(colors=128) for im in frames[::step]]
-    if not gif_frames:
+    sampled = list(_iter_composed_rgb_frames(decoded, width, height, per_step=per_step, sample_step=step))
+    if not sampled:
         return False
+    shared_pal = _build_shared_palette(sampled, colors=128)
+    gif_frames = [im.quantize(palette=shared_pal, dither=Image.Dither.NONE) for im in sampled]
     dur_ms = max(40, int(round(1000.0 * step / float(fps))))
     tmp_path = out_path.with_suffix(".tmp.gif")
     try:
@@ -489,42 +555,29 @@ def render_timelapse(
     keep_latest: int = 15,
     force_gif: bool = False,
 ) -> dict[str, Any] | None:
-    """Render ``frames`` into a 3-5s MP4 (or GIF fallback) and prune old files."""
+    """Render ``frames`` into a 10-30s MP4 (or GIF fallback) and prune old files."""
     if not frames:
         return None
     out_dir = Path(output_dir) if output_dir is not None else default_timelapses_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     fps = max(8, min(30, int(fps)))
-    valid = []
-    for frame in frames:
-        try:
-            with Image.open(io.BytesIO(frame.jpeg_bytes)) as image:
-                image.load()
-            valid.append(frame)
-        except (OSError, ValueError):
-            continue
-    frames = valid
-    rendered, width, height, duration_s = _compose_rendered_frames(
-        frames,
-        max_edge=max(320, int(max_edge)),
-        fps=max(8, min(30, int(fps))),
-        target_duration_s=target_duration_s,
-    )
-    if not rendered:
+    decoded, width, height = _decode_timelapse_frames(frames, max_edge=max(320, int(max_edge)))
+    if not decoded:
         return None
+    per_step, duration_s = _compute_timing(len(decoded), fps, target_duration_s)
 
     ts_tag = time.strftime("%Y%m%d_%H%M%S") + f"_{int((time.time() % 1.0) * 1000):03d}"
     mp4_path = out_dir / f"dive_{ts_tag}.mp4"
     out_path: Path | None = None
     media_type = "video/mp4"
 
-    if not force_gif and _encode_mp4(rendered, width, height, fps, mp4_path):
+    if not force_gif and _encode_mp4_stream(decoded, width, height, fps, per_step, mp4_path):
         out_path = mp4_path
         media_type = "video/mp4"
     else:
         gif_path = out_dir / f"dive_{ts_tag}.gif"
-        if _encode_gif(rendered, fps, gif_path):
+        if _encode_gif_stream(decoded, width, height, fps, per_step, gif_path):
             out_path = gif_path
             media_type = "image/gif"
 
@@ -538,7 +591,7 @@ def render_timelapse(
         "url": f"/api/timelapses/{out_path.name}",
         "mediaType": media_type,
         "duration_s": round(duration_s, 2),
-        "steps": len(frames),
+        "steps": len(decoded),
     }
 
 

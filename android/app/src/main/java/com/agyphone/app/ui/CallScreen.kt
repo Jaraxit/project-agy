@@ -62,13 +62,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agyphone.app.data.ActiveCallState
 import com.agyphone.app.data.CallPhase
-import com.agyphone.app.ui.theme.BgDark
 import com.agyphone.app.ui.theme.CallGreen
 import com.agyphone.app.ui.theme.HangupRed
-import com.agyphone.app.ui.theme.SurfaceCard
 import com.agyphone.app.ui.theme.TextPrimary
 import com.agyphone.app.ui.theme.TextSecondary
-import com.agyphone.app.ui.theme.UserBubble
 import com.agyphone.app.ui.theme.WarnAmber
 import com.agyphone.app.ui.theme.accentColor
 import kotlinx.coroutines.delay

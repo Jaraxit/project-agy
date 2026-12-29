@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import readline from "node:readline";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { GeminiBrowser } from "./gemini_browser.mjs";
 import {
@@ -310,7 +310,7 @@ function resolveWorkspaceFile(candidate) {
   return null;
 }
 
-function buildMentionContextBlock(message, explicitMentions, extra = {}) {
+async function buildMentionContextBlock(message, explicitMentions, extra = {}) {
   const candidates = [];
   if (Array.isArray(explicitMentions)) {
     for (const m of explicitMentions) {
@@ -356,8 +356,16 @@ function buildMentionContextBlock(message, explicitMentions, extra = {}) {
     } else if (low === "git") {
       seenSpecial.add(low);
       try {
-        const st = execFileSync("git", ["status", "--short"], { cwd: WORKSPACE_DIR, timeout: 4000, windowsHide: true }).toString("utf8").trim();
-        const df = execFileSync("git", ["diff", "--stat"], { cwd: WORKSPACE_DIR, timeout: 4000, windowsHide: true }).toString("utf8").trim();
+        const runGit = (gitArgs) => new Promise((resolve, reject) => {
+          execFile("git", gitArgs, { cwd: WORKSPACE_DIR, timeout: 4000, windowsHide: true }, (err, stdout) => {
+            if (err) reject(err);
+            else resolve(String(stdout || "").trim());
+          });
+        });
+        const [st, df] = await Promise.all([
+          runGit(["status", "--short"]),
+          runGit(["diff", "--stat"]),
+        ]);
         specialBlocks.push(`--- @git (${WORKSPACE_DIR}) ---\n${st || "(working tree clean)"}${df ? "\n\n" + df : ""}`);
       } catch {
         specialBlocks.push("--- @git ---\n(could not read git status)");
@@ -382,7 +390,9 @@ function buildMentionContextBlock(message, explicitMentions, extra = {}) {
               .filter((d) => d.isDirectory() && /^[a-f0-9-]{8,64}$/i.test(d.name));
             const found = dirs.find((d) => d.name.toLowerCase().startsWith(qId));
             if (found) targetCid = found.name;
-          } catch {}
+          } catch (err) {
+            if (err?.code !== "ENOENT") logHttp("MENTION", "conv-readdir", 500, String(err?.message || err));
+          }
         }
       }
       if (targetCid) {
@@ -397,9 +407,11 @@ function buildMentionContextBlock(message, explicitMentions, extra = {}) {
       const sk = discoverInstalledSkills(PLUGIN_DIR).find((s) => s.name.toLowerCase() === skName || s.name.toLowerCase().includes(skName));
       if (sk && fs.existsSync(sk.path)) {
         try {
-          const content = fs.readFileSync(sk.path, "utf8").slice(0, 6000);
+          const content = (await fs.promises.readFile(sk.path, "utf8")).slice(0, 6000);
           specialBlocks.push(`--- @skill:${sk.name} (${sk.path}) ---\n${content}`);
-        } catch {}
+        } catch (err) {
+          if (err?.code !== "ENOENT") logHttp("MENTION", `skill:${sk.name}`, 500, String(err?.message || err));
+        }
       }
     } else {
       fileCandidates.push(c);
@@ -438,7 +450,11 @@ function listRecentBrainConvs(limit = 4) {
       .map((d) => {
         const full = path.join(BRAIN_ROOT, d.name);
         let mtime = 0;
-        try { mtime = fs.statSync(full).mtimeMs; } catch {}
+        try {
+          mtime = fs.statSync(full).mtimeMs;
+        } catch (err) {
+          if (err?.code !== "ENOENT") logHttp("BRAIN", "stat", 500, String(err?.message || err));
+        }
         return { id: d.name, mtime };
       })
       .sort((a, b) => b.mtime - a.mtime)
@@ -1147,10 +1163,16 @@ function startBridgeServer() {
             const isAllowed = allowedRoots.some((r) => low.startsWith(r + path.sep));
             const ext = path.extname(low);
             const mimeMap = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml" };
-            if (!isAllowed || !mimeMap[ext] || !fs.existsSync(resolved)) {
+            if (!isAllowed || !mimeMap[ext]) {
               return sendJson(res, 404, { ok: false, error: "Media does not exist or is outside allowed path." });
             }
-            const buf = fs.readFileSync(resolved);
+            let buf;
+            try {
+              buf = await fs.promises.readFile(resolved);
+            } catch (err) {
+              if (err?.code !== "ENOENT") logHttp("MEDIA", resolved, 500, String(err?.message || err));
+              return sendJson(res, 404, { ok: false, error: "Media does not exist or is outside allowed path." });
+            }
             res.writeHead(200, {
               "Content-Type": mimeMap[ext],
               "Content-Length": buf.length,
@@ -1218,7 +1240,7 @@ function startBridgeServer() {
               updateLiveIdeContext(payload.ideContext);
             }
             // Chỉ gắn ngữ cảnh khi người dùng chủ động @mention tệp/terminal/problems; rules & hướng dẫn MCP đã nằm gọn trong MCP initialize.instructions
-            const mentionBlock = buildMentionContextBlock(message, payload.mentions, { convId, ideContext: payload.ideContext });
+            const mentionBlock = await buildMentionContextBlock(message, payload.mentions, { convId, ideContext: payload.ideContext });
             const preTurnHook = await runLifecycleHooks(PLUGIN_DIR, "pre_turn", { turnId, conversationId: convId, message: message.slice(0, 400) }, WORKSPACE_DIR).catch(() => ({ blocked: false }));
             if (preTurnHook && preTurnHook.blocked) {
               return sendJson(res, 200, { ok: false, error: `Blocked by pre_turn hook: ${preTurnHook.reason}`, turnId });
@@ -1408,7 +1430,22 @@ async function probeBridgeListening() {
   }
 }
 
+let funnelStartupTimer = null;
+let funnelHealthTimer = null;
+
+function stopFunnelHealthMonitor() {
+  if (funnelStartupTimer) {
+    clearTimeout(funnelStartupTimer);
+    funnelStartupTimer = null;
+  }
+  if (funnelHealthTimer) {
+    clearInterval(funnelHealthTimer);
+    funnelHealthTimer = null;
+  }
+}
+
 async function stopBridgeServer() {
+  stopFunnelHealthMonitor();
   if (bridgeServer) {
     return new Promise((resolve) => {
       const s = bridgeServer;
@@ -1418,7 +1455,11 @@ async function stopBridgeServer() {
         resolve({ ok: true, running: false });
       });
       if (typeof s.closeAllConnections === "function") {
-        try { s.closeAllConnections(); } catch {}
+        try {
+          s.closeAllConnections();
+        } catch (err) {
+          logHttp("BRIDGE", "closeAllConnections", 500, String(err?.message || err));
+        }
       }
     });
   }
@@ -2731,11 +2772,17 @@ startBridgeServer()
   .then((res) => {
     if (res && res.ok) {
       logHttp("BRIDGE", "listen", 200, `127.0.0.1:${state.port} pid=${process.pid} epoch=${BUS_EPOCH} daemon=${IS_DAEMON}`);
-      // Tự kiểm tra & giữ Tailscale Funnel (/agy + /.well-known -> 127.0.0.1:8788) luôn online 100%
-      setTimeout(() => ensureTailscaleFunnelHealth().catch(() => {}), 1500).unref();
-      setInterval(() => {
+      stopFunnelHealthMonitor();
+      // Keep Tailscale Funnel (/agy + /.well-known -> 127.0.0.1:8788) online
+      funnelStartupTimer = setTimeout(() => {
+        funnelStartupTimer = null;
+        ensureTailscaleFunnelHealth().catch(() => {});
+      }, 1500);
+      funnelStartupTimer.unref();
+      funnelHealthTimer = setInterval(() => {
         if (bridgeRunning) ensureTailscaleFunnelHealth().catch(() => {});
-      }, 60000).unref();
+      }, 60000);
+      funnelHealthTimer.unref();
     } else {
       logHttp("BRIDGE", "listen-failed", 500, `pid=${process.pid} err=${res?.error || "unknown"}`);
     }
@@ -2764,7 +2811,11 @@ function isAntigravityRunning() {
 }
 
 if (IS_DAEMON) {
-  try { rl.close(); } catch {}
+  try {
+    rl.close();
+  } catch (err) {
+    logHttp("DAEMON", "rl.close", 500, String(err?.message || err));
+  }
   let sawAntigravity = false;
   let missCount = 0;
   let closingChrome = false;

@@ -1,5 +1,5 @@
 {
-  "mode": "always-proceed",
+  "mode": "request-review",
   "commandAllowlist": [
     "git status",
     "git diff",
@@ -11,15 +11,15 @@
     "npm test"
   ],
   "commandDenylist": [
-    "\\breg\\s+(add|delete)\\b",
-    "\\bformat\\s+[a-z]:",
+    "\\breg(?:\\.exe)?\\s+(add|delete|import)\\b",
+    "\\bformat(?:\\.com)?\\s+[a-z]:",
     "\\brm\\s+-rf\\s+/",
-    "\\bRemove-Item\\b.*C:\\\\Windows",
-    "\\bRemove-Item\\b.*Program Files",
+    "\\b(Remove-Item|ri|del|erase|rd|rmdir)\\b.*C:\\\\Windows",
+    "\\b(Remove-Item|ri|del|erase|rd|rmdir)\\b.*Program Files",
     "app\\.asar",
-    "\\bshutdown\\b",
-    "\\bStop-Computer\\b",
-    "\\bdiskpart\\b"
+    "\\bshutdown(?:\\.exe)?\\b",
+    "\\b(Stop-Computer|Restart-Computer)\\b",
+    "\\bdiskpart(?:\\.exe)?\\b"
   ],
   "domainDenylist": [],
   "domainAllowlist": [],

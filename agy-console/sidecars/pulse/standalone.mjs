@@ -71,8 +71,8 @@ function listen(port) {
   });
   server.listen(port, HOST, () => {
     const addr = server.address();
-    console.log(`[agy-console] standalone ready at http://${HOST}:${addr.port}`);
-    console.log(`[agy-console] watching app data: ${resolveAppDataDirs().join(', ') || '(none)'}`);
+    console.error(`[agy-console] standalone ready at http://${HOST}:${addr.port}`);
+    console.error(`[agy-console] watching app data: ${resolveAppDataDirs().join(', ') || '(none)'}`);
   });
 }
 

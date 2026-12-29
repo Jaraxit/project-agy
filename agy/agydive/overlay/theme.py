@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, fields
 from enum import Enum
 from functools import lru_cache
 from typing import Tuple
@@ -146,25 +147,68 @@ ACTOR_COLORS: dict[str, RGB] = {
 }
 
 
+_theme_lock = threading.Lock()
+_theme_version = 0
+
+
+def get_theme_version() -> int:
+    """Monotonic version bumped whenever `set_overlay_theme` swaps the live palette."""
+    with _theme_lock:
+        return _theme_version
+
+
 def set_overlay_theme(theme_name: str) -> str:
     """Switch live overlay accent palette between ``agy`` (red) and ``agystorm`` (purple) in place."""
-    from dataclasses import fields
+    global _theme_version
 
     is_storm = str(theme_name or "agy").strip().lower() in ("agystorm", "storm", "agy_storm", "agy-storm")
     target = STORM_THEME if is_storm else Theme()
-    # Mutate DIVE_THEME in place so modules importing it by value see the updated palette.
-    for f in fields(Theme):
-        object.__setattr__(DIVE_THEME, f.name, getattr(target, f.name))
-    ACTOR_COLORS["agydive"] = (0x7A, 0x14, 0xFF) if is_storm else (0xE6, 0x1C, 0x1D)
-    STATE_COLORS.update({
-        CursorState.IDLE: DIVE_THEME.sky,
-        CursorState.WATCHING: DIVE_THEME.cyan,
-        CursorState.LISTENING: DIVE_THEME.cyan,
-        CursorState.THINKING: DIVE_THEME.indigo,
-        CursorState.ACTING: DIVE_THEME.sky,
-        CursorState.GUIDING: DIVE_THEME.emerald,
-        CursorState.PAUSED: DIVE_THEME.amber,
-    })
+    with _theme_lock:
+        # Mutate DIVE_THEME in place so modules importing it by value see the updated palette.
+        for f in fields(Theme):
+            object.__setattr__(DIVE_THEME, f.name, getattr(target, f.name))
+        ACTOR_COLORS["agydive"] = (0x7A, 0x14, 0xFF) if is_storm else (0xE6, 0x1C, 0x1D)
+        STATE_COLORS.update({
+            CursorState.IDLE: DIVE_THEME.sky,
+            CursorState.WATCHING: DIVE_THEME.cyan,
+            CursorState.LISTENING: DIVE_THEME.cyan,
+            CursorState.THINKING: DIVE_THEME.indigo,
+            CursorState.ACTING: DIVE_THEME.sky,
+            CursorState.GUIDING: DIVE_THEME.emerald,
+            CursorState.PAUSED: DIVE_THEME.amber,
+        })
+        STATE_SECONDARY_COLORS.update({
+            CursorState.IDLE: DIVE_THEME.indigo,
+            CursorState.WATCHING: DIVE_THEME.indigo,
+            CursorState.LISTENING: DIVE_THEME.emerald,
+            CursorState.THINKING: DIVE_THEME.cyan,
+            CursorState.ACTING: DIVE_THEME.violet,
+            CursorState.GUIDING: DIVE_THEME.cyan,
+            CursorState.PAUSED: DIVE_THEME.rose,
+        })
+        MODE_COLORS.update({
+            OverlayMode.AUTO: DIVE_THEME.cyan,
+            OverlayMode.GUIDE: DIVE_THEME.emerald,
+            OverlayMode.ACTION: DIVE_THEME.violet,
+            OverlayMode.PAUSE: DIVE_THEME.amber,
+        })
+        ACTION_COLORS.update({
+            "CLICK": DIVE_THEME.cyan,
+            "DOUBLE": DIVE_THEME.cyan,
+            "DCLICK": DIVE_THEME.cyan,
+            "RCLICK": DIVE_THEME.violet,
+            "TYPE": DIVE_THEME.emerald,
+            "SCROLL": DIVE_THEME.sky,
+            "POINT": DIVE_THEME.emerald,
+            "GUIDE": DIVE_THEME.emerald,
+            "HOTKEY": DIVE_THEME.indigo,
+            "DRAG": DIVE_THEME.violet,
+            "WAIT": DIVE_THEME.amber,
+            "WATCH": DIVE_THEME.cyan,
+            "PAUSE": DIVE_THEME.amber,
+            "STOP": DIVE_THEME.rose,
+        })
+        _theme_version += 1
     return "agystorm" if is_storm else "agy"
 
 ACTOR_LABELS: dict[str, str] = {

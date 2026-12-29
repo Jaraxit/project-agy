@@ -83,20 +83,23 @@ ACTOR_META: dict[str, dict[str, str]] = {
 }
 
 
+_NAME_LOCK = threading.Lock()
 _ASSISTANT_NAME: str = "Nevada"
 
 
 def set_assistant_name(name: str | None) -> str:
     """Update the display name used for the ``nevada`` actor (keeps wire ID ``'nevada'`` intact)."""
     global _ASSISTANT_NAME
-    cleaned = " ".join(str(name or "").strip().split())[:32]
-    _ASSISTANT_NAME = cleaned or "Nevada"
-    return _ASSISTANT_NAME
+    cleaned = " ".join(str(name or "").strip().split())[:32] or "Nevada"
+    with _NAME_LOCK:
+        _ASSISTANT_NAME = cleaned
+    return cleaned
 
 
 def get_assistant_name() -> str:
     """Return the active display name for the ``nevada`` actor (default ``'Nevada'``)."""
-    return _ASSISTANT_NAME
+    with _NAME_LOCK:
+        return _ASSISTANT_NAME
 
 
 def get_actor_meta(actor: Actor | str, silent: bool = False) -> dict[str, str]:
@@ -110,7 +113,7 @@ def get_actor_meta(actor: Actor | str, silent: bool = False) -> dict[str, str]:
             base["label_en"] = "AGYQUICKTASK"
             base["display_label"] = "AGYQUICKTASK"
         else:
-            up = _ASSISTANT_NAME.upper()
+            up = get_assistant_name().upper()
             base["label_ru"] = up
             base["label_en"] = up
             base["display_label"] = up
@@ -135,7 +138,7 @@ def format_chain_label(
     if parent:
         p_norm = str(parent).strip().lower()
         if p_norm in ("nevada", "nevada_silent", "agyquicktask"):
-            p_label = "AGYQUICKTASK" if (silent or p_norm in ("nevada_silent", "agyquicktask")) else _ASSISTANT_NAME.upper()
+            p_label = "AGYQUICKTASK" if (silent or p_norm in ("nevada_silent", "agyquicktask")) else get_assistant_name().upper()
             parts.append(p_label)
         elif p_norm in ("agydive", "dive", "skydive"):
             parts.append("AGYDIVE")
@@ -149,7 +152,7 @@ def format_chain_label(
 
     resolved = Actor.coerce(actor)
     if resolved == Actor.NEVADA:
-        a_label = "AGYQUICKTASK" if silent else _ASSISTANT_NAME.upper()
+        a_label = "AGYQUICKTASK" if silent else get_assistant_name().upper()
     else:
         a_label = resolved.value.upper()
 
@@ -213,19 +216,10 @@ class IdentityTracker:
             icon=meta["icon"],
         )
 
-    def attach_bus(self, event_bus: EventBus | None) -> None:
-        with self._lock:
-            self._event_bus = event_bus
-
     def snapshot(self) -> dict[str, Any]:
         """Return a copy of the current identity snapshot as a plain dict."""
         with self._lock:
             return self._current.to_dict()
-
-    def snapshot_obj(self) -> IdentitySnapshot:
-        """Return the current immutable :class:`IdentitySnapshot`."""
-        with self._lock:
-            return self._current
 
     def _build_snapshot(
         self,
@@ -460,4 +454,6 @@ __all__ = [
     "SILENT_COLOR",
     "format_chain_label",
     "get_actor_meta",
+    "get_assistant_name",
+    "set_assistant_name",
 ]

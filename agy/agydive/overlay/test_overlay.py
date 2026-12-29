@@ -344,7 +344,7 @@ class OverlayControllerLiveTests(unittest.TestCase):
     def test_hud_prev_fg_hwnd_captured_before_activation(self) -> None:
         # Mock GetForegroundWindow so WM_MOUSEACTIVATE records external HWND before activation
         from unittest.mock import patch
-        from agydive.overlay.win32_layered import MA_ACTIVATE, WM_MOUSEACTIVATE, user32 as win_u
+        from agydive.overlay.win32_layered import user32 as win_u
 
         with OverlayController(OverlayConfig(show_hud=True)) as ctrl:
             time.sleep(0.12)

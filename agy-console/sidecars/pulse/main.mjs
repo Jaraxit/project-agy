@@ -1,5 +1,5 @@
 /**
- * Antigravity Sidecar entrypoint for Pulse Console.
+ * Antigravity Sidecar entrypoint for AgyConsole.
  * Strictly read-only: serves static UI + GET /api/stream + GET /api/health.
  * Sends strict no-store headers so Antigravity's webview never serves stale UI assets.
  */
@@ -14,7 +14,7 @@ const NO_CACHE = {
 
 const app = new SidecarApp();
 
-console.log(`[pulse-console] app data dirs: ${resolveAppDataDirs().join(', ') || '(none yet)'}`);
+console.error(`[agy-console] app data dirs: ${resolveAppDataDirs().join(', ') || '(none yet)'}`);
 
 app.page('/', () => {
   const asset = getStaticAsset('/');

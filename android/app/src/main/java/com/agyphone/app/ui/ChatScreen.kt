@@ -97,7 +97,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.net.URLEncoder
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -108,6 +110,7 @@ import com.agyphone.app.data.ActorId
 import com.agyphone.app.data.ActorIdentity
 import com.agyphone.app.data.ChatAttachment
 import com.agyphone.app.data.ChatMessage
+import com.agyphone.app.data.CleartextPolicy
 import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.PendingImage
 import com.agyphone.app.data.ScoutDelegation
@@ -117,7 +120,6 @@ import com.agyphone.app.data.ScoutTopic
 import com.agyphone.app.data.ServerRuntimeSettings
 import com.agyphone.app.data.UpdateState
 import com.agyphone.app.data.UpdateStatus
-import com.agyphone.app.ui.theme.BgDark
 import com.agyphone.app.ui.theme.BorderSubtle
 import com.agyphone.app.ui.theme.CallGreen
 import com.agyphone.app.ui.theme.HangupRed
@@ -128,9 +130,10 @@ import com.agyphone.app.ui.theme.TextSecondary
 import com.agyphone.app.ui.theme.UserBubble
 import com.agyphone.app.ui.theme.WarnAmber
 import com.agyphone.app.ui.theme.accentColor
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
+
+private val CHAT_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val LOG_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 @Composable
 fun ChatScreen(
@@ -806,7 +809,6 @@ fun ChatScreen(
 
     if (showScoutLogDialog) {
         val en = s.langCode == "en"
-        val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
         val filteredLogs = remember(scoutLogs, scoutLogFilter) {
             scoutLogs.filter { entry ->
                 when (scoutLogFilter) {
@@ -876,7 +878,11 @@ fun ChatScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(timeFmt.format(Date(entry.ts)), color = TextSecondary, fontSize = 10.sp)
+                                            Text(
+                                                Instant.ofEpochMilli(entry.ts).atZone(ZoneId.systemDefault()).format(LOG_TIME_FORMATTER),
+                                                color = TextSecondary,
+                                                fontSize = 10.sp
+                                            )
                                             Text(entry.kind.uppercase(), color = tint, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                             if (entry.model.isNotBlank()) {
                                                 Text(entry.model, color = TextSecondary, fontSize = 10.sp)
@@ -1097,6 +1103,7 @@ fun ChatScreen(
 
 private val mediaHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .addInterceptor(CleartextPolicy.okhttpInterceptor)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
@@ -1280,8 +1287,8 @@ private fun TimelapsePlayerDialog(
                         }
                     }
                     else -> {
-                        val file = cachedFile!!
-                        AndroidView(
+                        cachedFile?.let { file ->
+                            AndroidView(
                             factory = { c ->
                                 VideoView(c).apply {
                                     videoViewRef = this
@@ -1304,6 +1311,7 @@ private fun TimelapsePlayerDialog(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color.Black)
                         )
+                        }
                         // Inline controls anchored cleanly inside the dialog!
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Slider(
@@ -1403,7 +1411,7 @@ private fun ChatBubble(
     var showVideoDialog by remember(msg.id) { mutableStateOf(false) }
     var previewImageAtt by remember(msg.id) { mutableStateOf<ChatAttachment?>(null) }
     val timeText = remember(msg.timestamp) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
+        Instant.ofEpochMilli(msg.timestamp).atZone(ZoneId.systemDefault()).format(CHAT_TIME_FORMATTER)
     }
     val actorColor = msg.actor.accentColor()
     val bubbleShape = if (isUser) {
@@ -1472,9 +1480,9 @@ private fun ChatBubble(
                     }
                     Spacer(Modifier.height(3.dp))
                 }
-                if (screenshotBitmap != null) {
+                screenshotBitmap?.let { bmp ->
                     Image(
-                        bitmap = screenshotBitmap!!,
+                        bitmap = bmp,
                         contentDescription = null,
                         contentScale = ContentScale.FillWidth,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -1492,9 +1500,9 @@ private fun ChatBubble(
                                 }.getOrNull()
                             }
                         }
-                        if (bmp != null) {
+                        bmp?.let { imageBmp ->
                             Image(
-                                bitmap = bmp!!,
+                                bitmap = imageBmp,
                                 contentDescription = null,
                                 contentScale = ContentScale.FillWidth,
                                 modifier = Modifier
@@ -1528,9 +1536,10 @@ private fun ChatBubble(
                                         .clickable { previewImageAtt = att },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (bmp != null) {
+                                    val imageBmp = bmp
+                                    if (imageBmp != null) {
                                         Image(
-                                            bitmap = bmp!!,
+                                            bitmap = imageBmp,
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -1704,8 +1713,7 @@ private fun ChatBubble(
         )
     }
 
-    if (previewImageAtt != null) {
-        val att = previewImageAtt!!
+    previewImageAtt?.let { att ->
         val fullBmp by produceState<ImageBitmap?>(initialValue = null, att.url) {
             value = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1718,9 +1726,10 @@ private fun ChatBubble(
             onDismissRequest = { previewImageAtt = null },
             containerColor = Color(0xFF0E0E13),
             text = {
-                if (fullBmp != null) {
+                val loadedBmp = fullBmp
+                if (loadedBmp != null) {
                     Image(
-                        bitmap = fullBmp!!,
+                        bitmap = loadedBmp,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))

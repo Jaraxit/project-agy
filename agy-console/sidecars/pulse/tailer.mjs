@@ -3,7 +3,7 @@
  * Prefers `transcript_full.jsonl` (untruncated args for full code diffs),
  * falling back to `transcript.jsonl`. Strictly read-only.
  */
-import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { processStep } from './diff.mjs';
 
 const ANCHOR_BYTES = 64;
@@ -222,7 +222,13 @@ function readTranscriptFile(entry, path, st) {
     // Ignore transient read error (file being rotated/locked).
   } finally {
     if (fd >= 0) {
-      try { closeSync(fd); } catch {}
+      try {
+        closeSync(fd);
+      } catch (err) {
+        if (err && err.code !== 'ENOENT' && err.code !== 'EBADF') {
+          console.error(`[agy-console] tailer closeSync: ${err.message || err}`);
+        }
+      }
     }
   }
 }
@@ -259,10 +265,21 @@ function readColdStart(entry, fd, path, fst) {
   entry.ino = fst.ino;
 }
 
-export function pickTranscriptPath(fullPath, compactPath) {
-  if (fullPath && existsSync(fullPath)) return fullPath;
-  if (compactPath && existsSync(compactPath)) return compactPath;
+function pickTranscriptInfo(fullPath, compactPath) {
+  if (fullPath) {
+    const st = statOf(fullPath);
+    if (st.ok) return { path: fullPath, st };
+  }
+  if (compactPath) {
+    const st = statOf(compactPath);
+    if (st.ok) return { path: compactPath, st };
+  }
   return null;
+}
+
+export function pickTranscriptPath(fullPath, compactPath) {
+  const info = pickTranscriptInfo(fullPath, compactPath);
+  return info ? info.path : null;
 }
 
 function touch(key, val) {
@@ -274,8 +291,8 @@ function touch(key, val) {
 }
 
 export function readConversation(convId, fullPath, compactPath, { sinceSeq = 0, sincePatchRev = 0, maxInitial = 60 } = {}) {
-  const chosen = pickTranscriptPath(fullPath, compactPath);
-  if (!chosen) {
+  const picked = pickTranscriptInfo(fullPath, compactPath);
+  if (!picked) {
     return {
       exists: false,
       totalSeq: 0,
@@ -287,6 +304,7 @@ export function readConversation(convId, fullPath, compactPath, { sinceSeq = 0, 
       subagents: [],
     };
   }
+  const { path: chosen, st } = picked;
 
   let entry = cache.get(convId);
   if (!entry) {
@@ -296,7 +314,6 @@ export function readConversation(convId, fullPath, compactPath, { sinceSeq = 0, 
     touch(convId, entry);
   }
 
-  const st = statOf(chosen);
   if (st.ok && (entry.path !== chosen || entry.size !== st.size || entry.mtime !== st.mtime || entry.ino !== st.ino)) {
     readTranscriptFile(entry, chosen, st);
   }

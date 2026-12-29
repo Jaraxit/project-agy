@@ -106,9 +106,9 @@ HALLUCINATION_PHRASES = {
 _NVIDIA_DIRS_ADDED = False
 _NVIDIA_LOCK = threading.Lock()
 _ADDED_DLL_DIRS: list[str] = []
-
-_MF_LOCK = threading.Lock()
-_MF_STARTED = False
+_ENDPOINT_TLS = threading.local()
+_OLE32_CACHE: Any = None
+_OLE32_LOCK = threading.Lock()
 
 
 def add_nvidia_dll_dirs() -> list[str]:
@@ -157,13 +157,11 @@ def stub_pyav_if_missing() -> bool:
     try:
         __import__("av")
         return False
-    except ModuleNotFoundError:
+    except ModuleNotFoundError as exc:
+        if exc.name != "av":
+            raise
         stub = types.ModuleType("av")
         stub.__doc__ = "Stub module injected by Project AGY voice engine (no PyAV)."
-        sys.modules["av"] = stub
-        return True
-    except Exception:
-        stub = types.ModuleType("av")
         sys.modules["av"] = stub
         return True
 
@@ -207,6 +205,16 @@ def discover_cached_models() -> dict[str, dict[str, Any]]:
         snap_root = os.path.join(hub_dir, entry, "snapshots")
         if not os.path.isdir(snap_root):
             continue
+        preferred_revs: list[str] = []
+        refs_main = os.path.join(hub_dir, entry, "refs", "main")
+        if os.path.isfile(refs_main):
+            try:
+                rev_main = Path(refs_main).read_text(encoding="utf-8", errors="ignore").strip()
+                if rev_main:
+                    preferred_revs.append(rev_main)
+            except OSError:
+                pass
+        valid_snaps: list[tuple[int, str, str]] = []
         for rev in sorted(os.listdir(snap_root)):
             snap_dir = os.path.join(snap_root, rev)
             if not os.path.isdir(snap_dir):
@@ -214,21 +222,34 @@ def discover_cached_models() -> dict[str, dict[str, Any]]:
             model_bin = os.path.join(snap_dir, "model.bin")
             config_json = os.path.join(snap_dir, "config.json")
             if os.path.isfile(model_bin) and os.path.isfile(config_json):
-                size_bytes = 0
-                for name in os.listdir(snap_dir):
-                    fp = os.path.join(snap_dir, name)
-                    if os.path.isfile(fp):
-                        try:
-                            size_bytes += os.path.getsize(fp)
-                        except OSError:
-                            pass
-                found[repo_id] = {
-                    "repo_id": repo_id,
-                    "revision": rev,
-                    "path": snap_dir,
-                    "size_mb": round(size_bytes / (1024 * 1024), 1),
-                }
-                break
+                try:
+                    mtime_ns = int(os.stat(model_bin).st_mtime_ns)
+                except OSError:
+                    mtime_ns = 0
+                valid_snaps.append((mtime_ns, rev, snap_dir))
+        if not valid_snaps:
+            continue
+        chosen = None
+        if preferred_revs:
+            pref_set = set(preferred_revs)
+            chosen = next((item for item in valid_snaps if item[1] in pref_set), None)
+        if chosen is None:
+            chosen = max(valid_snaps, key=lambda item: (item[0], item[1]))
+        _, rev, snap_dir = chosen
+        size_bytes = 0
+        for name in os.listdir(snap_dir):
+            fp = os.path.join(snap_dir, name)
+            if os.path.isfile(fp):
+                try:
+                    size_bytes += os.path.getsize(fp)
+                except OSError:
+                    pass
+        found[repo_id] = {
+            "repo_id": repo_id,
+            "revision": rev,
+            "path": snap_dir,
+            "size_mb": round(size_bytes / (1024 * 1024), 1),
+        }
     return found
 
 
@@ -258,6 +279,20 @@ def resolve_whisper_model(requested: str = "auto", device: str = "cuda") -> tupl
     return canonical, canonical, False
 
 
+def _iter_model_dir_candidates(models_dir: str | os.PathLike[str] | None = None) -> list[Path]:
+    """Return deduplicated existing candidate model directories in priority order."""
+    raw_candidates = [resolve_models_dir(models_dir), resolve_models_dir(None), DEFAULT_MODELS_DIR]
+    out: list[Path] = []
+    seen: set[str] = set()
+    for base in raw_candidates:
+        key = os.path.normcase(str(base))
+        if key in seen or not base.is_dir():
+            continue
+        seen.add(key)
+        out.append(base)
+    return out
+
+
 def discover_local_piper_assets(
     models_dir: str | os.PathLike[str] | None = None,
     voice_name: str | None = None,
@@ -266,15 +301,6 @@ def discover_local_piper_assets(
 
     Supports multiple installed ``vits-piper-<voice>`` folders (RU/EN, male/female).
     """
-    candidates: list[Path] = []
-    if models_dir:
-        candidates.append(Path(models_dir).expanduser().resolve())
-    for env_key in ("PROJECT_AGY_MODELS_DIR", "AGY_VOICE_MODELS_DIR"):
-        env_val = os.environ.get(env_key)
-        if env_val:
-            candidates.append(Path(env_val).expanduser().resolve())
-    candidates.append(DEFAULT_MODELS_DIR)
-
     preferred_voices: list[str] = []
     if voice_name:
         v_clean = str(voice_name).strip().replace("ru-RU-", "ru_RU-").replace("en-US-", "en_US-")
@@ -289,12 +315,7 @@ def discover_local_piper_assets(
         "en_US-ryan-medium",
     ])
 
-    seen: set[str] = set()
-    for base in candidates:
-        key = str(base).lower()
-        if key in seen or not base.is_dir():
-            continue
-        seen.add(key)
+    for base in _iter_model_dir_candidates(models_dir):
         piper_dir = base / "piper"
         espeak_dll = piper_dir / "espeak-ng.dll"
         espeak_data = piper_dir / "espeak-ng-data"
@@ -333,21 +354,7 @@ def discover_gigaam_assets(
     models_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, str] | None:
     """Locate GigaAM v3 ONNX CTC model + tokens.txt under `<models_dir>/gigaam/`."""
-    candidates: list[Path] = []
-    if models_dir:
-        candidates.append(Path(models_dir).expanduser().resolve())
-    for env_key in ("PROJECT_AGY_MODELS_DIR", "AGY_VOICE_MODELS_DIR"):
-        env_val = os.environ.get(env_key)
-        if env_val:
-            candidates.append(Path(env_val).expanduser().resolve())
-    candidates.append(DEFAULT_MODELS_DIR)
-
-    seen: set[str] = set()
-    for base in candidates:
-        key = str(base).lower()
-        if key in seen or not base.is_dir():
-            continue
-        seen.add(key)
+    for base in _iter_model_dir_candidates(models_dir):
         gigaam_dir = base / "gigaam"
         if not gigaam_dir.is_dir():
             continue
@@ -372,21 +379,7 @@ def _discover_single_model_asset(
     filenames: tuple[str, ...],
     models_dir: str | os.PathLike[str] | None = None,
 ) -> str | None:
-    candidates: list[Path] = []
-    if models_dir:
-        candidates.append(Path(models_dir).expanduser().resolve())
-    for env_key in ("PROJECT_AGY_MODELS_DIR", "AGY_VOICE_MODELS_DIR"):
-        env_val = os.environ.get(env_key)
-        if env_val:
-            candidates.append(Path(env_val).expanduser().resolve())
-    candidates.append(DEFAULT_MODELS_DIR)
-
-    seen: set[str] = set()
-    for base in candidates:
-        key = str(base).lower()
-        if key in seen or not base.is_dir():
-            continue
-        seen.add(key)
+    for base in _iter_model_dir_candidates(models_dir):
         target_dir = base / subdir
         if not target_dir.is_dir():
             continue
@@ -475,11 +468,18 @@ class StreamingResampler:
         if self.src_rate > self.dst_rate and self.dst_rate > 0:
             cutoff = 0.45 * float(self.dst_rate) / float(self.src_rate)
             self._taps = _design_lowpass_fir(cutoff, num_taps=num_taps)
-        self._tail = np.zeros((num_taps - 1) if self._taps is not None else 0, dtype=np.float32)
+        self._tail_len = (num_taps - 1) if self._taps is not None else 0
+        self._tail = np.zeros(self._tail_len, dtype=np.float32)
+        self._pad_buf = np.zeros(0, dtype=np.float32)
+        self._work_buf = np.zeros(0, dtype=np.float32)
+        self._prev_sample: float = 0.0
+        self._has_prev: bool = False
         self._phase: float = 0.0
 
     def reset(self) -> None:
         self._tail.fill(0.0)
+        self._prev_sample = 0.0
+        self._has_prev = False
         self._phase = 0.0
 
     def process(self, chunk: np.ndarray) -> np.ndarray:
@@ -489,21 +489,45 @@ class StreamingResampler:
         if self.src_rate == self.dst_rate:
             return src
         if self._taps is not None:
-            padded = np.concatenate([self._tail, src])
-            self._tail = padded[-(self._taps.size - 1) :].copy()
+            pad_len = self._tail_len + src.size
+            if self._pad_buf.size < pad_len:
+                self._pad_buf = np.empty(pad_len, dtype=np.float32)
+            padded = self._pad_buf[:pad_len]
+            if self._tail_len:
+                padded[: self._tail_len] = self._tail
+                padded[self._tail_len :] = src
+                np.copyto(self._tail, padded[-self._tail_len :])
+            else:
+                padded[:] = src
             filt = np.convolve(padded, self._taps, mode="valid").astype(np.float32, copy=False)
         else:
             filt = src
-        # Exact sample-accurate fractional indexing carrying phase across chunks
         if filt.size == 0:
             return np.zeros(0, dtype=np.float32)
-        positions = np.arange(self._phase, float(filt.size), self._ratio, dtype=np.float64)
-        if positions.size == 0:
-            self._phase -= float(filt.size)
+        # Retain 1 overlap sample across chunks so linear interpolation never clamps at chunk edges.
+        if self._has_prev:
+            work_len = filt.size + 1
+            if self._work_buf.size < work_len:
+                self._work_buf = np.empty(work_len, dtype=np.float32)
+            work = self._work_buf[:work_len]
+            work[0] = self._prev_sample
+            work[1:] = filt
+        else:
+            work = filt
+        self._prev_sample = float(work[-1])
+        self._has_prev = True
+        if work.size < 2:
+            self._phase = max(0.0, self._phase)
             return np.zeros(0, dtype=np.float32)
-        self._phase = float(positions[-1] + self._ratio - filt.size)
-        xp = np.arange(filt.size, dtype=np.float64)
-        return np.interp(positions, xp, filt).astype(np.float32)
+        limit = float(work.size - 1)
+        positions = np.arange(self._phase, limit, self._ratio, dtype=np.float64)
+        if positions.size == 0:
+            self._phase -= limit
+            return np.zeros(0, dtype=np.float32)
+        self._phase = float(positions[-1] + self._ratio - limit)
+        idx = positions.astype(np.intp)
+        frac = (positions - idx).astype(np.float32)
+        return (work[idx] + frac * (work[idx + 1] - work[idx])).astype(np.float32, copy=False)
 
 
 def resample_audio(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
@@ -779,6 +803,11 @@ def normalize_for_diff(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").lower().strip(" .,!?-—…:;"))
 
 
+_SPEECH_ESPEAK_TAG_RE = re.compile(
+    r"\((?:en|ru|uk|de|fr|es|it|pl|zh|ja|ko|pt|nl|sv|fi|no|da|cs|tr|ar|he)(?:-[a-z]{2})?\)"
+)
+
+
 def clean_text_for_speech(text: str, max_chars: int = 240) -> str:
     """Strip markdown/code/URLs/espeak tags so spoken output stays crisp and natural."""
     if not text:
@@ -788,7 +817,8 @@ def clean_text_for_speech(text: str, max_chars: int = 240) -> str:
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
     cleaned = re.sub(r"https?://\S+", "ссылка", cleaned)
-    cleaned = re.sub(r"\([a-z]{2}(?:-[a-z]{2})?\)", " ", cleaned, flags=re.IGNORECASE)
+    # Case-sensitive lowercase espeak language tags only (preserves (OK), (AI), (PC), (UI), (US), (IT), (id))
+    cleaned = _SPEECH_ESPEAK_TAG_RE.sub(" ", cleaned)
     cleaned = re.sub(r"[*_~#>|&<]", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if max_chars > 0 and len(cleaned) > max_chars:
@@ -869,7 +899,10 @@ def _com_release(ptr: ctypes.c_void_p | int | None) -> None:
         return
     val = ptr.value if isinstance(ptr, ctypes.c_void_p) else ptr
     if val:
-        _com_vcall(val, 2, wintypes.ULONG, [])
+        try:
+            _com_vcall(val, 2, wintypes.ULONG, [])
+        except Exception:
+            pass
 
 
 _CLSID_MMDeviceEnumerator = _GUID.from_str("BCDE0395-E52F-467C-8E3D-C4579291692E")
@@ -880,273 +913,114 @@ _E_RENDER = 0
 _E_CONSOLE = 0
 
 
+def _get_ole32() -> Any:
+    global _OLE32_CACHE
+    with _OLE32_LOCK:
+        if _OLE32_CACHE is None:
+            ole32 = ctypes.OleDLL("ole32")
+            ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+            ole32.CoInitializeEx.restype = ctypes.c_long
+            ole32.CoCreateInstance.argtypes = [
+                ctypes.POINTER(_GUID),
+                ctypes.c_void_p,
+                wintypes.DWORD,
+                ctypes.POINTER(_GUID),
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            ole32.CoCreateInstance.restype = ctypes.c_long
+            ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+            ole32.CoTaskMemFree.restype = None
+            _OLE32_CACHE = ole32
+        return _OLE32_CACHE
+
+
+def _get_thread_enumerator(ole32: Any) -> ctypes.c_void_p | None:
+    enumerator = getattr(_ENDPOINT_TLS, "enumerator", None)
+    if enumerator is not None and enumerator.value:
+        return enumerator
+    co_inited = bool(getattr(_ENDPOINT_TLS, "co_inited", False))
+    if not co_inited:
+        try:
+            hr_co = ole32.CoInitializeEx(None, 0)
+            co_inited = hr_co in (0, 1)
+            _ENDPOINT_TLS.co_inited = co_inited
+        except OSError:
+            pass
+    enumerator = ctypes.c_void_p()
+    hr = ole32.CoCreateInstance(
+        ctypes.byref(_CLSID_MMDeviceEnumerator),
+        None,
+        _CLSCTX_ALL,
+        ctypes.byref(_IID_IMMDeviceEnumerator),
+        ctypes.byref(enumerator),
+    )
+    if hr != 0 or not enumerator.value:
+        return None
+    _ENDPOINT_TLS.enumerator = enumerator
+    return enumerator
+
+
+def _drop_thread_enumerator() -> None:
+    enumerator = getattr(_ENDPOINT_TLS, "enumerator", None)
+    _ENDPOINT_TLS.enumerator = None
+    if enumerator is not None:
+        _com_release(enumerator)
+
+
 def get_windows_default_endpoint_id(capture: bool = True) -> str | None:
     """Return the live Windows CoreAudio endpoint ID for default mic/speaker.
 
-    Unlike cached PortAudio device indices, this instantly detects Bluetooth
-    headset connect/disconnect and default-device switching on Windows.
-    Returns None if unavailable or on non-Windows platforms.
+    Caches ``IMMDeviceEnumerator`` per calling thread to respect COM apartment
+    affinity while avoiding repeated CoInitialize/CoCreateInstance overhead on
+    every watchdog tick.
     """
     if sys.platform != "win32":
         return None
-    ole32 = ctypes.OleDLL("ole32")
-    need_uninit = False
-    try:
-        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
-        ole32.CoInitializeEx.restype = ctypes.c_long
-        hr_co = ole32.CoInitializeEx(None, 0)
-        need_uninit = hr_co in (0, 1)
-    except OSError:
-        pass
-
-    enumerator = ctypes.c_void_p()
-    device = ctypes.c_void_p()
-    id_ptr = ctypes.c_wchar_p()
-    try:
-        ole32.CoCreateInstance.argtypes = [
-            ctypes.POINTER(_GUID),
-            ctypes.c_void_p,
-            wintypes.DWORD,
-            ctypes.POINTER(_GUID),
-            ctypes.POINTER(ctypes.c_void_p),
-        ]
-        ole32.CoCreateInstance.restype = ctypes.c_long
-        hr = ole32.CoCreateInstance(
-            ctypes.byref(_CLSID_MMDeviceEnumerator),
-            None,
-            _CLSCTX_ALL,
-            ctypes.byref(_IID_IMMDeviceEnumerator),
-            ctypes.byref(enumerator),
-        )
-        if hr != 0 or not enumerator.value:
+    ole32 = _get_ole32()
+    data_flow = _E_CAPTURE if capture else _E_RENDER
+    for attempt in range(2):
+        enumerator = _get_thread_enumerator(ole32)
+        if enumerator is None:
             return None
-        data_flow = _E_CAPTURE if capture else _E_RENDER
-        # IMMDeviceEnumerator::GetDefaultAudioEndpoint (vtbl index 4)
-        hr = _com_vcall(
-            enumerator,
-            4,
-            ctypes.c_long,
-            [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
-            data_flow,
-            _E_CONSOLE,
-            ctypes.byref(device),
-        )
-        if hr != 0 or not device.value:
-            return None
-        # IMMDevice::GetId (vtbl index 5)
-        hr = _com_vcall(
-            device,
-            5,
-            ctypes.c_long,
-            [ctypes.POINTER(ctypes.c_wchar_p)],
-            ctypes.byref(id_ptr),
-        )
-        if hr != 0 or not id_ptr.value:
-            return None
-        return str(id_ptr.value)
-    except Exception:
-        return None
-    finally:
-        if id_ptr.value:
-            try:
-                ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
-                ole32.CoTaskMemFree(ctypes.cast(id_ptr, ctypes.c_void_p))
-            except Exception:
-                pass
-        _com_release(device)
-        _com_release(enumerator)
-        if need_uninit:
-            try:
-                ole32.CoUninitialize()
-            except Exception:
-                pass
-
-
-# ---------------------------------------------------------------------------
-# Pure Windows Media Foundation in-memory audio decoder (MP3/AAC/WAV -> PCM)
-# Avoids ffmpeg / PyAV / pydub completely on Windows Python 3.15.
-# ---------------------------------------------------------------------------
-
-_MF_VERSION = 0x00020070
-_MF_SOURCE_READER_FIRST_AUDIO_STREAM = 0xFFFFFFFD
-_MF_SOURCE_READERF_ENDOFSTREAM = 0x00000002
-
-_MF_MT_MAJOR_TYPE = _GUID.from_str("48eba18e-f8c9-4687-bf11-0a74c9f96a8f")
-_MF_MT_SUBTYPE = _GUID.from_str("f7e34c9a-42e8-4714-b74b-cb29d72c35e5")
-_MF_MT_AUDIO_NUM_CHANNELS = _GUID.from_str("37e48bf5-645e-4c5b-89de-ada9e29b696a")
-_MF_MT_AUDIO_SAMPLES_PER_SECOND = _GUID.from_str("5faeeae7-0290-4c31-9e8a-c534f68d9dba")
-_MF_MT_AUDIO_BITS_PER_SAMPLE = _GUID.from_str("f2deb57f-40fa-4764-aa33-ed4f2d1ff669")
-_MFMediaType_Audio = _GUID.from_str("73647561-0000-0010-8000-00aa00389b71")
-_MFAudioFormat_Float = _GUID.from_str("00000003-0000-0010-8000-00aa00389b71")
-
-
-def _ensure_mf_started() -> tuple[Any, Any, Any, Any]:
-    """Initialize COM (tolerating existing STA) and MFStartup once per process."""
-    global _MF_STARTED
-    ole32 = ctypes.OleDLL("ole32")
-    shlwapi = ctypes.WinDLL("shlwapi")
-    mfplat = ctypes.WinDLL("mfplat")
-    mfreadwrite = ctypes.WinDLL("mfreadwrite")
-
-    try:
-        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
-        ole32.CoInitializeEx.restype = ctypes.c_long
-        ole32.CoInitializeEx(None, 0)
-    except OSError:
-        pass
-
-    with _MF_LOCK:
-        if not _MF_STARTED:
-            mfplat.MFStartup.argtypes = [wintypes.ULONG, wintypes.DWORD]
-            mfplat.MFStartup.restype = ctypes.c_long
-            hr = mfplat.MFStartup(_MF_VERSION, 0)
-            if hr != 0:
-                raise OSError(f"MFStartup failed with HRESULT 0x{hr & 0xFFFFFFFF:08X}")
-            _MF_STARTED = True
-
-    shlwapi.SHCreateMemStream.argtypes = [ctypes.c_void_p, wintypes.UINT]
-    shlwapi.SHCreateMemStream.restype = ctypes.c_void_p
-    mfplat.MFCreateMFByteStreamOnStream.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    mfplat.MFCreateMFByteStreamOnStream.restype = ctypes.c_long
-    mfplat.MFCreateMediaType.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
-    mfplat.MFCreateMediaType.restype = ctypes.c_long
-    mfreadwrite.MFCreateSourceReaderFromByteStream.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_void_p),
-    ]
-    mfreadwrite.MFCreateSourceReaderFromByteStream.restype = ctypes.c_long
-    return ole32, shlwapi, mfplat, mfreadwrite
-
-
-def decode_mp3_to_pcm_windows(mp3_bytes: bytes, target_rate: int | None = None) -> tuple[np.ndarray, int]:
-    """Decode MP3 (or any MF-supported audio container) bytes to mono float32 PCM in memory."""
-    if sys.platform != "win32":
-        raise RuntimeError("Windows Media Foundation decoding is only available on Windows")
-    if not mp3_bytes:
-        return np.zeros(0, dtype=np.float32), target_rate or 24000
-
-    _, shlwapi, mfplat, mfreadwrite = _ensure_mf_started()
-
-    raw_buf = ctypes.create_string_buffer(mp3_bytes, len(mp3_bytes))
-    istream = shlwapi.SHCreateMemStream(ctypes.cast(raw_buf, ctypes.c_void_p), len(mp3_bytes))
-    if not istream:
-        raise RuntimeError("SHCreateMemStream returned NULL")
-
-    bstream = ctypes.c_void_p()
-    reader = ctypes.c_void_p()
-    mtype = ctypes.c_void_p()
-    out_type = ctypes.c_void_p()
-    try:
-        hr = mfplat.MFCreateMFByteStreamOnStream(istream, ctypes.byref(bstream))
-        if hr != 0:
-            raise OSError(f"MFCreateMFByteStreamOnStream failed: 0x{hr & 0xFFFFFFFF:08X}")
-
-        hr = mfreadwrite.MFCreateSourceReaderFromByteStream(bstream, None, ctypes.byref(reader))
-        if hr != 0:
-            raise OSError(f"MFCreateSourceReaderFromByteStream failed: 0x{hr & 0xFFFFFFFF:08X}")
-
-        hr = mfplat.MFCreateMediaType(ctypes.byref(mtype))
-        if hr != 0:
-            raise OSError(f"MFCreateMediaType failed: 0x{hr & 0xFFFFFFFF:08X}")
-
-        _com_vcall(
-            mtype, 24, ctypes.c_long,
-            [ctypes.POINTER(_GUID), ctypes.POINTER(_GUID)],
-            ctypes.byref(_MF_MT_MAJOR_TYPE), ctypes.byref(_MFMediaType_Audio),
-        )
-        _com_vcall(
-            mtype, 24, ctypes.c_long,
-            [ctypes.POINTER(_GUID), ctypes.POINTER(_GUID)],
-            ctypes.byref(_MF_MT_SUBTYPE), ctypes.byref(_MFAudioFormat_Float),
-        )
-        hr = _com_vcall(
-            reader, 7, ctypes.c_long,
-            [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p],
-            _MF_SOURCE_READER_FIRST_AUDIO_STREAM, None, mtype,
-        )
-        if hr != 0:
-            raise OSError(f"SetCurrentMediaType(Float) failed: 0x{hr & 0xFFFFFFFF:08X}")
-
-        hr = _com_vcall(
-            reader, 6, ctypes.c_long,
-            [wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)],
-            _MF_SOURCE_READER_FIRST_AUDIO_STREAM, ctypes.byref(out_type),
-        )
-        if hr != 0:
-            raise OSError(f"GetCurrentMediaType failed: 0x{hr & 0xFFFFFFFF:08X}")
-
-        sr = wintypes.UINT()
-        ch = wintypes.UINT()
-        bps = wintypes.UINT()
-        _com_vcall(out_type, 7, ctypes.c_long, [ctypes.POINTER(_GUID), ctypes.POINTER(wintypes.UINT)], ctypes.byref(_MF_MT_AUDIO_SAMPLES_PER_SECOND), ctypes.byref(sr))
-        _com_vcall(out_type, 7, ctypes.c_long, [ctypes.POINTER(_GUID), ctypes.POINTER(wintypes.UINT)], ctypes.byref(_MF_MT_AUDIO_NUM_CHANNELS), ctypes.byref(ch))
-        _com_vcall(out_type, 7, ctypes.c_long, [ctypes.POINTER(_GUID), ctypes.POINTER(wintypes.UINT)], ctypes.byref(_MF_MT_AUDIO_BITS_PER_SAMPLE), ctypes.byref(bps))
-
-        pcm_chunks: list[bytes] = []
-        while True:
-            stream_idx = wintypes.DWORD()
-            flags = wintypes.DWORD()
-            ts = ctypes.c_longlong()
-            sample = ctypes.c_void_p()
+        device = ctypes.c_void_p()
+        id_ptr = ctypes.c_wchar_p()
+        try:
+            # IMMDeviceEnumerator::GetDefaultAudioEndpoint (vtbl index 4)
             hr = _com_vcall(
-                reader, 9, ctypes.c_long,
-                [
-                    wintypes.DWORD, wintypes.DWORD,
-                    ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
-                    ctypes.POINTER(ctypes.c_longlong), ctypes.POINTER(ctypes.c_void_p),
-                ],
-                _MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
-                ctypes.byref(stream_idx), ctypes.byref(flags),
-                ctypes.byref(ts), ctypes.byref(sample),
+                enumerator,
+                4,
+                ctypes.c_long,
+                [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                data_flow,
+                _E_CONSOLE,
+                ctypes.byref(device),
             )
-            if hr != 0:
-                raise OSError(f"ReadSample failed: 0x{hr & 0xFFFFFFFF:08X}")
-            if sample.value:
-                buf = ctypes.c_void_p()
+            if hr != 0 or not device.value:
+                if attempt == 0:
+                    _drop_thread_enumerator()
+                    continue
+                return None
+            # IMMDevice::GetId (vtbl index 5)
+            hr = _com_vcall(
+                device,
+                5,
+                ctypes.c_long,
+                [ctypes.POINTER(ctypes.c_wchar_p)],
+                ctypes.byref(id_ptr),
+            )
+            if hr != 0 or not bool(id_ptr) or not id_ptr.value:
+                return None
+            return str(id_ptr.value)
+        except Exception:
+            if attempt == 0:
+                _drop_thread_enumerator()
+                continue
+            return None
+        finally:
+            if bool(id_ptr):
                 try:
-                    hr = _com_vcall(sample, 41, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(buf))
-                    if hr != 0:
-                        raise OSError(f"ConvertToContiguousBuffer failed: 0x{hr & 0xFFFFFFFF:08X}")
-                    data_ptr = ctypes.c_void_p()
-                    max_len = wintypes.DWORD()
-                    cur_len = wintypes.DWORD()
-                    hr = _com_vcall(
-                        buf, 3, ctypes.c_long,
-                        [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD)],
-                        ctypes.byref(data_ptr), ctypes.byref(max_len), ctypes.byref(cur_len),
-                    )
-                    if hr == 0:
-                        try:
-                            if cur_len.value > 0 and data_ptr.value:
-                                pcm_chunks.append(ctypes.string_at(data_ptr.value, cur_len.value))
-                        finally:
-                            _com_vcall(buf, 4, ctypes.c_long, [])
-                finally:
-                    _com_release(buf)
-                    _com_release(sample)
-            if flags.value & _MF_SOURCE_READERF_ENDOFSTREAM:
-                break
-
-        raw_pcm = b"".join(pcm_chunks)
-        if bps.value == 32:
-            pcm = np.frombuffer(raw_pcm, dtype=np.float32).copy()
-        elif bps.value == 16:
-            pcm = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        else:
-            raise ValueError(f"Unexpected MF decoded bit depth: {bps.value}")
-
-        sample_rate = int(sr.value) if sr.value else 24000
-        if ch.value > 1 and pcm.size > 0:
-            pcm = pcm.reshape(-1, int(ch.value)).mean(axis=1).astype(np.float32)
-
-        if target_rate and target_rate != sample_rate and pcm.size > 0:
-            pcm = resample_linear(pcm, sample_rate, target_rate)
-            sample_rate = target_rate
-        return pcm, sample_rate
-    finally:
-        _com_release(out_type)
-        _com_release(mtype)
-        _com_release(reader)
-        _com_release(bstream)
-        _com_release(istream)
+                    ole32.CoTaskMemFree(ctypes.cast(id_ptr, ctypes.c_void_p))
+                except Exception:
+                    pass
+            _com_release(device)
+    return None

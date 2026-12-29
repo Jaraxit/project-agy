@@ -583,78 +583,14 @@
     }
   }
 
-  function renderScoutDelegations(items) {
-    const list = document.getElementById("scoutDelegations");
-    const cnt = document.getElementById("scoutDelCount");
+  function updateScoutPendingBadge(info) {
     const badge = document.getElementById("scoutPendingBadge");
-    const en = uiLang === "en";
-    const all = Array.isArray(items) ? items : [];
-    const pendingCount = all.filter((d) => d.status === "pending").length;
-    const pendingTopics = Array.isArray(scoutInfo?.topics) ? scoutInfo.topics.filter((t) => t.status === "proposed").length : 0;
-    const totalPending = pendingCount + pendingTopics;
-    if (cnt) cnt.textContent = pendingCount ? `${pendingCount} pending` : String(all.length);
-    if (badge) {
-      badge.hidden = totalPending === 0;
-      badge.textContent = totalPending ? `!${totalPending}` : "";
-    }
-    if (!list) return;
-    list.replaceChildren();
-    const statusLabels = en
-      ? { pending: "Awaiting approval", running: "Running…", done: "Done", rejected: "Declined", error: "Error", cancelled: "Cancelled" }
-      : { pending: "Ждёт разрешения", running: "Выполняется…", done: "Готово", rejected: "Отклонено", error: "Ошибка", cancelled: "Отменено" };
-    for (const d of all.slice().sort((a, b) => (a.status === "pending" ? -1 : b.status === "pending" ? 1 : (b.updatedAt || 0) - (a.updatedAt || 0)))) {
-      const card = document.createElement("div");
-      card.className = `scout-del-item ${d.status || "pending"}`;
-      const head = document.createElement("div");
-      head.className = "scout-del-head";
-      const title = document.createElement("strong");
-      title.className = "small";
-      title.textContent = d.title || d.id;
-      const st = document.createElement("span");
-      st.className = "badge";
-      st.textContent = `${statusLabels[d.status] || d.status} · ${d.id}`;
-      head.append(title, st);
-      card.append(head);
-      if (d.reason) {
-        const reason = document.createElement("div");
-        reason.className = "muted small";
-        reason.textContent = d.reason;
-        card.append(reason);
-      }
-      const promptBox = document.createElement("div");
-      promptBox.className = "scout-del-prompt";
-      promptBox.textContent = d.prompt || "";
-      card.append(promptBox);
-      if (d.result) {
-        const res = document.createElement("div");
-        res.className = "small muted";
-        res.textContent = d.result;
-        card.append(res);
-      }
-      if (d.status === "pending") {
-        const actions = document.createElement("div");
-        actions.className = "row";
-        const okBtn = document.createElement("button");
-        okBtn.type = "button";
-        okBtn.className = "btn success small-btn";
-        okBtn.textContent = en ? "Approve (Antigravity)" : "Разрешить (Antigravity)";
-        okBtn.onclick = () => window.decideScoutDelegation(d.id, "approve");
-        const noBtn = document.createElement("button");
-        noBtn.type = "button";
-        noBtn.className = "btn danger small-btn";
-        noBtn.textContent = en ? "Decline" : "Отклонить";
-        noBtn.onclick = () => window.decideScoutDelegation(d.id, "reject");
-        actions.append(okBtn, noBtn);
-        card.append(actions);
-      }
-      list.append(card);
-    }
-    if (!list.childElementCount) {
-      const empty = document.createElement("div");
-      empty.className = "muted small";
-      empty.textContent = en ? "No delegation requests" : "Запросов нет";
-      list.append(empty);
-    }
+    if (!badge) return;
+    const pendingD = Array.isArray(info?.delegations) ? info.delegations.filter((d) => d.status === "pending").length : 0;
+    const pendingT = Array.isArray(info?.topics) ? info.topics.filter((t) => t.status === "proposed").length : 0;
+    const totalPending = pendingD + pendingT;
+    badge.hidden = totalPending === 0;
+    badge.textContent = totalPending ? `!${totalPending}` : "";
   }
 
   window.setScoutLogFilter = function (filter) {
@@ -675,8 +611,13 @@
       const data = await res.json();
       if (Array.isArray(data.logs)) scoutLogs = data.logs;
       renderScoutLog();
-      if (Array.isArray(data.delegations)) renderScoutDelegations(data.delegations);
-    } catch {}
+      if (Array.isArray(data.delegations)) {
+        scoutInfo = { ...scoutInfo, delegations: data.delegations };
+        updateScoutPendingBadge(scoutInfo);
+      }
+    } catch (err) {
+      console.warn("refreshScoutLog failed:", err);
+    }
   };
 
   window.decideScoutDelegation = async function (id, decision) {
@@ -767,14 +708,18 @@
       const headers = {};
       const tok = urlToken || statusData?.pairingToken || "";
       if (tok) headers.Authorization = "Bearer " + tok;
-      await fetch("/api/scout/scan", { method: "POST", headers });
+      const res = await fetch("/api/scout/scan", { method: "POST", headers });
+      if (!res.ok) throw new Error("HTTP " + res.status);
       showToast(en ? "Scan started" : "Сканирование запущено");
-    } catch {}
+    } catch (err) {
+      console.warn("triggerScoutScan failed:", err);
+      showToast(String(err), "err");
+    }
   };
 
   window.toggleScoutPush = async function (enabled) {
     if (enabled && "Notification" in window && Notification.permission === "default") {
-      try { await Notification.requestPermission(); } catch {}
+      try { await Notification.requestPermission(); } catch (err) { console.warn("Notification permission request failed:", err); }
     }
     window.toggleScoutSource("scoutPushEnabled", enabled);
   };
@@ -790,11 +735,13 @@
         tag: msg.id || "agyscout",
       });
       n.onclick = () => {
-        try { window.focus(); } catch {}
+        try { window.focus(); } catch (err) { console.warn("window.focus failed:", err); }
         window.switchTab("scout");
         n.close();
       };
-    } catch {}
+    } catch (err) {
+      console.warn("Notification dispatch failed:", err);
+    }
   }
 
   window.toggleScoutSource = async function (field, enabled) {
@@ -807,27 +754,12 @@
       const headers = { "Content-Type": "application/json" };
       const tok = urlToken || statusData?.pairingToken || "";
       if (tok) headers.Authorization = "Bearer " + tok;
-      await fetch("/api/config", { method: "POST", headers, body: JSON.stringify({ [field]: Boolean(enabled) }) });
-    } catch {}
-  };
-
-  window.addScoutTopic = async function () {
-    const inp = document.getElementById("scoutTopicInput");
-    const name = String(inp?.value || "").trim();
-    if (!name) return;
-    if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: "scout_topic_action", action: "add", name }));
-      inp.value = "";
-      return;
+      const res = await fetch("/api/config", { method: "POST", headers, body: JSON.stringify({ [field]: Boolean(enabled) }) });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+    } catch (err) {
+      console.warn("toggleScoutSource failed:", err);
+      showToast(String(err), "err");
     }
-    try {
-      const headers = { "Content-Type": "application/json" };
-      const tok = urlToken || statusData?.pairingToken || "";
-      if (tok) headers.Authorization = "Bearer " + tok;
-      await fetch("/api/scout/topics", { method: "POST", headers, body: JSON.stringify({ name }) });
-      inp.value = "";
-      window.refreshScoutLog();
-    } catch {}
   };
 
   window.scoutTopicAction = async function (id, action) {
@@ -839,9 +771,13 @@
       const headers = { "Content-Type": "application/json" };
       const tok = urlToken || statusData?.pairingToken || "";
       if (tok) headers.Authorization = "Bearer " + tok;
-      await fetch(`/api/scout/topics/${encodeURIComponent(id)}`, { method: "POST", headers, body: JSON.stringify({ action }) });
+      const res = await fetch(`/api/scout/topics/${encodeURIComponent(id)}`, { method: "POST", headers, body: JSON.stringify({ action }) });
+      if (!res.ok) throw new Error("HTTP " + res.status);
       window.refreshScoutLog();
-    } catch {}
+    } catch (err) {
+      console.warn("scoutTopicAction failed:", err);
+      showToast(String(err), "err");
+    }
   };
 
   function renderScoutPcAndTopics(info) {
@@ -878,7 +814,7 @@
       scoutLogs = info.logs;
     }
     renderScoutLog();
-    renderScoutDelegations(info.delegations || []);
+    updateScoutPendingBadge(scoutInfo);
     renderScoutPcAndTopics(scoutInfo);
     const list = el("scoutTasks");
     list.replaceChildren();
@@ -967,7 +903,9 @@
       if (!res.ok) return;
       const d = await res.json();
       renderScoutConnList(d.connectors || []);
-    } catch {}
+    } catch (err) {
+      console.warn("loadScoutConnectors failed:", err);
+    }
   }
 
   window.addScoutConnector = async function () {
@@ -997,10 +935,14 @@
   window.pollScoutConnectors = async function () {
     try {
       const res = await fetch("/api/scout/connectors/poll", { method: "POST", headers: authHeaders() });
+      if (!res.ok) throw new Error("HTTP " + res.status);
       const d = await res.json();
       renderScoutConnList(d.connectors || []);
       showToast(uiLang === "en" ? "Connectors polled" : "Коннекторы проверены");
-    } catch {}
+    } catch (err) {
+      console.warn("pollScoutConnectors failed:", err);
+      showToast(String(err), "err");
+    }
   };
 
   window.testScoutConnectorPush = async function () {
@@ -1012,7 +954,10 @@
       const sent = results.filter(r => r.status === "ok").length;
       showToast((uiLang === "en" ? "Sent " : "Отправлено ") + sent + "/" + results.length,
         !res.ok || !sent || sent < results.length ? "err" : "ok");
-    } catch {}
+    } catch (err) {
+      console.warn("testScoutConnectorPush failed:", err);
+      showToast(String(err), "err");
+    }
   };
 
   window.sendScout = function (command) {
@@ -1154,7 +1099,9 @@
           headers: authHeaders(),
           body: JSON.stringify({ uiLanguage: uiLang }),
         });
-      } catch {}
+      } catch (err) {
+        console.warn("setUiLang persist failed:", err);
+      }
     }
   };
 
@@ -1571,22 +1518,46 @@
     });
   }
 
-  setInterval(() => {
+  let _timersIntervalId = null;
+  let _activeTimerCount = 0;
+
+  function _tickTimerNodes() {
+    if (document.hidden) return;
     document.querySelectorAll("#timersList [data-deadline]").forEach(node => {
-      node.textContent = Math.max(0, Math.round(Number(node.dataset.deadline) - Date.now()/1000));
+      node.textContent = Math.max(0, Math.round(Number(node.dataset.deadline) - Date.now() / 1000));
     });
-  }, 1000);
+  }
+
+  function _syncTimerTicker() {
+    const shouldRun = _activeTimerCount > 0 && !document.hidden;
+    if (shouldRun && _timersIntervalId === null) {
+      _timersIntervalId = setInterval(_tickTimerNodes, 1000);
+    } else if (!shouldRun && _timersIntervalId !== null) {
+      clearInterval(_timersIntervalId);
+      _timersIntervalId = null;
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && _activeTimerCount > 0) _tickTimerNodes();
+    _syncTimerTicker();
+  });
 
   function renderTimers(timers) {
     if (statusData) statusData.timers = timers || [];
     const list = timers || [];
     lastTimersCount = list.length;
+    _activeTimerCount = list.length;
     updateQueueTimersKpi();
     const el = document.getElementById("timersList");
-    if (!el) return;
+    if (!el) {
+      _syncTimerTicker();
+      return;
+    }
     el.innerHTML = "";
     if (!list.length) {
       el.innerHTML = `<div class="muted small">${esc(t("no_timers"))}</div>`;
+      _syncTimerTicker();
       return;
     }
     list.forEach((tm) => {
@@ -1606,6 +1577,7 @@
       div.appendChild(delBtn);
       el.appendChild(div);
     });
+    _syncTimerTicker();
   }
 
   const editedSettings = new Set();
@@ -1761,7 +1733,7 @@
       const old = ws;
       ws = null;
       old.onclose = null;
-      try { old.close(); } catch {}
+      try { old.close(); } catch (err) { console.warn("ws close failed:", err); }
     }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const tok = urlToken || statusData?.pairingToken || "";
@@ -1855,8 +1827,8 @@
         if ("Notification" in window && Notification.permission === "granted") {
           try {
             const n = new Notification(title, { body: body.slice(0, 220), tag: d.actor || "agy" });
-            n.onclick = () => { try { window.focus(); } catch {} if (d.actor === "agyscout") window.switchTab("scout"); n.close(); };
-          } catch {}
+            n.onclick = () => { try { window.focus(); } catch (err) { console.warn("window.focus failed:", err); } if (d.actor === "agyscout") window.switchTab("scout"); n.close(); };
+          } catch (err) { console.warn("push Notification failed:", err); }
         }
       } else if (d.type === "history_cleared") {
         document.getElementById("scoutBox").replaceChildren();
@@ -1866,7 +1838,8 @@
         document.getElementById("scoutUnread").textContent = "";
         scoutLogs = [];
         renderScoutLog();
-        renderScoutDelegations([]);
+        scoutInfo = { ...scoutInfo, delegations: [], topics: [] };
+        updateScoutPendingBadge(scoutInfo);
         const box = document.getElementById("chatBox");
         if (box) box.innerHTML = "";
         callRows = [];
@@ -1902,9 +1875,12 @@
         if (!streamBubble) {
           streamBubble = document.createElement("div");
           streamBubble.className = "msg agent";
+          streamBubble.dataset.streamText = "";
           box.appendChild(streamBubble);
         }
-        streamBubble.textContent = d.fullText;
+        const nextText = d.fullText !== undefined ? String(d.fullText) : (streamBubble.dataset.streamText || "") + String(d.delta || "");
+        streamBubble.dataset.streamText = nextText;
+        streamBubble.textContent = nextText;
         box.scrollTop = box.scrollHeight;
       } else if (d.type === "chat_stream_end") {
         if (streamBubble) { streamBubble.remove(); streamBubble = null; }
@@ -1931,9 +1907,9 @@
         renderCallHistory([...callRows.filter(c => c.callId !== d.call.callId), d.call].slice(-15));
       } else if (d.type === "call_ended") {
         currentCallId = null;
-        try { audioEl.pause(); audioEl.onended = null; audioEl.onerror = null; } catch {}
-        try { if ("speechSynthesis" in window) speechSynthesis.cancel(); } catch {}
-        try { if (recognition) recognition.stop(); } catch {}
+        try { audioEl.pause(); audioEl.onended = null; audioEl.onerror = null; } catch (err) { console.warn("audio stop failed:", err); }
+        try { if ("speechSynthesis" in window) speechSynthesis.cancel(); } catch (err) { console.warn("speechSynthesis.cancel failed:", err); }
+        try { if (recognition) recognition.stop(); } catch (err) { console.warn("recognition.stop failed:", err); }
         document.getElementById("callBanner").classList.remove("visible");
       } else if (d.type === "ping") {
         ws.send(JSON.stringify({ type: "pong" }));
@@ -2103,13 +2079,13 @@
 
   window.interruptWebCall = function () {
     if ("speechSynthesis" in window) speechSynthesis.cancel();
-    try { audioEl.pause(); } catch {}
+    try { audioEl.pause(); } catch (err) { console.warn("audio pause failed:", err); }
     if (ws && currentCallId) ws.send(JSON.stringify({ type: "call_interrupt", callId: currentCallId }));
     triggerWebListen();
   };
 
   window.hangupCall = function () {
-    try { audioEl.pause(); } catch {}
+    try { audioEl.pause(); } catch (err) { console.warn("audio pause failed:", err); }
     if (ws && ws.readyState === 1 && currentCallId) ws.send(JSON.stringify({ type: "call_end", callId: currentCallId }));
     fetch("/api/agent/hangup" + authQuery(), { method: "POST", headers: authHeaders() }).catch(() => {});
   };
@@ -2121,7 +2097,7 @@
       if (m && ws) ws.send(JSON.stringify({ type: "call_speech", callId: currentCallId, text: m }));
       return;
     }
-    if (recognition) try { recognition.stop(); } catch {}
+    if (recognition) try { recognition.stop(); } catch (err) { console.warn("recognition stop failed:", err); }
     recognition = new SR();
     recognition.lang = uiLang === "en" ? "en-US" : "ru-RU";
     recognition.onresult = (e) => {
@@ -2134,7 +2110,7 @@
     recognition.onerror = (e) => {
       document.getElementById("callBannerSub").textContent = `${t("err_prefix")}: ${e.error || "mic"}`;
     };
-    try { recognition.start(); } catch {}
+    try { recognition.start(); } catch (err) { console.warn("recognition start failed:", err); }
   };
 
   window.testCallPhone = async function () {

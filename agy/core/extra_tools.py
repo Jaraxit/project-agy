@@ -19,7 +19,6 @@ import base64
 import ctypes
 import difflib
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -32,6 +31,60 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .power_tools import _ps_lit, _run_ps_json
+
+
+_USER32_SNAP: Any = None
+if os.name == "nt":
+    _USER32_SNAP = ctypes.WinDLL("user32", use_last_error=True)
+    _MONENUM_TYPE = ctypes.WINFUNCTYPE(
+        ctypes.c_bool, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM
+    )
+    _WNDENUM_SNAP_TYPE = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    _USER32_SNAP.EnumDisplayMonitors.argtypes = [
+        wintypes.HDC, ctypes.POINTER(wintypes.RECT), _MONENUM_TYPE, wintypes.LPARAM
+    ]
+    _USER32_SNAP.EnumDisplayMonitors.restype = wintypes.BOOL
+    _USER32_SNAP.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+    _USER32_SNAP.GetMonitorInfoW.restype = wintypes.BOOL
+    _USER32_SNAP.GetSystemMetrics.argtypes = [ctypes.c_int]
+    _USER32_SNAP.GetSystemMetrics.restype = ctypes.c_int
+    _USER32_SNAP.EnumWindows.argtypes = [_WNDENUM_SNAP_TYPE, wintypes.LPARAM]
+    _USER32_SNAP.EnumWindows.restype = wintypes.BOOL
+    _USER32_SNAP.IsWindowVisible.argtypes = [wintypes.HWND]
+    _USER32_SNAP.IsWindowVisible.restype = wintypes.BOOL
+    _USER32_SNAP.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _USER32_SNAP.GetWindowTextLengthW.restype = ctypes.c_int
+    _USER32_SNAP.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _USER32_SNAP.GetWindowTextW.restype = ctypes.c_int
+    _USER32_SNAP.GetForegroundWindow.argtypes = []
+    _USER32_SNAP.GetForegroundWindow.restype = wintypes.HWND
+    _USER32_SNAP.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _USER32_SNAP.ShowWindow.restype = wintypes.BOOL
+    _USER32_SNAP.MoveWindow.argtypes = [
+        wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.BOOL
+    ]
+    _USER32_SNAP.MoveWindow.restype = wintypes.BOOL
+    _USER32_SNAP.SetForegroundWindow.argtypes = [wintypes.HWND]
+    _USER32_SNAP.SetForegroundWindow.restype = wintypes.BOOL
+
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+_MAX_EXTRACT_ENTRIES = 5000
+_MAX_EXTRACT_FILE_BYTES = 256 * 1024 * 1024
+_MAX_EXTRACT_TOTAL_BYTES = 512 * 1024 * 1024
+_MAX_DIFF_FILE_BYTES = 10 * 1024 * 1024
 
 
 def _no_win() -> int:
@@ -81,7 +134,7 @@ $want = {lit}
 if (Get-Module -ListAvailable -Name AudioDeviceCmdlets) {{
   Import-Module AudioDeviceCmdlets
   $kind = {' "Recording" ' if is_in else ' "Playback" '}
-  $dev = Get-AudioDevice -List | Where-Object {{ $_.Type -eq $kind -and $_.Name.ToLower() -like "*$want*" }} | Select-Object -First 1
+  $dev = Get-AudioDevice -List | Where-Object {{ $_.Type -eq $kind -and $_.Name.ToLower().Contains($want) }} | Select-Object -First 1
   if (-not $dev) {{ @{{ ok = $false; error = "Audio device not found: $want" }} | ConvertTo-Json -Compress; exit 0 }}
   Set-AudioDevice -Index $dev.Index | Out-Null
   @{{ ok = $true; switched = [string]$dev.Name; method = 'AudioDeviceCmdlets' }} | ConvertTo-Json -Compress
@@ -117,7 +170,7 @@ public static class AudioSwitcher {{
     }}
 }}
 "@
-$ep = Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object {{ $_.InstanceId -like "*{{0.0.{flow}.00000000}}.*" -and $_.FriendlyName.ToLower() -like "*$want*" }} | Select-Object -First 1
+$ep = Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object {{ $_.InstanceId -like "*{{0.0.{flow}.00000000}}.*" -and $_.FriendlyName.ToLower().Contains($want) }} | Select-Object -First 1
 if (-not $ep) {{ @{{ ok = $false; error = "Audio endpoint not found: $want" }} | ConvertTo-Json -Compress; exit 0 }}
 $mm = [regex]::Match($ep.InstanceId, '\{{0\.0\.[01]\.00000000\}}\.(\{{[0-9a-fA-F\-]+\}})')
 if (-not $mm.Success) {{ @{{ ok = $false; error = "Cannot extract MMDevice ID" }} | ConvertTo-Json -Compress; exit 0 }}
@@ -143,7 +196,7 @@ def startup_audit(action: str = "list", name: str = "", scope: str = "HKCU") -> 
     if act == "list":
         ps = r"""
 $ErrorActionPreference = 'SilentlyContinue'
-$items = @()
+$items = New-Object System.Collections.Generic.List[object]
 function Get-ApprovedState($hivePath, $valName) {
   $b = (Get-ItemProperty -Path $hivePath -Name $valName -ErrorAction SilentlyContinue).$valName
   if ($null -eq $b -or $b.Length -lt 1) { return $true }
@@ -159,14 +212,14 @@ foreach ($pair in @(
       if ($p.Name -like 'PS*') { continue }
       $cmd = (([string]$p.Value) -replace '[\x00-\x1f\x7f]+', ' ')
       if ($cmd.Length -gt 140) { $cmd = $cmd.Substring(0, 140) }
-      $items += [pscustomobject]@{ scope = $pair.scope; name = $p.Name; enabled = (Get-ApprovedState $pair.app $p.Name); command = $cmd }
+      $items.Add([pscustomobject]@{ scope = $pair.scope; name = $p.Name; enabled = (Get-ApprovedState $pair.app $p.Name); command = $cmd })
     }
   }
 }
 foreach ($sf in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) {
   if ($sf -and (Test-Path $sf)) {
     Get-ChildItem $sf -File -ErrorAction SilentlyContinue | ForEach-Object {
-      $items += [pscustomobject]@{ scope = 'StartupFolder'; name = $_.Name; enabled = $true; command = $_.FullName }
+      $items.Add([pscustomobject]@{ scope = 'StartupFolder'; name = $_.Name; enabled = $true; command = $_.FullName })
     }
   }
 }
@@ -190,15 +243,23 @@ $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.S
         if not nm:
             return {"ok": False, "error": "name is required"}
         sc = "HKLM" if str(scope or "").upper() == "HKLM" else "HKCU"
+        run_path = rf"{sc}:\Software\Microsoft\Windows\CurrentVersion\Run"
         app_path = rf"{sc}:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
         b0 = 2 if act == "enable" else 3
         ps = rf"""
 $ErrorActionPreference = 'Stop'
+$rp = {_ps_lit(run_path)}
+$nm = {_ps_lit(nm)}
+$runProps = Get-ItemProperty -Path $rp -ErrorAction SilentlyContinue
+if ($null -eq $runProps -or -not ($runProps.PSObject.Properties.Name -contains $nm)) {{
+  @{{ ok = $false; error = "Run registry entry not found under {sc}: $nm (StartupFolder/LogonTask entries are read-only)" }} | ConvertTo-Json -Compress
+  exit 0
+}}
 $p = {_ps_lit(app_path)}
 if (-not (Test-Path $p)) {{ New-Item -Path $p -Force | Out-Null }}
 $bytes = [byte[]]({b0},0,0,0,0,0,0,0,0,0,0,0)
-New-ItemProperty -Path $p -Name {_ps_lit(nm)} -PropertyType Binary -Value $bytes -Force | Out-Null
-@{{ ok = $true; scope = '{sc}'; name = {_ps_lit(nm)}; enabled = {'$true' if act == 'enable' else '$false'} }} | ConvertTo-Json -Compress
+New-ItemProperty -Path $p -Name $nm -PropertyType Binary -Value $bytes -Force | Out-Null
+@{{ ok = $true; scope = '{sc}'; name = $nm; enabled = {'$true' if act == 'enable' else '$false'} }} | ConvertTo-Json -Compress
 """
         try:
             return _run_ps_json(ps, timeout=8.0)
@@ -227,6 +288,10 @@ def winget_check(limit: int = 25) -> Dict[str, Any]:
         return {"ok": False, "error": f"winget failed: {exc}"}
     if proc.returncode != 0:
         return {"ok": False, "error": f"winget exit {proc.returncode}: {(proc.stderr or proc.stdout or '').strip()[:200]}"}
+    try:
+        cap = max(1, min(100, int(limit or 25)))
+    except (TypeError, ValueError):
+        cap = 25
     lines = (proc.stdout or "").splitlines()
     rows: List[Dict[str, str]] = []
     started = False
@@ -237,15 +302,16 @@ def winget_check(limit: int = 25) -> Dict[str, Any]:
         if not started:
             if s.startswith("---") and len(s) >= 20:
                 started = True
-                columns = [m.start() for m in re.finditer(r"\S+", header)]
+                h_stripped = header.rstrip()
+                columns = [0] + [m.end() for m in re.finditer(r"\s{2,}", h_stripped)] if h_stripped else []
             else:
                 header = ln
             continue
         if not s or "upgrades available" in s.lower() or "обновлений доступно" in s.lower() or "no installed package" in s.lower():
             continue
         parts = re.split(r"\s{2,}", s)
-        if len(columns) >= 4 and len(ln) > columns[3] and all(ln[i-1].isspace() for i in columns[1:4]):
-            parts = [ln[i:j].strip() for i,j in zip(columns, columns[1:] + [len(ln)])]
+        if len(columns) >= 4 and len(ln) > columns[3] and all(i == 0 or ln[i - 1].isspace() for i in columns[1:4]):
+            parts = [ln[i:j].strip() for i, j in zip(columns, columns[1:] + [len(ln)])]
         elif len(parts) >= 4 and parts[-1].lower() in ("winget", "msstore"):
             fields = s.rsplit(None, 4)
             if len(fields) == 5:
@@ -257,7 +323,7 @@ def winget_check(limit: int = 25) -> Dict[str, Any]:
                 "current": parts[2][:24],
                 "available": parts[3][:24],
             })
-        if len(rows) >= max(1, min(100, int(limit or 25))):
+        if len(rows) >= cap:
             break
     return {"ok": True, "count": len(rows), "upgrades": rows}
 
@@ -277,31 +343,31 @@ def gpu_sensors() -> Dict[str, Any]:
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=8, creationflags=_no_win(),
             )
-            gpus = []
-            for ln in (q.stdout or "").splitlines():
-                parts = [p.strip() for p in ln.split(",")]
-                if len(parts) >= 8:
-                    gpus.append({
-                        "name": parts[0],
-                        "tempC": parts[1],
-                        "utilPercent": parts[2],
-                        "vramUsedMb": parts[3],
-                        "vramTotalMb": parts[4],
-                        "fanPercent": parts[5],
-                        "powerW": parts[6],
-                        "clockMhz": parts[7],
-                    })
-            p = subprocess.run(
-                [nvsmi, "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=8, creationflags=_no_win(),
-            )
-            procs = []
-            for ln in (p.stdout or "").splitlines():
-                parts = [x.strip() for x in ln.split(",")]
-                if len(parts) >= 3:
-                    procs.append({"pid": parts[0], "name": Path(parts[1]).name, "vramMb": parts[2]})
             if q.returncode == 0 and (q.stdout or "").strip():
+                gpus = []
+                for ln in (q.stdout or "").splitlines():
+                    parts = [p.strip() for p in ln.split(",")]
+                    if len(parts) >= 8:
+                        gpus.append({
+                            "name": parts[0],
+                            "tempC": parts[1],
+                            "utilPercent": parts[2],
+                            "vramUsedMb": parts[3],
+                            "vramTotalMb": parts[4],
+                            "fanPercent": parts[5],
+                            "powerW": parts[6],
+                            "clockMhz": parts[7],
+                        })
+                p = subprocess.run(
+                    [nvsmi, "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=8, creationflags=_no_win(),
+                )
+                procs = []
+                for ln in (p.stdout or "").splitlines():
+                    parts = [x.strip() for x in ln.split(",")]
+                    if len(parts) >= 3:
+                        procs.append({"pid": parts[0], "name": Path(parts[1]).name, "vramMb": parts[2]})
                 return {"ok": True, "provider": "nvidia-smi", "gpus": gpus, "vramProcesses": procs[:15]}
         except Exception:
             pass
@@ -326,23 +392,13 @@ $t = @(Get-CimInstance -Namespace root\WMI -ClassName MSAcpi_ThermalZoneTemperat
 
 def window_snap(layout: str = "left", title: str = "", monitor: int = 0) -> Dict[str, Any]:
     """Snap active or title-matched window to left/right/top/bottom/center/maximize on monitor N (0-indexed)."""
-    if os.name != "nt":
+    if os.name != "nt" or _USER32_SNAP is None:
         return {"ok": False, "error": "Windows only"}
-    user32 = ctypes.windll.user32
+    user32 = _USER32_SNAP
     lay = str(layout or "left").strip().lower()
     want = str(title or "").strip().lower()
 
-    # Enumerate monitors using working area (rcWork) so snapped windows respect the taskbar.
-    class _MONITORINFO(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", wintypes.DWORD),
-            ("rcMonitor", wintypes.RECT),
-            ("rcWork", wintypes.RECT),
-            ("dwFlags", wintypes.DWORD),
-        ]
-
     mons: List[tuple[int, int, int, int]] = []
-    MONENUM = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
 
     def _mcb(hmon, _hdc, rc, _lp):
         mi = _MONITORINFO()
@@ -354,7 +410,7 @@ def window_snap(layout: str = "left", title: str = "", monitor: int = 0) -> Dict
         mons.append((int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)))
         return True
 
-    user32.EnumDisplayMonitors(0, 0, MONENUM(_mcb), 0)
+    user32.EnumDisplayMonitors(None, None, _MONENUM_TYPE(_mcb), 0)
     if not mons:
         mons.append((0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)))
     mi = max(0, min(len(mons) - 1, int(monitor or 0)))
@@ -365,7 +421,6 @@ def window_snap(layout: str = "left", title: str = "", monitor: int = 0) -> Dict
     matched_title = ""
     if want:
         found: List[tuple[int, str]] = []
-        WNDENUM = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
         def _wcb(h, _lp):
             if not user32.IsWindowVisible(h):
@@ -379,17 +434,19 @@ def window_snap(layout: str = "left", title: str = "", monitor: int = 0) -> Dict
                 found.append((int(h), buf.value))
             return True
 
-        user32.EnumWindows(WNDENUM(_wcb), 0)
+        user32.EnumWindows(_WNDENUM_SNAP_TYPE(_wcb), 0)
         if not found:
             return {"ok": False, "error": f"No visible window matching '{title}'"}
         hwnd, matched_title = found[0]
     else:
-        hwnd = int(user32.GetForegroundWindow())
-        n = user32.GetWindowTextLengthW(hwnd)
-        if n > 0:
-            buf = ctypes.create_unicode_buffer(n + 1)
-            user32.GetWindowTextW(hwnd, buf, n + 1)
-            matched_title = buf.value
+        raw_hwnd = user32.GetForegroundWindow()
+        hwnd = int(raw_hwnd or 0)
+        if hwnd:
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n > 0:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                matched_title = buf.value
     if not hwnd:
         return {"ok": False, "error": "No target window found"}
 
@@ -435,7 +492,14 @@ def archive_helper(action: str = "list", archive_path: str = "", target_path: st
                 return {"ok": True, "format": "zip", "count": len(zf.infolist()), "entries": entries}
         tar_exe = shutil.which("tar")
         if tar_exe:
-            proc = subprocess.run([tar_exe, "-tf", str(ap)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=_no_win())
+            try:
+                proc = subprocess.run(
+                    [tar_exe, "-tf", "--", str(ap)],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=15, creationflags=_no_win(),
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                return {"ok": False, "error": f"tar list failed: {exc}"}
             if proc.returncode == 0:
                 names = [x for x in proc.stdout.splitlines() if x.strip()]
                 return {"ok": True, "format": "tar", "count": len(names), "entries": [{"name": n} for n in names[:120]]}
@@ -468,12 +532,50 @@ def archive_helper(action: str = "list", archive_path: str = "", target_path: st
         dest.mkdir(parents=True, exist_ok=True)
         if zipfile.is_zipfile(ap):
             with zipfile.ZipFile(ap, "r") as zf:
-                for info in zf.infolist():
-                    out_p = (dest / info.filename).resolve()
+                infos = zf.infolist()
+                if len(infos) > _MAX_EXTRACT_ENTRIES:
+                    return {"ok": False, "error": f"Archive exceeds max entry limit ({len(infos)} > {_MAX_EXTRACT_ENTRIES})"}
+                for info in infos:
+                    name = info.filename.replace("\\", "/")
+                    if not name or name.startswith("/") or re.match(r"^[A-Za-z]:", name) or ":" in name:
+                        return {"ok": False, "error": f"Blocked unsafe path in archive: {info.filename}"}
+                    mode = (info.external_attr >> 16) & 0o170000
+                    if mode == 0o120000:
+                        return {"ok": False, "error": f"Blocked symlink entry in archive: {info.filename}"}
+                    for part in name.split("/"):
+                        if part and part.split(".", 1)[0].upper() in _WIN_RESERVED_NAMES:
+                            return {"ok": False, "error": f"Blocked reserved Windows name in archive: {info.filename}"}
+                    out_p = (dest / name).resolve()
                     if out_p != dest and not out_p.is_relative_to(dest):
                         return {"ok": False, "error": f"Blocked unsafe path in archive: {info.filename}"}
-                zf.extractall(dest)
-                return {"ok": True, "format": "zip", "dest": str(dest), "files": len(zf.infolist())}
+                total_written = 0
+                extracted = 0
+                for info in infos:
+                    name = info.filename.replace("\\", "/")
+                    out_p = (dest / name).resolve()
+                    if info.is_dir():
+                        out_p.mkdir(parents=True, exist_ok=True)
+                    else:
+                        out_p.parent.mkdir(parents=True, exist_ok=True)
+                        file_written = 0
+                        with zf.open(info, "r") as src, open(out_p, "wb") as dst:
+                            while True:
+                                chunk = src.read(65536)
+                                if not chunk:
+                                    break
+                                file_written += len(chunk)
+                                total_written += len(chunk)
+                                if file_written > _MAX_EXTRACT_FILE_BYTES:
+                                    dst.close()
+                                    out_p.unlink(missing_ok=True)
+                                    return {"ok": False, "error": f"Archive entry exceeds size cap: {info.filename}"}
+                                if total_written > _MAX_EXTRACT_TOTAL_BYTES:
+                                    dst.close()
+                                    out_p.unlink(missing_ok=True)
+                                    return {"ok": False, "error": "Archive exceeds total extracted size cap"}
+                                dst.write(chunk)
+                        extracted += 1
+                return {"ok": True, "format": "zip", "dest": str(dest), "files": extracted}
         return {"ok": False, "error": "Safe extract supports .zip archives"}
 
     return {"ok": False, "error": f"Unknown archive_helper action: {act}"}
@@ -522,7 +624,22 @@ def qr_tool(action: str = "generate", data: str = "", image_path: str = "", outp
                 }
             if data_url.startswith("data:image/svg+xml;base64,"):
                 raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
-                if output_path:
+                if output_path and str(output_path).lower().endswith(".png"):
+                    try:
+                        import qrcode  # type: ignore
+                        out_png = Path(output_path).expanduser()
+                        out_png.parent.mkdir(parents=True, exist_ok=True)
+                        qrcode.make(payload).save(str(out_png))
+                        return {
+                            "ok": True,
+                            "path": str(out_png),
+                            "format": "png",
+                            "backend": "qrcode",
+                            "sizeBytes": out_png.stat().st_size,
+                        }
+                    except ImportError:
+                        out = Path(output_path).expanduser().with_suffix(".svg")
+                elif output_path:
                     out = Path(output_path).expanduser()
                 else:
                     out = Path.cwd() / f"qr_{uuid.uuid4().hex}.svg"
@@ -572,7 +689,8 @@ def qr_tool(action: str = "generate", data: str = "", image_path: str = "", outp
         try:
             from PIL import Image  # type: ignore
             from pyzbar.pyzbar import decode as zdec  # type: ignore
-            res = zdec(Image.open(ip))
+            with Image.open(ip) as img:
+                res = zdec(img)
             if not res:
                 return {"ok": True, "decoded": False, "data": "", "backend": "pyzbar"}
             return {"ok": True, "decoded": True, "data": res[0].data.decode("utf-8", errors="replace"), "backend": "pyzbar"}
@@ -594,11 +712,25 @@ def diff_preview(path_a: str, path_b: str, max_lines: int = 120) -> Dict[str, An
     if not pa.exists() or not pb.exists():
         return {"ok": False, "error": "Both path_a and path_b must exist"}
     if pa.is_file() and pb.is_file():
+        if pa.stat().st_size > _MAX_DIFF_FILE_BYTES or pb.stat().st_size > _MAX_DIFF_FILE_BYTES:
+            return {"ok": False, "error": f"File too large for diff_preview (max {_MAX_DIFF_FILE_BYTES // (1024 * 1024)} MB)"}
         left, right = pa.read_bytes(), pb.read_bytes()
-        def lines(raw):
-            return [s.rstrip("\r\n") + (" [no final newline]" if not s.endswith(("\n", "\r")) else
+        if b"\x00" in left[:8192] or b"\x00" in right[:8192]:
+            return {"ok": True, "kind": "binary", "identical": left == right, "diffLines": 0, "diff": "", "truncated": False}
+
+        def _decode_text(raw: bytes) -> str:
+            try:
+                return raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                return raw.decode("cp1251")
+
+        def lines(raw: bytes) -> List[str]:
+            return [
+                s.rstrip("\r\n") + (" [no final newline]" if not s.endswith(("\n", "\r")) else
                     " [CRLF]" if s.endswith("\r\n") else " [CR]" if s.endswith("\r") else "")
-                    for s in raw.decode("utf-8").splitlines(keepends=True)]
+                for s in _decode_text(raw).splitlines(keepends=True)
+            ]
+
         try:
             la, lb = lines(left), lines(right)
         except UnicodeDecodeError:
@@ -618,24 +750,39 @@ def diff_preview(path_a: str, path_b: str, max_lines: int = 120) -> Dict[str, An
             return h.hexdigest()[:16]
 
         incomplete = []
-        def _walk(root: Path) -> Dict[str, str]:
-            out: Dict[str, str] = {}
+
+        def _walk_sizes(root: Path) -> Dict[str, tuple[Path, int]]:
+            out: Dict[str, tuple[Path, int]] = {}
             for p in root.rglob("*"):
                 if p.is_file() and ".git" not in p.parts and "__pycache__" not in p.parts:
                     rel = p.relative_to(root).as_posix()
                     try:
-                        out[rel] = _hash_file(p)
+                        out[rel] = (p, int(p.stat().st_size))
                     except OSError:
                         incomplete.append(rel)
-
             return out
-        ma, mb = _walk(pa), _walk(pb)
+
+        sa, sb = _walk_sizes(pa), _walk_sizes(pb)
+        only_a = sorted(set(sa) - set(sb))
+        only_b = sorted(set(sb) - set(sa))
+        common = set(sa) & set(sb)
+        changed: List[str] = []
+        same = 0
+        for rel in sorted(common):
+            path_a_f, sz_a = sa[rel]
+            path_b_f, sz_b = sb[rel]
+            if sz_a != sz_b:
+                changed.append(rel)
+                continue
+            try:
+                if _hash_file(path_a_f) == _hash_file(path_b_f):
+                    same += 1
+                else:
+                    changed.append(rel)
+            except OSError:
+                incomplete.append(rel)
         if incomplete:
             return {"ok": False, "error": "Incomplete comparison", "unreadable": incomplete[:40]}
-        only_a = sorted(set(ma) - set(mb))
-        only_b = sorted(set(mb) - set(ma))
-        changed = sorted(k for k in set(ma) & set(mb) if ma[k] != mb[k])
-        same = len(set(ma) & set(mb)) - len(changed)
         return {
             "ok": True, "kind": "dir", "identical": not (only_a or only_b or changed),
             "sameCount": same, "onlyA": only_a[:40], "onlyB": only_b[:40], "different": changed[:40],
@@ -656,12 +803,15 @@ $fc = {fc}
 $classes = @('USB','Bluetooth','Camera','Image','MEDIA','AndroidUsbDeviceClass','WPD')
 $rows = @(Get-PnpDevice -PresentOnly | Where-Object {{ $classes -contains $_.Class }} | ForEach-Object {{
   $c = [string]$_.Class
-  if ($fc -ne '' -and $c.ToLower() -notlike "*$fc*" -and ([string]$_.FriendlyName).ToLower() -notlike "*$fc*") {{ return }}
+  if ($fc -ne '' -and (-not $c.ToLower().Contains($fc)) -and (-not ([string]$_.FriendlyName).ToLower().Contains($fc))) {{ return }}
   [pscustomobject]@{{ class = $c; name = ([string]$_.FriendlyName -replace '[\x00-\x1f\x7f]+', ' '); status = [string]$_.Status }}
 }} | Select-Object -First 80)
 @{{ ok = $true; count = $rows.Count; devices = $rows }} | ConvertTo-Json -Compress -Depth 4
 """
-    raw = _run_ps_json(ps, timeout=12.0)
+    try:
+        raw = _run_ps_json(ps, timeout=12.0)
+    except (subprocess.TimeoutExpired, OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "error": f"Failed to list USB/Bluetooth devices: {exc}"}
     if not isinstance(raw, dict):
         return {"ok": False, "error": "Failed to list USB/Bluetooth devices"}
     if isinstance(raw.get("devices"), dict):
@@ -691,32 +841,35 @@ def adb_quick(action: str = "devices", apk_path: str = "", output_path: str = ""
         return {"ok": False, "error": "adb not found (install Android platform-tools or set ANDROID_HOME)"}
     base = [adb] + (["-s", serial] if serial else [])
     act = str(action or "devices").strip().lower()
-    if act == "devices":
-        p = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=_no_win())
-        devs = [ln.strip() for ln in p.stdout.splitlines()[1:] if ln.strip()]
-        return {"ok": p.returncode == 0, "adb": adb, "devices": devs}
-    if act == "info":
-        m = subprocess.run(base + ["shell", "getprop ro.product.model; getprop ro.build.version.release; dumpsys battery | grep -E 'level|status'"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=_no_win())
-        return {"ok": m.returncode == 0, "output": (m.stdout or m.stderr).strip()[:500]}
-    if act == "screenshot":
-        out = Path(output_path).expanduser() if output_path else (Path.cwd() / f"adb_screen_{int(time.time())}.png")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        p = subprocess.run(base + ["exec-out", "screencap", "-p"], capture_output=True, timeout=15, creationflags=_no_win())
-        if p.returncode != 0 or not p.stdout:
-            return {"ok": False, "error": (p.stderr or b"screencap failed").decode("utf-8", errors="replace")[:200]}
-        out.write_bytes(p.stdout)
-        return {"ok": True, "path": str(out), "sizeBytes": len(p.stdout)}
-    if act == "install":
-        ap = Path(str(apk_path or "")).expanduser()
-        if not ap.is_file():
-            return {"ok": False, "error": f"APK not found: {ap}"}
-        p = subprocess.run(base + ["install", "-r", str(ap)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, creationflags=_no_win())
-        return {"ok": p.returncode == 0, "output": (p.stdout + "\n" + p.stderr).strip()[:500]}
-    if act == "logcat":
-        p = subprocess.run(base + ["logcat", "-d", "-t", "150", "*:E"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=_no_win())
-        lines = p.stdout.splitlines()
-        flt = str(log_filter or "").strip().lower()
-        if flt:
-            lines = [ln for ln in lines if flt in ln.lower()]
-        return {"ok": p.returncode == 0, "count": len(lines), "lines": [ln[:220] for ln in lines[-40:]]}
+    try:
+        if act == "devices":
+            p = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=_no_win())
+            devs = [ln.strip() for ln in p.stdout.splitlines()[1:] if ln.strip()]
+            return {"ok": p.returncode == 0, "adb": adb, "devices": devs}
+        if act == "info":
+            m = subprocess.run(base + ["shell", "getprop ro.product.model; getprop ro.build.version.release; dumpsys battery | grep -E 'level|status'"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=_no_win())
+            return {"ok": m.returncode == 0, "output": (m.stdout or m.stderr).strip()[:500]}
+        if act == "screenshot":
+            out = Path(output_path).expanduser() if output_path else (Path.cwd() / f"adb_screen_{int(time.time())}.png")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            p = subprocess.run(base + ["exec-out", "screencap", "-p"], capture_output=True, timeout=15, creationflags=_no_win())
+            if p.returncode != 0 or not p.stdout:
+                return {"ok": False, "error": (p.stderr or b"screencap failed").decode("utf-8", errors="replace")[:200]}
+            out.write_bytes(p.stdout)
+            return {"ok": True, "path": str(out), "sizeBytes": len(p.stdout)}
+        if act == "install":
+            ap = Path(str(apk_path or "")).expanduser()
+            if not ap.is_file():
+                return {"ok": False, "error": f"APK not found: {ap}"}
+            p = subprocess.run(base + ["install", "-r", str(ap)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, creationflags=_no_win())
+            return {"ok": p.returncode == 0, "output": (p.stdout + "\n" + p.stderr).strip()[:500]}
+        if act == "logcat":
+            p = subprocess.run(base + ["logcat", "-d", "-t", "150", "*:E"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=_no_win())
+            lines = p.stdout.splitlines()
+            flt = str(log_filter or "").strip().lower()
+            if flt:
+                lines = [ln for ln in lines if flt in ln.lower()]
+            return {"ok": p.returncode == 0, "count": len(lines), "lines": [ln[:220] for ln in lines[-40:]]}
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "error": f"ADB command failed: {exc}"}
     return {"ok": False, "error": f"Unknown adb_quick action: {act}"}

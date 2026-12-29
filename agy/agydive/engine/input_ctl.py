@@ -28,6 +28,7 @@ from ._win32 import (
     ensure_dpi_aware,
     get_cursor_pos,
     get_virtual_screen_rect,
+    high_res_timer,
     kernel32,
     user32,
 )
@@ -101,9 +102,7 @@ _LLKHF_INJECTED = 0x00000010
 
 _WM_QUIT = 0x0012
 _WM_KEYDOWN = 0x0100
-_WM_KEYUP = 0x0101
 _WM_SYSKEYDOWN = 0x0104
-_WM_SYSKEYUP = 0x0105
 
 _WM_MOUSEMOVE = 0x0200
 _WM_LBUTTONDOWN = 0x0201
@@ -114,8 +113,6 @@ _WM_XBUTTONDOWN = 0x020B
 _WM_MOUSEHWHEEL = 0x020E
 
 # Explicit 64-bit safe prototypes
-user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
-user32.SendInput.restype = wintypes.UINT
 _user32_err.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 _user32_err.SendInput.restype = wintypes.UINT
 user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
@@ -136,8 +133,6 @@ kernel32.GetCurrentThreadId.argtypes = []
 kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
 _HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_longlong, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
-user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
-user32.SetWindowsHookExW.restype = wintypes.HHOOK
 _user32_err.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
 _user32_err.SetWindowsHookExW.restype = wintypes.HHOOK
 
@@ -183,7 +178,7 @@ KEY_MAP: dict[str, int] = {
     "numlock": 0x90, "scrolllock": 0x91,
     "volume_mute": 0xAD, "volume_down": 0xAE, "volume_up": 0xAF,
     "media_next": 0xB0, "media_prev": 0xB1, "media_stop": 0xB2, "media_play_pause": 0xB3,
-    "semicolon": 0xBA, ";": 0xBA, "equal": 0xBB, "=": 0xBB, "plus": 0xBB,
+    "semicolon": 0xBA, ";": 0xBA, "equal": 0xBB, "=": 0xBB, "plus": 0xBB, "+": 0xBB,
     "comma": 0xBC, ",": 0xBC, "minus": 0xBD, "-": 0xBD, "period": 0xBE, ".": 0xBE,
     "slash": 0xBF, "/": 0xBF, "grave": 0xC0, "backtick": 0xC0, "`": 0xC0,
     "lbracket": 0xDB, "[": 0xDB, "backslash": 0xDC, "\\": 0xDC,
@@ -251,12 +246,13 @@ def _record_input_error(sent: int, expected: int, err_code: int) -> None:
     _log.warning("%s", reason)
 
 
-def _send_inputs(items: list[INPUT]) -> int:
+def _send_inputs_ex(items: list[INPUT]) -> tuple[int, int]:
     n = len(items)
     if n == 0:
-        return 0
+        return 0, 0
     total_sent = 0
     offset = 0
+    last_err = 0
     for attempt in range(2):
         rem = items[offset:]
         count = len(rem)
@@ -267,15 +263,21 @@ def _send_inputs(items: list[INPUT]) -> int:
         sent = int(_user32_err.SendInput(count, arr, _INPUT_SIZE))
         err = int(ctypes.get_last_error()) if sent < count else 0
         total_sent += sent
+        last_err = err
         if sent == count:
-            return total_sent
+            return total_sent, 0
         if sent > 0 and attempt == 0 and err != 5:
             offset += sent
             time.sleep(0.005)
             continue
         _record_input_error(total_sent, n, err)
         break
-    return total_sent
+    return total_sent, last_err
+
+
+def _send_inputs(items: list[INPUT]) -> int:
+    sent, _ = _send_inputs_ex(items)
+    return sent
 
 
 def _make_mouse_input(dx: int, dy: int, flags: int, mouse_data: int = 0) -> INPUT:
@@ -368,21 +370,22 @@ def move(
     step_s = 1.0 / max(30, min(240, fps))
     t0 = time.perf_counter()
 
-    while True:
-        if abort_event and abort_event.is_set():
-            return get_cursor_pos()
-        elapsed = time.perf_counter() - t0
-        u = min(1.0, elapsed / dur_s)
-        # Cubic ease-out: crisp fast start, gentle deceleration onto target.
-        eased = 1.0 - (1.0 - u) ** 3
-        nx = int(round(sx + (tx - sx) * eased))
-        ny = int(round(sy + (ty - sy) * eased))
-        _send_abs_move(nx, ny)
-        if u >= 1.0:
-            break
-        remaining = dur_s - (time.perf_counter() - t0)
-        if _sleep_cancelable(min(step_s, max(0.001, remaining)), abort_event):
-            return get_cursor_pos()
+    with high_res_timer(1):
+        while True:
+            if abort_event and abort_event.is_set():
+                return get_cursor_pos()
+            elapsed = time.perf_counter() - t0
+            u = min(1.0, elapsed / dur_s)
+            # Cubic ease-out: crisp fast start, gentle deceleration onto target.
+            eased = 1.0 - (1.0 - u) ** 3
+            nx = int(round(sx + (tx - sx) * eased))
+            ny = int(round(sy + (ty - sy) * eased))
+            _send_abs_move(nx, ny)
+            if u >= 1.0:
+                break
+            remaining = dur_s - (time.perf_counter() - t0)
+            if _sleep_cancelable(min(step_s, max(0.001, remaining)), abort_event):
+                return get_cursor_pos()
 
     return get_cursor_pos()
 
@@ -646,6 +649,9 @@ def drag_path(
     and guarantees button release in `finally:` even when `abort_event` fires.
     """
     ensure_dpi_aware()
+    btn = str(button or "left").strip().lower()
+    if btn not in _BUTTON_FLAGS:
+        raise ValueError(f"Unknown mouse button: {button!r}")
     if not points:
         return get_cursor_pos()
 
@@ -658,52 +664,53 @@ def drag_path(
         if on_point is not None:
             try:
                 on_point(x, y)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("drag_path on_point callback error: %s", exc)
 
     pressed = False
     try:
-        if hold:
-            _send_button(button, True)
-            pressed = True
-            if _sleep_cancelable(0.02, abort_event):
-                return get_cursor_pos()
+        with high_res_timer(1):
+            if hold:
+                _send_button(btn, True)
+                pressed = True
+                if _sleep_cancelable(0.02, abort_event):
+                    return get_cursor_pos()
 
-        _emit_cb(pts[0][0], pts[0][1])
-        last_cb_t = time.perf_counter()
+            _emit_cb(pts[0][0], pts[0][1])
+            last_cb_t = time.perf_counter()
 
-        if len(pts) >= 2:
-            cum: list[float] = [0.0]
-            for i in range(1, len(pts)):
-                dx = pts[i][0] - pts[i - 1][0]
-                dy = pts[i][1] - pts[i - 1][1]
-                cum.append(cum[-1] + math.hypot(dx, dy))
-            total_len = cum[-1]
-            dur_s = max(0.01, duration_ms / 1000.0)
-            n_seg = len(pts) - 1
-            t0 = time.perf_counter()
+            if len(pts) >= 2:
+                cum: list[float] = [0.0]
+                for i in range(1, len(pts)):
+                    dx = pts[i][0] - pts[i - 1][0]
+                    dy = pts[i][1] - pts[i - 1][1]
+                    cum.append(cum[-1] + math.hypot(dx, dy))
+                total_len = cum[-1]
+                dur_s = max(0.01, duration_ms / 1000.0)
+                n_seg = len(pts) - 1
+                t0 = time.perf_counter()
 
-            for i in range(1, len(pts)):
-                if abort_event and abort_event.is_set():
-                    break
-                frac = (cum[i] / total_len) if total_len > 0.0 else (i / n_seg)
-                target_t = t0 + dur_s * frac
-                rem = target_t - time.perf_counter()
-                if rem > 0.001:
-                    if _sleep_cancelable(rem, abort_event):
+                for i in range(1, len(pts)):
+                    if abort_event and abort_event.is_set():
                         break
-                px, py = pts[i]
-                _send_abs_move(px, py)
-                now = time.perf_counter()
-                if i == n_seg or (now - last_cb_t) >= (1.0 / 60.0):
-                    _emit_cb(px, py)
-                    last_cb_t = now
+                    frac = (cum[i] / total_len) if total_len > 0.0 else (i / n_seg)
+                    target_t = t0 + dur_s * frac
+                    rem = target_t - time.perf_counter()
+                    if rem > 0.001:
+                        if _sleep_cancelable(rem, abort_event):
+                            break
+                    px, py = pts[i]
+                    _send_abs_move(px, py)
+                    now = time.perf_counter()
+                    if i == n_seg or (now - last_cb_t) >= (1.0 / 60.0):
+                        _emit_cb(px, py)
+                        last_cb_t = now
 
-        if hold and not (abort_event and abort_event.is_set()):
-            _sleep_cancelable(0.02, abort_event)
+            if hold and not (abort_event and abort_event.is_set()):
+                _sleep_cancelable(0.02, abort_event)
     finally:
         if pressed:
-            _send_button(button, False)
+            _send_button(btn, False)
     return get_cursor_pos()
 
 
@@ -819,9 +826,15 @@ def _vk_input(vk: int, is_up: bool) -> INPUT:
 
 
 def _parse_combo(keys: str) -> list[int]:
-    parts = [p for p in keys.split("+") if p.strip()]
-    if not parts:
+    s = str(keys or "").strip()
+    if not s:
         raise ValueError("Empty key combo")
+    parts = [p.strip() for p in s.split("+")]
+    # Standalone "+" -> ["", ""]; trailing plus key e.g. "ctrl++" or "ctrl + +" -> [..., "", ""].
+    if len(parts) >= 2 and parts[-1] == "" and parts[-2] == "":
+        parts = parts[:-2] + ["+"]
+    if any(not p for p in parts):
+        raise ValueError(f"Invalid key combo: {keys!r}")
     return [resolve_vk(p) for p in parts]
 
 
@@ -882,28 +895,34 @@ def type_text(text: str, *, delay_ms: int = 0) -> None:
             if ch == "\n":
                 batch.append(_vk_input(0x0D, False))
                 batch.append(_vk_input(0x0D, True))
-                continue
-            if ch == "\t":
+            elif ch == "\t":
                 batch.append(_vk_input(0x09, False))
                 batch.append(_vk_input(0x09, True))
-                continue
-            raw = ch.encode("utf-16-le")
-            for i in range(0, len(raw), 2):
-                unit = int.from_bytes(raw[i : i + 2], "little")
-                batch.append(_make_key_input(0, unit, _KEYEVENTF_UNICODE))
-                batch.append(_make_key_input(0, unit, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP))
+            else:
+                cp = ord(ch)
+                if 0xD800 <= cp <= 0xDFFF:
+                    continue
+                raw = ch.encode("utf-16-le")
+                for i in range(0, len(raw), 2):
+                    unit = int.from_bytes(raw[i : i + 2], "little")
+                    batch.append(_make_key_input(0, unit, _KEYEVENTF_UNICODE))
+                    batch.append(_make_key_input(0, unit, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP))
             if len(batch) >= 128:
-                _send_inputs(batch)
+                sent, err = _send_inputs_ex(batch)
                 batch.clear()
+                if err == 5 or sent == 0:
+                    return
         if batch:
-            _send_inputs(batch)
+            _send_inputs_ex(batch)
         return
 
-    for ch in normalized:
+    chars = [ch for ch in normalized if ch in ("\n", "\t") or not (0xD800 <= ord(ch) <= 0xDFFF)]
+    last_idx = len(chars) - 1
+    for idx, ch in enumerate(chars):
         if ch == "\n":
-            _send_inputs([_vk_input(0x0D, False), _vk_input(0x0D, True)])
+            sent, err = _send_inputs_ex([_vk_input(0x0D, False), _vk_input(0x0D, True)])
         elif ch == "\t":
-            _send_inputs([_vk_input(0x09, False), _vk_input(0x09, True)])
+            sent, err = _send_inputs_ex([_vk_input(0x09, False), _vk_input(0x09, True)])
         else:
             raw = ch.encode("utf-16-le")
             seq: list[INPUT] = []
@@ -911,8 +930,11 @@ def type_text(text: str, *, delay_ms: int = 0) -> None:
                 unit = int.from_bytes(raw[i : i + 2], "little")
                 seq.append(_make_key_input(0, unit, _KEYEVENTF_UNICODE))
                 seq.append(_make_key_input(0, unit, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP))
-            _send_inputs(seq)
-        time.sleep(d / 1000.0)
+            sent, err = _send_inputs_ex(seq)
+        if err == 5 or sent == 0:
+            return
+        if idx < last_idx:
+            time.sleep(d / 1000.0)
 
 
 def _open_clipboard_retry(retries: int = 8, delay_s: float = 0.015) -> None:
@@ -1002,6 +1024,8 @@ class UserOverrideGuard:
         self.cooldown_s = max(0.0, cooldown_ms / 1000.0)
 
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._stop_event = threading.Event()
         self._armed = False
         self._turn_active = False
         self._overridden = False
@@ -1009,6 +1033,7 @@ class UserOverrideGuard:
         self._last_override: dict[str, int | str] | None = None
         self._last_override_ts = 0.0
         self._last_stop_ts = 0.0
+        self._last_hook_err_ts = 0.0
 
         self._thread: threading.Thread | None = None
         self._thread_id: int = 0
@@ -1020,6 +1045,7 @@ class UserOverrideGuard:
         self._running = False
         self._cb_queue: queue.SimpleQueue[tuple[Callable, tuple] | None] = queue.SimpleQueue()
         self._cb_thread: threading.Thread | None = None
+        self._fallback_cb_sem = threading.BoundedSemaphore(2)
 
     @property
     def is_running(self) -> bool:
@@ -1048,7 +1074,8 @@ class UserOverrideGuard:
 
     @property
     def last_override(self) -> dict[str, int | str] | None:
-        return self._last_override
+        with self._lock:
+            return dict(self._last_override) if self._last_override is not None else None
 
     def arm(self) -> None:
         """Start treating physical mouse movement/clicks as user override."""
@@ -1070,6 +1097,29 @@ class UserOverrideGuard:
             self._anchor = pos if pos is not None else get_cursor_pos()
             self._overridden = False
 
+    def _evaluate_mouse_locked(
+        self, msg: int, x: int, y: int, flags: int, extra_info: int
+    ) -> str | None:
+        if (extra_info & 0xFFFFFFFFFFFFFFFF) == self.magic:
+            return None
+        if self.ignore_all_injected and (flags & _LLMHF_INJECTED):
+            return None
+        if not self._armed:
+            return None
+        if msg in (_WM_LBUTTONDOWN, _WM_RBUTTONDOWN, _WM_MBUTTONDOWN, _WM_XBUTTONDOWN):
+            return "mouse_click"
+        if msg in (_WM_MOUSEWHEEL, _WM_MOUSEHWHEEL):
+            return "mouse_wheel"
+        if msg == _WM_MOUSEMOVE:
+            if self._anchor is None:
+                self._anchor = (x, y)
+                return None
+            dx = x - self._anchor[0]
+            dy = y - self._anchor[1]
+            if dx * dx + dy * dy >= self.move_threshold_px * self.move_threshold_px:
+                return "mouse_move"
+        return None
+
     def evaluate_mouse_event(
         self, msg: int, x: int, y: int, flags: int, extra_info: int
     ) -> str | None:
@@ -1078,31 +1128,12 @@ class UserOverrideGuard:
         Returns override reason string ("mouse_move", "mouse_click", "mouse_wheel")
         if this event should trigger user override, or None if it should be ignored.
         """
-        if (extra_info & 0xFFFFFFFFFFFFFFFF) == self.magic:
-            return None
-        if self.ignore_all_injected and (flags & _LLMHF_INJECTED):
-            return None
         with self._lock:
-            if not self._armed:
-                return None
-            if msg in (_WM_LBUTTONDOWN, _WM_RBUTTONDOWN, _WM_MBUTTONDOWN, _WM_XBUTTONDOWN):
-                return "mouse_click"
-            if msg in (_WM_MOUSEWHEEL, _WM_MOUSEHWHEEL):
-                return "mouse_wheel"
-            if msg == _WM_MOUSEMOVE:
-                if self._anchor is None:
-                    self._anchor = (x, y)
-                    return None
-                dx = x - self._anchor[0]
-                dy = y - self._anchor[1]
-                if dx * dx + dy * dy >= self.move_threshold_px * self.move_threshold_px:
-                    return "mouse_move"
-        return None
+            return self._evaluate_mouse_locked(msg, x, y, flags, extra_info)
 
-    def evaluate_key_event(
+    def _evaluate_key_locked(
         self, msg: int, vk: int, flags: int, extra_info: int, *, ctrl_down: bool, shift_down: bool
     ) -> str | None:
-        """Pure hotkey classifier for Emergency Stop detection."""
         if msg not in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
             return None
         if (extra_info & 0xFFFFFFFFFFFFFFFF) == self.magic:
@@ -1113,11 +1144,24 @@ class UserOverrideGuard:
             return "pause"
         if vk == 0x1B and ctrl_down and shift_down:  # Ctrl+Shift+Esc
             return "ctrl+shift+esc"
-        with self._lock:
-            can_esc_stop = self._armed or self._turn_active
-        if vk == 0x1B and self.esc_stops and can_esc_stop:  # Esc while thinking or acting
+        if vk == 0x1B and self.esc_stops and (self._armed or self._turn_active):
             return "esc"
         return None
+
+    def evaluate_key_event(
+        self, msg: int, vk: int, flags: int, extra_info: int, *, ctrl_down: bool, shift_down: bool
+    ) -> str | None:
+        """Pure hotkey classifier for Emergency Stop detection."""
+        with self._lock:
+            return self._evaluate_key_locked(
+                msg, vk, flags, extra_info, ctrl_down=ctrl_down, shift_down=shift_down
+            )
+
+    def _log_hook_exc(self, label: str, exc: Exception) -> None:
+        now_m = time.monotonic()
+        if now_m - self._last_hook_err_ts >= 5.0:
+            self._last_hook_err_ts = now_m
+            _log.warning("%s error: %s", label, exc)
 
     def _cb_worker(self) -> None:
         while True:
@@ -1127,126 +1171,162 @@ class UserOverrideGuard:
             cb, args = item
             try:
                 cb(*args)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.warning("UserOverrideGuard callback failed: %s", exc)
 
     def _enqueue_callback(self, cb: Callable | None, *args: object) -> None:
         if cb is None:
             return
-        if self._cb_thread is not None and self._cb_thread.is_alive():
+        cbt = self._cb_thread
+        if cbt is not None and cbt.is_alive():
             self._cb_queue.put((cb, args))
-        else:
-            # Fallback if evaluate/hook called without running dispatcher
-            threading.Thread(target=cb, args=args, daemon=True, name="agydive-guard-cb").start()
+            return
+        # Bounded fallback dispatcher with error containment if called without start().
+        if not self._fallback_cb_sem.acquire(blocking=False):
+            _log.warning("Dropping override callback because fallback queue is full")
+            return
+
+        def _runner() -> None:
+            try:
+                cb(*args)
+            except Exception as exc:
+                _log.warning("UserOverrideGuard fallback callback failed: %s", exc)
+            finally:
+                self._fallback_cb_sem.release()
+
+        threading.Thread(target=_runner, daemon=True, name="agydive-guard-cb").start()
 
     def _mouse_hook_proc(self, n_code: int, w_param: int, l_param: int) -> int:
         if n_code >= 0 and l_param:
             try:
                 info = ctypes.cast(l_param, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
                 msg = int(w_param)
-                reason = self.evaluate_mouse_event(
-                    msg, int(info.pt.x), int(info.pt.y), int(info.flags), int(info.dwExtraInfo)
-                )
-                if reason is not None:
-                    now = time.perf_counter()
-                    cb = None
-                    payload: dict[str, int | str] = {
-                        "reason": reason,
-                        "x": int(info.pt.x),
-                        "y": int(info.pt.y),
-                        "msg": msg,
-                    }
-                    with self._lock:
-                        if not self._overridden and (now - self._last_override_ts) >= self.cooldown_s:
-                            self._overridden = True
-                            self._armed = False
-                            self._last_override = payload
-                            self._last_override_ts = now
-                            cb = self.on_override
-                    if cb is not None:
-                        self._enqueue_callback(cb, reason, payload)
-            except Exception:
-                pass
+                x = int(info.pt.x)
+                y = int(info.pt.y)
+                flags = int(info.flags)
+                extra = int(info.dwExtraInfo)
+                now = time.perf_counter()
+                cb = None
+                reason: str | None = None
+                payload: dict[str, int | str] | None = None
+                with self._lock:
+                    reason = self._evaluate_mouse_locked(msg, x, y, flags, extra)
+                    if reason is not None and not self._overridden and (now - self._last_override_ts) >= self.cooldown_s:
+                        payload = {"reason": reason, "x": x, "y": y, "msg": msg}
+                        self._overridden = True
+                        self._armed = False
+                        self._last_override = payload
+                        self._last_override_ts = now
+                        cb = self.on_override
+                if cb is not None and reason is not None and payload is not None:
+                    self._enqueue_callback(cb, reason, payload)
+            except Exception as exc:
+                self._log_hook_exc("WH_MOUSE_LL", exc)
         return user32.CallNextHookEx(self._hook_mouse, n_code, w_param, l_param)
 
     def _kbd_hook_proc(self, n_code: int, w_param: int, l_param: int) -> int:
         if n_code >= 0 and l_param:
             try:
-                info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
-                ctrl_down = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
-                shift_down = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
-                hk = self.evaluate_key_event(
-                    int(w_param),
-                    int(info.vkCode),
-                    int(info.flags),
-                    int(info.dwExtraInfo),
-                    ctrl_down=ctrl_down,
-                    shift_down=shift_down,
-                )
-                if hk is not None:
+                msg = int(w_param)
+                if msg in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
+                    info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
+                    vk = int(info.vkCode)
+                    # Only query modifier state on Esc (avoids GetAsyncKeyState on every global keystroke).
+                    if vk == 0x1B:
+                        ctrl_down = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
+                        shift_down = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
+                    else:
+                        ctrl_down = False
+                        shift_down = False
+                    flags = int(info.flags)
+                    extra = int(info.dwExtraInfo)
                     now = time.perf_counter()
                     cb = None
+                    hk: str | None = None
                     with self._lock:
-                        if (now - self._last_stop_ts) >= self.cooldown_s:
+                        hk = self._evaluate_key_locked(
+                            msg, vk, flags, extra, ctrl_down=ctrl_down, shift_down=shift_down
+                        )
+                        if hk is not None and (now - self._last_stop_ts) >= self.cooldown_s:
                             self._last_stop_ts = now
                             self._overridden = True
                             self._armed = False
                             cb = self.on_emergency_stop
-                    if cb is not None:
+                    if cb is not None and hk is not None:
                         self._enqueue_callback(cb, hk)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._log_hook_exc("WH_KEYBOARD_LL", exc)
         return user32.CallNextHookEx(self._hook_kbd, n_code, w_param, l_param)
 
-    def _thread_main(self) -> None:
-        self._thread_id = int(kernel32.GetCurrentThreadId())
-        # Keep ctypes callback objects alive for the lifetime of the hooks.
-        self._mouse_cb_ref = _HOOKPROC(self._mouse_hook_proc)
-        ctypes.set_last_error(0)
-        self._hook_mouse = _user32_err.SetWindowsHookExW(_WH_MOUSE_LL, self._mouse_cb_ref, None, 0) or 0
-        if not self._hook_mouse:
-            _log.warning("SetWindowsHookExW(WH_MOUSE_LL) failed: winerr=%d", int(ctypes.get_last_error()))
-        if self.enable_keyboard_hook:
-            self._kbd_cb_ref = _HOOKPROC(self._kbd_hook_proc)
-            ctypes.set_last_error(0)
-            self._hook_kbd = _user32_err.SetWindowsHookExW(_WH_KEYBOARD_LL, self._kbd_cb_ref, None, 0) or 0
-            if not self._hook_kbd:
-                _log.warning("SetWindowsHookExW(WH_KEYBOARD_LL) failed: winerr=%d", int(ctypes.get_last_error()))
-        self._running = bool(self._hook_mouse or self._hook_kbd)
-        self._ready.set()
-
-        msg = wintypes.MSG()
-        while self._running:
-            ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-            if ret <= 0 or msg.message == _WM_QUIT:
-                break
-
+    def _unhook_all(self) -> None:
         if self._hook_mouse:
             user32.UnhookWindowsHookEx(self._hook_mouse)
             self._hook_mouse = 0
         if self._hook_kbd:
             user32.UnhookWindowsHookEx(self._hook_kbd)
             self._hook_kbd = 0
-        self._running = False
+
+    def _thread_main(self) -> None:
+        self._thread_id = int(kernel32.GetCurrentThreadId())
+        try:
+            if self._stop_event.is_set():
+                self._running = False
+                return
+            # Keep ctypes callback objects alive for the lifetime of the hooks.
+            self._mouse_cb_ref = _HOOKPROC(self._mouse_hook_proc)
+            ctypes.set_last_error(0)
+            self._hook_mouse = _user32_err.SetWindowsHookExW(_WH_MOUSE_LL, self._mouse_cb_ref, None, 0) or 0
+            if not self._hook_mouse:
+                _log.warning("SetWindowsHookExW(WH_MOUSE_LL) failed: winerr=%d", int(ctypes.get_last_error()))
+            if self.enable_keyboard_hook and not self._stop_event.is_set():
+                self._kbd_cb_ref = _HOOKPROC(self._kbd_hook_proc)
+                ctypes.set_last_error(0)
+                self._hook_kbd = _user32_err.SetWindowsHookExW(_WH_KEYBOARD_LL, self._kbd_cb_ref, None, 0) or 0
+                if not self._hook_kbd:
+                    _log.warning("SetWindowsHookExW(WH_KEYBOARD_LL) failed: winerr=%d", int(ctypes.get_last_error()))
+
+            if self._stop_event.is_set():
+                self._running = False
+                return
+
+            self._running = bool(self._hook_mouse or self._hook_kbd)
+            self._ready.set()
+
+            msg = wintypes.MSG()
+            while self._running and not self._stop_event.is_set():
+                ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if ret <= 0 or msg.message == _WM_QUIT:
+                    break
+        finally:
+            self._unhook_all()
+            self._running = False
+            self._thread_id = 0
+            self._ready.set()
 
     def start(self, timeout: float = 2.0) -> bool:
         """Install hooks on a dedicated background thread and wait until ready."""
-        if self._thread is not None and self._thread.is_alive():
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return self._running
+            self._stop_event.clear()
+            self._thread_id = 0
+            # Start async callback dispatcher so WH_MOUSE_LL / WH_KEYBOARD_LL never block.
+            self._cb_queue = queue.SimpleQueue()
+            self._cb_thread = threading.Thread(
+                target=self._cb_worker, name="agydive-override-dispatch", daemon=True
+            )
+            self._cb_thread.start()
+            self._ready.clear()
+            self._thread = threading.Thread(target=self._thread_main, name="agydive-override-guard", daemon=True)
+            self._thread.start()
+            ready = self._ready.wait(timeout)
+            if not ready:
+                self._stop_locked(timeout=min(0.5, timeout))
+                return False
             return self._running
-        # Start async callback dispatcher so WH_MOUSE_LL / WH_KEYBOARD_LL never block.
-        self._cb_queue = queue.SimpleQueue()
-        self._cb_thread = threading.Thread(
-            target=self._cb_worker, name="agydive-override-dispatch", daemon=True
-        )
-        self._cb_thread.start()
-        self._ready.clear()
-        self._thread = threading.Thread(target=self._thread_main, name="agydive-override-guard", daemon=True)
-        self._thread.start()
-        self._ready.wait(timeout)
-        return self._running
 
-    def stop(self, timeout: float = 1.5) -> None:
-        """Unhook cleanly and terminate hook and callback-dispatcher threads."""
+    def _stop_locked(self, timeout: float = 1.5) -> None:
+        self._stop_event.set()
         self._running = False
         with self._lock:
             self._armed = False
@@ -1258,15 +1338,23 @@ class UserOverrideGuard:
                     break
                 time.sleep(0.02)
         t = self._thread
-        if t is not None and t.is_alive():
+        if t is not None and t.is_alive() and threading.current_thread() is not t:
             t.join(timeout=timeout)
         self._thread = None
         self._thread_id = 0
         cbt = self._cb_thread
         if cbt is not None and cbt.is_alive():
             self._cb_queue.put(None)
-            cbt.join(timeout=min(0.5, timeout))
+            if threading.current_thread() is not cbt:
+                cbt.join(timeout=min(0.5, timeout))
         self._cb_thread = None
+
+    def stop(self, timeout: float = 1.5) -> None:
+        """Unhook cleanly and terminate hook and callback-dispatcher threads."""
+        self._stop_event.set()
+        self._running = False
+        with self._lifecycle_lock:
+            self._stop_locked(timeout=timeout)
 
     def __enter__(self) -> "UserOverrideGuard":
         self.start()

@@ -25,8 +25,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
@@ -56,10 +59,8 @@ import com.agyphone.app.data.CallPhase
 import com.agyphone.app.data.PrefsStore
 import com.agyphone.app.service.BridgeConnectionService
 import com.agyphone.app.ui.theme.AgyPhoneTheme
-import com.agyphone.app.ui.theme.BgDark
 import com.agyphone.app.ui.theme.CallGreen
 import com.agyphone.app.ui.theme.HangupRed
-import com.agyphone.app.ui.theme.SurfaceCard
 import com.agyphone.app.ui.theme.TextPrimary
 import com.agyphone.app.ui.theme.TextSecondary
 import com.agyphone.app.ui.theme.accentColor
@@ -197,10 +198,13 @@ private fun IncomingCallContent(
                     listOf(accent.copy(alpha = 0.30f), MaterialTheme.colorScheme.background, Color(0xFF05040A))
                 )
             )
-            .padding(horizontal = 28.dp, vertical = 56.dp)
+            .systemBarsPadding()
+            .padding(horizontal = 28.dp, vertical = 24.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {

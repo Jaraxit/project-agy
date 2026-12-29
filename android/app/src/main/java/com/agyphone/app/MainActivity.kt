@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Base64
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -712,12 +713,14 @@ class MainActivity : ComponentActivity() {
     private fun safeStart(intent: Intent, fallback: Intent? = null) {
         try {
             startActivity(intent)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Failed to start settings intent: ${intent.action}", e)
             if (fallback != null) {
                 try {
                     startActivity(fallback)
                     return
-                } catch (_: Exception) {
+                } catch (fallbackErr: Exception) {
+                    Log.w("MainActivity", "Failed to start fallback intent: ${fallback.action}", fallbackErr)
                 }
             }
             openAppDetailsSettings()
@@ -729,7 +732,8 @@ class MainActivity : ComponentActivity() {
             startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Failed to open app details settings", e)
         }
     }
 }

@@ -6,10 +6,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.util.Log
 import com.agyphone.app.data.PrefsStore
 
 class PendingPollReceiver : BroadcastReceiver() {
     companion object {
+        private const val TAG = "PendingPollReceiver"
         const val ACTION_POLL_PENDING = "com.agyphone.app.ACTION_POLL_PENDING"
         private const val REQUEST_CODE = 9001
 
@@ -19,7 +21,8 @@ class PendingPollReceiver : BroadcastReceiver() {
                 val pi = buildPendingIntent(context)
                 val triggerAt = SystemClock.elapsedRealtime() + delayMs
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to schedule pending poll alarm", e)
             }
         }
 
@@ -27,7 +30,8 @@ class PendingPollReceiver : BroadcastReceiver() {
             try {
                 val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
                 am.cancel(buildPendingIntent(context))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to cancel pending poll alarm", e)
             }
         }
 

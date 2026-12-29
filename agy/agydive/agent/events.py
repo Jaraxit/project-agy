@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
+import logging
 import threading
 import time
 from typing import Any, Callable, Literal
+
+_log = logging.getLogger("project_agy.agydive.events")
 
 Mode = Literal["auto", "guide", "action", "pause"]
 AgentState = Literal[
@@ -193,7 +196,7 @@ class AgentTurnMetrics:
 
     turn_id: int
     model: str
-    backend: Literal["acp", "stream_json", "gemini_direct"]
+    backend: Literal["acp", "gemini_direct"]
     capture_ms: float
     ttft_ms: float
     total_ms: float
@@ -266,6 +269,7 @@ class EventBus:
         for handler in targets:
             try:
                 handler(evt)
-            except Exception:
+            except Exception as exc:
                 # Never let a subscriber exception break the reflex loop.
+                _log.debug("EventBus subscriber failed for %s: %s", name, exc, exc_info=True)
                 continue

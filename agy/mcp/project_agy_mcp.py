@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Project AGY unified stdio MCP server (``mcp 2.3.0`` / ``MCPServer``).
 
-Exposes ALL 16 legacy AgyPhone tools (``phone_*`` + ``pc_*``), 8 Project AGY
-orchestration tools, 11 core power tools, PLUS 17 new system/utility tools
+Exposes ALL 16 legacy AgyPhone tools (7 ``phone_*`` + 9 ``pc_*``), 7 Project AGY
+orchestration tools, 12 core power tools, PLUS 17 new system/utility tools
 (``push_notify``, ``check-processes``, ``win_events``, ``net_diag``,
 ``log_watch``, ``clipboard_history``, ``power_ctl``, ``audio_device_ctl``,
 ``startup_audit``, ``winget_check``, ``gpu_sensors``, ``window_snap``,
@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
@@ -94,29 +97,68 @@ SERVER_INSTRUCTIONS = """
 """.strip()
 
 
+_BRIDGE_CFG_CACHE: tuple[tuple[str, str, tuple[tuple[str, int], ...]], tuple[str, str]] | None = None
+_BRIDGE_CFG_LOCK = threading.Lock()
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_PS_SINGLE_QUOTES_RE = re.compile(r"['\u2018\u2019\u201a\u201b]")
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "да"):
+        return True
+    if text in ("0", "false", "no", "off", "нет"):
+        return False
+    return default
+
+
 def _read_bridge_config() -> tuple[str, str]:
     port_env = os.environ.get("PROJECT_AGY_PORT", "").strip()
     token_env = os.environ.get("PROJECT_AGY_TOKEN", "").strip()
 
-    candidates = []
+    candidates: list[Path] = []
     explicit_cfg = os.environ.get("PROJECT_AGY_CONFIG", "").strip()
     if explicit_cfg:
         candidates.append(Path(explicit_cfg))
     candidates.append(PROJECT_ROOT / "data" / "config.json")
     candidates.append(Path.home() / ".gemini" / "antigravity" / "scratch" / "agy-phone" / "server" / "data" / "config.json")
 
-    cfg: Dict[str, Any] = {}
+    stat_sig: list[tuple[str, int]] = []
     for p in candidates:
-        if p.exists():
+        try:
+            stat_sig.append((str(p), p.stat().st_mtime_ns if p.exists() else -1))
+        except OSError:
+            stat_sig.append((str(p), -1))
+    cache_key = (port_env, token_env, tuple(stat_sig))
+
+    global _BRIDGE_CFG_CACHE
+    with _BRIDGE_CFG_LOCK:
+        if _BRIDGE_CFG_CACHE is not None and _BRIDGE_CFG_CACHE[0] == cache_key:
+            return _BRIDGE_CFG_CACHE[1]
+
+    cfg: Dict[str, Any] = {}
+    for p, (_, mt) in zip(candidates, stat_sig):
+        if mt >= 0:
             try:
-                cfg = json.loads(p.read_text(encoding="utf-8"))
-                break
+                loaded = json.loads(p.read_text(encoding="utf-8-sig"))
+                if isinstance(loaded, dict):
+                    cfg = loaded
+                    break
             except Exception:
                 continue
 
     port = port_env or str(cfg.get("port") or 8765)
     token = token_env or str(cfg.get("pairing_token") or cfg.get("pairingToken") or "")
-    return f"http://127.0.0.1:{port}", token
+    result = (f"http://127.0.0.1:{port}", token)
+    with _BRIDGE_CFG_LOCK:
+        _BRIDGE_CFG_CACHE = (cache_key, result)
+    return result
 
 
 class _BridgeUnavailableError(RuntimeError):
@@ -161,6 +203,7 @@ def _bridge_request(
     body: Optional[Dict[str, Any]] = None,
     timeout: float = 120.0,
     tool_name: str = "",
+    _skip_allow_check: bool = False,
 ) -> Dict[str, Any]:
     effective_tool = tool_name.strip()
     if not effective_tool:
@@ -191,7 +234,7 @@ def _bridge_request(
             effective_tool = "agydive_task"
         elif ep_path == "/api/tester":
             effective_tool = "tester"
-    if effective_tool:
+    if effective_tool and not _skip_allow_check:
         _blk = _check_tool_allowed(effective_tool)
         if _blk is not None:
             return _blk
@@ -203,7 +246,7 @@ def _bridge_request(
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw else {"ok": True}
     except urllib.error.HTTPError as exc:
@@ -241,7 +284,7 @@ def _probe_bridge_health() -> Dict[str, Any]:
     base_url, _ = _read_bridge_config()
     try:
         req = urllib.request.Request(f"{base_url}/health", method="GET")
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+        with _LOOPBACK_OPENER.open(req, timeout=1.5) as resp:
             raw = json.loads(resp.read().decode("utf-8", errors="replace"))
             return {
                 "online": True,
@@ -268,9 +311,20 @@ def _externalize_screenshot_b64(data: Any, *, keep_b64: bool = False) -> Any:
             ext = ".png" if raw.startswith(b"\x89PNG") else ".jpg"
             ss_dir = PROJECT_ROOT / "data" / "screenshots"
             ss_dir.mkdir(parents=True, exist_ok=True)
-            out_path = ss_dir / f"last_agydive_{int(time.time())}{ext}"
+            out_path = ss_dir / f"last_agydive_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}{ext}"
             out_path.write_bytes(raw)
             out["screenshot_path"] = str(out_path)
+            # Prune older screenshots, keeping latest 20
+            old_shots = sorted(
+                (p for p in ss_dir.glob("last_agydive_*") if p.is_file()),
+                key=lambda p: p.name,
+                reverse=True,
+            )
+            for stale in old_shots[20:]:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
         except Exception:
             pass
     out["screenshot_b64_omitted"] = True
@@ -295,12 +349,12 @@ def _check_tool_allowed(tool_name: str) -> Optional[Dict[str, Any]]:
         loaded_ok = True
         if mt >= 0:
             try:
-                raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
                 if not isinstance(raw, dict):
                     loaded_ok = False
                 else:
                     if isinstance(raw.get("modules"), dict):
-                        mods = {k: bool(v) for k, v in raw["modules"].items()}
+                        mods = {k: _parse_bool(v, True) for k, v in raw["modules"].items()}
                     if isinstance(raw.get("disabledMcpTools"), list):
                         dis = {str(x).strip() for x in raw["disabledMcpTools"] if str(x).strip()}
             except Exception:
@@ -357,7 +411,14 @@ def _pc_call(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if action == "shell":
         timeout_s = max(30.0, float(payload.get("timeout_seconds") or 30) + 15.0)
     try:
-        return _bridge_request(f"/api/pc/{action}", method="POST", body=payload, timeout=timeout_s, tool_name=t_name)
+        return _bridge_request(
+            f"/api/pc/{action}",
+            method="POST",
+            body=payload,
+            timeout=timeout_s,
+            tool_name=t_name,
+            _skip_allow_check=True,
+        )
     except _BridgeUnavailableError:
         _enable_dpi_awareness()
         from bridge.pc_fast import FastPCController
@@ -431,7 +492,7 @@ def _load_dynamic_instructions() -> str:
 
 mcp = MCPServer(
     name="project-agy",
-    version="2.4.4",
+    version="2.4.5",
     instructions=_load_dynamic_instructions(),
 )
 
@@ -870,13 +931,17 @@ def _find_agy_executable() -> str:
     env_agy = os.environ.get("PROJECT_AGY_AGY_PATH", "").strip()
     if env_agy and Path(env_agy).exists():
         return env_agy
-    for p in (
-        Path(os.environ.get("PROJECT_AGY_CONFIG", "") or "__nonexistent__"),
-        PROJECT_ROOT / "data" / "config.json",
-    ):
+    candidates: list[Path] = []
+    explicit_cfg = os.environ.get("PROJECT_AGY_CONFIG", "").strip()
+    if explicit_cfg:
+        candidates.append(Path(explicit_cfg))
+    candidates.append(PROJECT_ROOT / "data" / "config.json")
+    for p in candidates:
         if p.exists():
             try:
-                cfg = json.loads(p.read_text(encoding="utf-8"))
+                cfg = json.loads(p.read_text(encoding="utf-8-sig"))
+                if not isinstance(cfg, dict):
+                    continue
                 cand = str(cfg.get("agyPath") or cfg.get("agy_path") or "").strip()
                 if cand and Path(cand).exists():
                     return cand
@@ -1033,6 +1098,8 @@ def _fetch_usage_json(force_refresh: bool = False, cache_ttl_s: float = 15.0) ->
         err = (proc.stderr or proc.stdout or "").strip()[:300]
         raise RuntimeError(f"agy usage --json exited with code {proc.returncode}: {err}")
     raw = json.loads((proc.stdout or "").strip())
+    if not isinstance(raw, dict):
+        raise RuntimeError("agy usage --json returned non-object JSON")
     _LIMIT_CACHE["ts"] = now
     _LIMIT_CACHE["raw"] = raw
     return raw, False
@@ -1085,7 +1152,9 @@ def _real_windows_powershell() -> str:
 
 
 def _ps_quote(value: str) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
+    """Quote a value as a PowerShell 5.1 single-quoted literal, escaping ASCII and Unicode quote delimiters."""
+    escaped = _PS_SINGLE_QUOTES_RE.sub(lambda m: m.group(0) * 2, str(value))
+    return "'" + escaped + "'"
 
 
 def _build_admin_ps_scripts(
@@ -1105,7 +1174,19 @@ def _build_admin_ps_scripts(
         "try { [Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8 } catch {}\r\n"
         "$OutputEncoding = $utf8\r\n"
         "$ErrorActionPreference = 'Continue'\r\n"
+        "$global:LASTEXITCODE = 0\r\n"
+        "$__agy_err_before = $Error.Count\r\n"
+        "$__agy_ok = $true\r\n"
+        "try {\r\n"
         f"{command}\r\n"
+        "    $__agy_ok = $?\r\n"
+        "} catch {\r\n"
+        "    [Console]::Error.WriteLine([string]$_)\r\n"
+        "    $__agy_ok = $false\r\n"
+        "}\r\n"
+        "if ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { exit [int]$global:LASTEXITCODE }\r\n"
+        "if (-not $__agy_ok -or $Error.Count -gt $__agy_err_before) { exit 1 }\r\n"
+        "exit 0\r\n"
     )
     wrapper_script = (
         "$utf8 = [System.Text.UTF8Encoding]::new($false)\r\n"
@@ -1143,7 +1224,7 @@ def _build_admin_ps_scripts(
         "    $msg = [string]$_.Exception.Message\r\n"
         "    $nativeCode = $null\r\n"
         "    try { $nativeCode = $_.Exception.InnerException.NativeErrorCode } catch {}\r\n"
-        "    if ($nativeCode -eq 1223 -or $msg -match '(?i)cancel|отмен|1223') {\r\n"
+        "    if ($nativeCode -eq 1223 -or $msg -match '(?i)canceled by the user|cancelled by the user|операция была отменена пользователем') {\r\n"
         f"        [System.IO.File]::WriteAllText({_ps_quote(str(status_path))}, 'cancelled', $utf8)\r\n"
         "        exit 1223\r\n"
         "    }\r\n"
@@ -1156,10 +1237,29 @@ def _build_admin_ps_scripts(
     launcher_path.write_text(launcher_script, encoding="utf-8-sig")
 
 
+def _restrict_dir_acl(path: Path) -> None:
+    """Best-effort private ACL on temporary elevation staging directory (owner + SYSTEM + Admins)."""
+    if sys.platform != "win32":
+        return
+    try:
+        user = os.environ.get("USERNAME") or ""
+        grants = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
+        if user:
+            grants.append(f"{user}:(OI)(CI)F")
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", *grants],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+        )
+    except Exception:
+        pass
+
+
 def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60) -> Dict[str, Any]:
     """Execute a PowerShell command via documented Windows ``Start-Process -Verb RunAs`` UAC dialog."""
     import tempfile
-    import uuid
 
     cmd = str(command or "").strip()
     if not cmd:
@@ -1170,7 +1270,8 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
     clamped = max(10, min(300, int(timeout_seconds)))
     real_ps = _real_windows_powershell()
     prefix = f"agy_admin_{uuid.uuid4().hex[:10]}_"
-    tmp_dir = Path(tempfile.gettempdir())
+    tmp_dir = Path(tempfile.mkdtemp(prefix=prefix))
+    _restrict_dir_acl(tmp_dir)
     inner_path = tmp_dir / f"{prefix}inner.ps1"
     wrapper_path = tmp_dir / f"{prefix}wrapper.ps1"
     launcher_path = tmp_dir / f"{prefix}launcher.ps1"
@@ -1178,7 +1279,7 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
     stderr_path = tmp_dir / f"{prefix}err.txt"
     code_path = tmp_dir / f"{prefix}code.txt"
     status_path = tmp_dir / f"{prefix}status.txt"
-    all_tmp = (inner_path, wrapper_path, launcher_path, stdout_path, stderr_path, code_path, status_path)
+    timed_out = False
 
     try:
         _build_admin_ps_scripts(
@@ -1200,7 +1301,6 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
             "timeout": clamped,
             "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
         }
-        timed_out = False
         proc = subprocess.run(
             [real_ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(launcher_path)],
             **kwargs,
@@ -1246,13 +1346,8 @@ def _run_admin_command(command: str, reason: str = "", timeout_seconds: int = 60
             "error": str(exc),
         }
     finally:
-        if not locals().get("timed_out", False):
-            for p in all_tmp:
-                try:
-                    if p.exists():
-                        p.unlink()
-                except OSError:
-                    pass
+        if not timed_out:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @mcp.tool(
@@ -1480,9 +1575,6 @@ def push_notify(
     channels: Optional[list[str]] = None,
     actor: str = "antigravity",
 ) -> str:
-    blocked = _check_tool_allowed("push_notify")
-    if blocked is not None:
-        return _dump(blocked)
     return _dump(
         _pc_call(
             "push_notify",
@@ -1515,9 +1607,6 @@ def check_processes(
     include_cmdline: bool = False,
     detect_duplicates: bool = True,
 ) -> str:
-    blocked = _check_tool_allowed("check-processes")
-    if blocked is not None:
-        return _dump(blocked)
     return _dump(
         _pc_call(
             "check_processes",
@@ -1547,9 +1636,6 @@ def win_events(
     source: str = "",
     limit: int = 20,
 ) -> str:
-    blocked = _check_tool_allowed("win_events")
-    if blocked is not None:
-        return _dump(blocked)
     return _dump(_pc_call("win_events", {"log_name": log_name, "minutes": minutes, "level": level, "source": source, "limit": limit}))
 
 
@@ -1560,9 +1646,6 @@ def win_events(
     )
 )
 def net_diag(host: str = "", port: int = 0, include_ports: bool = True) -> str:
-    blocked = _check_tool_allowed("net_diag")
-    if blocked is not None:
-        return _dump(blocked)
     return _dump(_pc_call("net_diag", {"host": host, "port": port, "include_ports": include_ports}))
 
 
@@ -1579,9 +1662,6 @@ def log_watch(
     timeout_seconds: float = 0.0,
     regex: bool = False,
 ) -> str:
-    blocked = _check_tool_allowed("log_watch")
-    if blocked is not None:
-        return _dump(blocked)
     return _dump(_pc_call("log_watch", {"path": path, "pattern": pattern, "tail_lines": tail_lines, "timeout_seconds": timeout_seconds, "regex": regex}))
 
 
@@ -1596,9 +1676,6 @@ def clipboard_history(
     index: int = 0,
     query: str = "",
 ) -> str:
-    blocked = _check_tool_allowed("clipboard_history")
-    if blocked is not None:
-        return _dump(blocked)
     return _dump(_pc_call("clipboard_history", {"action": action, "index": index, "query": query}))
 
 
@@ -1616,9 +1693,6 @@ def power_ctl(
     minutes: int = 0,
     keep_display: bool = False,
 ) -> str:
-    blocked = _check_tool_allowed("power_ctl")
-    if blocked is not None:
-        return _dump(blocked)
     return _dump(
         _pc_call(
             "power_ctl",
@@ -1629,62 +1703,52 @@ def power_ctl(
 
 @mcp.tool(description="Список аудиоустройств Windows и переключение устройства вывода/микрофона по умолчанию (list, set_default).")
 def audio_device_ctl(action: Literal["list", "set_default"] = "list", device_name: str = "", role: Literal["output", "input"] = "output") -> str:
-    blocked = _check_tool_allowed("audio_device_ctl")
-    return _dump(blocked if blocked is not None else _pc_call("audio_device_ctl", {"action": action, "device_name": device_name, "role": role}))
+    return _dump(_pc_call("audio_device_ctl", {"action": action, "device_name": device_name, "role": role}))
 
 
 @mcp.tool(description="Аудит автозагрузки Windows (Run, Startup, LogonTask) и безопасное обратимое вкл/выкл через StartupApproved (list, enable, disable).")
 def startup_audit(action: Literal["list", "enable", "disable"] = "list", name: str = "", scope: Literal["HKCU", "HKLM"] = "HKCU") -> str:
-    blocked = _check_tool_allowed("startup_audit")
-    return _dump(blocked if blocked is not None else _pc_call("startup_audit", {"action": action, "name": name, "scope": scope}))
+    return _dump(_pc_call("startup_audit", {"action": action, "name": name, "scope": scope}))
 
 
 @mcp.tool(description="Read-only список устаревших программ на ПК через winget upgrade (без автообновления).")
 def winget_check(limit: int = 25) -> str:
-    blocked = _check_tool_allowed("winget_check")
-    return _dump(blocked if blocked is not None else _pc_call("winget_check", {"limit": limit}))
+    return _dump(_pc_call("winget_check", {"limit": limit}))
 
 
 @mcp.tool(description="Температура, загрузка, VRAM, кулер, питание GPU и топ VRAM-процессов (nvidia-smi / WMI).")
 def gpu_sensors() -> str:
-    blocked = _check_tool_allowed("gpu_sensors")
-    return _dump(blocked if blocked is not None else _pc_call("gpu_sensors", {}))
+    return _dump(_pc_call("gpu_sensors", {}))
 
 
 @mcp.tool(description="Раскладка и перенос окон между мониторами: left, right, top, bottom, center, maximize на монитор N.")
 def window_snap(layout: Literal["left", "right", "top", "bottom", "center", "maximize"] = "left", title: str = "", monitor: int = 0) -> str:
-    blocked = _check_tool_allowed("window_snap")
-    return _dump(blocked if blocked is not None else _pc_call("window_snap", {"layout": layout, "title": title, "monitor": monitor}))
+    return _dump(_pc_call("window_snap", {"layout": layout, "title": title, "monitor": monitor}))
 
 
 @mcp.tool(description="Архивы: list, create (zip) и безопасный extract (zip, защита от zip-slip).")
 def archive_helper(action: Literal["list", "create", "extract"] = "list", archive_path: str = "", target_path: str = "") -> str:
-    blocked = _check_tool_allowed("archive_helper")
-    return _dump(blocked if blocked is not None else _pc_call("archive_helper", {"action": action, "archive_path": archive_path, "target_path": target_path}))
+    return _dump(_pc_call("archive_helper", {"action": action, "archive_path": archive_path, "target_path": target_path}))
 
 
 @mcp.tool(description="Генерация QR-кода в PNG (generate) или чтение QR с картинки (decode).")
 def qr_tool(action: Literal["generate", "decode"] = "generate", data: str = "", image_path: str = "", output_path: str = "") -> str:
-    blocked = _check_tool_allowed("qr_tool")
-    return _dump(blocked if blocked is not None else _pc_call("qr_tool", {"action": action, "data": data, "image_path": image_path, "output_path": output_path}))
+    return _dump(_pc_call("qr_tool", {"action": action, "data": data, "image_path": image_path, "output_path": output_path}))
 
 
 @mcp.tool(description="Сравнение двух файлов (unified diff) или двух папок (SHA-256 сводка: same/onlyA/onlyB/different).")
 def diff_preview(path_a: str, path_b: str, max_lines: int = 120) -> str:
-    blocked = _check_tool_allowed("diff_preview")
-    return _dump(blocked if blocked is not None else _pc_call("diff_preview", {"path_a": path_a, "path_b": path_b, "max_lines": max_lines}))
+    return _dump(_pc_call("diff_preview", {"path_a": path_a, "path_b": path_b, "max_lines": max_lines}))
 
 
 @mcp.tool(description="Список подключённых USB, Bluetooth, камер, аудио и Android-устройств (read-only).")
 def usb_devices(filter_class: str = "") -> str:
-    blocked = _check_tool_allowed("usb_devices")
-    return _dump(blocked if blocked is not None else _pc_call("usb_devices", {"filter_class": filter_class}))
+    return _dump(_pc_call("usb_devices", {"filter_class": filter_class}))
 
 
 @mcp.tool(description="Android ADB-помощник: devices, info (модель/Android/батарея), screenshot, install (APK), logcat (ошибки).")
 def adb_quick(action: Literal["devices", "info", "screenshot", "install", "logcat"] = "devices", apk_path: str = "", output_path: str = "", log_filter: str = "", serial: str = "") -> str:
-    blocked = _check_tool_allowed("adb_quick")
-    return _dump(blocked if blocked is not None else _pc_call("adb_quick", {"action": action, "apk_path": apk_path, "output_path": output_path, "log_filter": log_filter, "serial": serial}))
+    return _dump(_pc_call("adb_quick", {"action": action, "apk_path": apk_path, "output_path": output_path, "log_filter": log_filter, "serial": serial}))
 
 
 def main() -> None:

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -17,7 +19,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote
 
 import uvicorn
@@ -29,11 +31,15 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .agy_runner import AgyJob, list_agy_models, run_agy_prompt
-from .call_manager import ActiveCall, CallManager, is_cancel_phrase, is_hangup_phrase
+from .call_manager import ActiveCall, CallManager, is_cancel_phrase, is_hangup_phrase, normalize_tts_meta
 from .pc_fast import FastPCController
 from .qr import qr_to_data_url
 from .scout import AgyScout, excerpt
 from .storage import BridgeStorage, make_id
+
+LOG = logging.getLogger(__name__)
+_LOCAL_IPS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
+_LOCAL_IPS_TTL_S = 5.0
 
 PUBLIC_DIR = Path(__file__).resolve().parent / "public"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +72,10 @@ def _now_ms() -> int:
 
 
 def _get_local_ips() -> List[Dict[str, Any]]:
+    global _LOCAL_IPS_CACHE
+    now = time.monotonic()
+    if _LOCAL_IPS_CACHE[1] and (now - _LOCAL_IPS_CACHE[0]) < _LOCAL_IPS_TTL_S:
+        return [dict(x) for x in _LOCAL_IPS_CACHE[1]]
     ips: List[Dict[str, Any]] = []
     seen: set[str] = set()
     try:
@@ -95,7 +105,47 @@ def _get_local_ips() -> List[Dict[str, Any]]:
     ips.sort(key=lambda x: x["priority"])
     if not ips:
         ips.append({"name": "Loopback", "address": "127.0.0.1", "priority": 9})
+    _LOCAL_IPS_CACHE = (now, [dict(x) for x in ips])
     return ips
+
+
+def _parse_finite_float(val: Any, default: float, min_v: float, max_v: float, *, name: str = "number") -> float:
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid {name}: boolean not allowed")
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"Invalid {name}: must be finite")
+    return max(min_v, min(max_v, f))
+
+
+def _parse_finite_int(val: Any, default: int, min_v: int, max_v: int, *, name: str = "integer") -> int:
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid {name}: boolean not allowed")
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"Invalid {name}: must be finite")
+    return max(min_v, min(max_v, int(f)))
+
+
+def _tail_file_lines(path: Path, n: int, *, max_bytes: int = 512 * 1024) -> List[str]:
+    """Read last ``n`` lines from EOF without loading multi-MB logs into memory."""
+    size = path.stat().st_size
+    if size <= 0:
+        return []
+    read_size = min(size, max(max_bytes, n * 512))
+    with path.open("rb") as fh:
+        if read_size < size:
+            fh.seek(size - read_size)
+        raw = fh.read(read_size)
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if read_size < size and len(lines) > 1:
+        lines = lines[1:]
+    return lines[-n:]
 
 
 def _cfg_get(cfg: Any, snake: str, camel: Optional[str] = None, default: Any = None) -> Any:
@@ -132,10 +182,10 @@ def _cfg_set(cfg: Any, snake: str, value: Any, camel: Optional[str] = None) -> N
             try:
                 update_fn(**{camel: value})
                 return
-            except Exception:
-                pass
-        except Exception:
-            pass
+            except Exception as exc:
+                LOG.warning("cfg.update(**{%s}) failed: %s", camel, exc)
+        except Exception as exc:
+            LOG.warning("cfg.update({%s}) failed: %s", camel, exc)
     if camel and hasattr(cfg, camel):
         try:
             setattr(cfg, camel, value)
@@ -158,15 +208,18 @@ def _cfg_set(cfg: Any, snake: str, value: Any, camel: Optional[str] = None) -> N
             pass
 
 
-def _cfg_save(cfg: Any) -> None:
+def _cfg_save(cfg: Any) -> bool:
     if cfg is None:
-        return
+        return True
     save_fn = getattr(cfg, "save", None)
     if callable(save_fn):
         try:
             save_fn()
-        except Exception:
-            pass
+            return True
+        except Exception as exc:
+            LOG.warning("Failed to persist config: %s", exc)
+            return False
+    return True
 
 
 def _is_localhost(host: str) -> bool:
@@ -318,7 +371,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.4"
+    VERSION = "2.4.5"
 
     def __init__(
         self,
@@ -383,11 +436,19 @@ class BridgeServer:
 
         self.clients: Dict[str, _ClientConn] = {}
         self._active_chat_job: Optional[AgyJob] = None
+        self._active_chat_stream_id: str = ""
+        self._active_jobs: set[AgyJob] = set()
+        self._bg_tasks: set["asyncio.Task[Any]"] = set()
         self._event_buffer: deque[Dict[str, Any]] = deque(maxlen=300)
         self._seen_timelapses: deque[str] = deque(maxlen=60)
+        self._tl_lock = threading.Lock()
         self._local_timers: Dict[str, Dict[str, Any]] = {}
         self._timer_tasks: Dict[str, "asyncio.Task[None]"] = {}
         self._event_unsub: Optional[Callable[[], None]] = None
+        self._update_lock = asyncio.Lock()
+        self._voice_level_last_ts = 0.0
+        self._startup_error: Optional[BaseException] = None
+        self._runtime_tunnel_url: str = ""
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
@@ -409,8 +470,7 @@ class BridgeServer:
         self.call_manager = self.calls
 
         from core.power_tools import ClipboardHistoryStore
-        if not hasattr(self, "_clip_history"):
-            self._clip_history = ClipboardHistoryStore(data_dir / "clipboard_history.json")
+        self._clip_history = ClipboardHistoryStore(data_dir / "clipboard_history.json")
         self.scout = AgyScout(
             data_dir,
             self._scout_config,
@@ -423,8 +483,58 @@ class BridgeServer:
             agy_state_fn=self._scout_agy_state,
             clipboard_get_fn=self._scout_clipboard_get,
             clipboard_history_store=self._clip_history,
+            memory_store=self.shared_memory,
         )
         self.app = self._build_app()
+
+    def _spawn_bg(self, coro: Awaitable[Any], *, name: str = "bridge-bg") -> Optional["asyncio.Task[Any]"]:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return None
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            task = loop.create_task(coro, name=name)  # type: ignore[arg-type]
+            self._bg_tasks.add(task)
+
+            def _done(t: "asyncio.Task[Any]") -> None:
+                self._bg_tasks.discard(t)
+                if not t.cancelled():
+                    exc = t.exception()
+                    if exc is not None:
+                        LOG.warning("Background task %s failed: %s", name, exc)
+
+            task.add_done_callback(_done)
+            return task
+        loop.call_soon_threadsafe(self._spawn_bg, coro)
+        return None
+
+    def _visible_pending_count(self) -> int:
+        items = self.storage.get_pending(max_age_s=3600.0)
+        if not self._scout_visible("android") or "phone_message" in self._disabled_mcp_list():
+            items = [p for p in items if p.get("actor") != "agyscout"]
+        return len(items)
+
+    def _broadcast_settings_updated_payload(self, summary: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        s = summary if summary is not None else self._config_summary()
+        snap = self._identity_snapshot()
+        return {
+            "type": "settings_updated",
+            "pcSilent": s["nevadaSilent"],
+            "gamingMode": s["gamingMode"],
+            "sttEngine": s["sttEngine"],
+            "ttsProvider": s["ttsProvider"],
+            "voiceName": s["voiceName"],
+            "voiceRate": s["voiceRate"],
+            "wakeEnabled": s["wakeEnabled"],
+            "assistantName": s["assistantName"],
+            "activeActor": snap.get("actor", "antigravity"),
+            "modules": s["modules"],
+            "settings": s,
+            "serverInfo": {**s, "availableVoices": AVAILABLE_VOICES, "settings": s},
+        }
 
     def _scout_clipboard_get(self) -> str:
         try:
@@ -465,7 +575,7 @@ class BridgeServer:
             "configSummary": cfg_sum,
             "subsystemErrors": dict(getattr(self, "subsystem_errors", {}) or {}),
             "activeTimers": len(self._list_timers()),
-            "pendingQueueCount": len(self.storage.get_pending()),
+            "pendingQueueCount": self._visible_pending_count(),
             "dataFiles": data_files[:40],
             "recentEvents": recent_events,
             "recentMessages": recent_msgs,
@@ -588,7 +698,7 @@ class BridgeServer:
         if notify_phone and not phone_sent:
             await self._queue_phone_message(msg)
         if want_notify and "pc_toast" not in disabled:
-            asyncio.create_task(self._scout_toast(msg["text"]))
+            self._spawn_bg(self._scout_toast(msg["text"]), name="scout-toast")
 
     @staticmethod
     async def _scout_toast(text):
@@ -670,6 +780,8 @@ class BridgeServer:
         pub = str(_cfg_get(self.config, "public_url", "publicUrl", default="") or "").strip()
         if pub:
             return pub.rstrip("/")
+        if self._runtime_tunnel_url:
+            return self._runtime_tunnel_url.rstrip("/")
         return f"http://{self._primary_ip()}:{self.port}"
 
     def _identity_snapshot(self) -> Dict[str, Any]:
@@ -859,9 +971,10 @@ class BridgeServer:
             raw_fn = Path(str(payload["path"])).name
         if not raw_fn or not _TIMELAPSE_FILENAME_RE.fullmatch(raw_fn) or ".." in raw_fn:
             return
-        if raw_fn in self._seen_timelapses:
-            return
-        self._seen_timelapses.append(raw_fn)
+        with self._tl_lock:
+            if raw_fn in self._seen_timelapses:
+                return
+            self._seen_timelapses.append(raw_fn)
         media_type = str(payload.get("mediaType") or ("image/gif" if raw_fn.lower().endswith(".gif") else "video/mp4"))
         url = f"/api/timelapses/{quote(raw_fn)}"
         duration_s = float(payload.get("duration_s") or payload.get("durationS") or 0.0)
@@ -880,32 +993,50 @@ class BridgeServer:
             "steps": steps,
             "ok": ok,
         }
-        self.record_message(
-            role="agent",
-            sender="AgyDive",
-            text=caption,
-            actor=actor,
-            parent=parent,
-            silent=silent,
-            chain_label="NEVADA → AGYDIVE" if parent == "nevada" else "AGYDIVE",
-            extra=extra,
-        )
-        self.broadcast_threadsafe(
-            {
-                "type": "agydive_timelapse",
-                "filename": raw_fn,
-                "url": url,
-                "attachmentUrl": url,
-                "mediaType": media_type,
-                "durationS": round(duration_s, 2),
-                "steps": steps,
-                "ok": ok,
-                "caption": caption,
-                "actor": actor,
-                "parent": parent,
-                "silent": silent,
-            }
-        )
+
+        async def _commit_tl() -> None:
+            await asyncio.to_thread(
+                self.record_message,
+                role="agent",
+                sender="AgyDive",
+                text=caption,
+                actor=actor,
+                parent=parent,
+                silent=silent,
+                chain_label="NEVADA → AGYDIVE" if parent == "nevada" else "AGYDIVE",
+                extra=extra,
+            )
+            await self.broadcast_all(
+                {
+                    "type": "agydive_timelapse",
+                    "filename": raw_fn,
+                    "url": url,
+                    "attachmentUrl": url,
+                    "mediaType": media_type,
+                    "durationS": round(duration_s, 2),
+                    "steps": steps,
+                    "ok": ok,
+                    "caption": caption,
+                    "actor": actor,
+                    "parent": parent,
+                    "silent": silent,
+                }
+            )
+
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            asyncio.run_coroutine_threadsafe(_commit_tl(), loop)
+        else:
+            self.record_message(
+                role="agent",
+                sender="AgyDive",
+                text=caption,
+                actor=actor,
+                parent=parent,
+                silent=silent,
+                chain_label="NEVADA → AGYDIVE" if parent == "nevada" else "AGYDIVE",
+                extra=extra,
+            )
 
     def _voice_health(self) -> Dict[str, Any]:
         if self.voice is not None and hasattr(self.voice, "health"):
@@ -995,15 +1126,6 @@ class BridgeServer:
             return res
         return {"text": str(getattr(res, "text", "") or ""), "lang": getattr(res, "lang", "")}
 
-    def _emit_bus(self, topic: str, payload: Dict[str, Any]) -> None:
-        evt = {"topic": topic, "payload": payload, "ts": _now_ms()}
-        self._event_buffer.append(evt)
-        if self.event_bus is not None and hasattr(self.event_bus, "emit"):
-            try:
-                self.event_bus.emit(topic, payload)
-            except Exception:
-                pass
-
     def _subscribe_event_bus(self) -> None:
         if self.event_bus is None or not hasattr(self.event_bus, "subscribe"):
             return
@@ -1045,6 +1167,13 @@ class BridgeServer:
                     loop,
                 )
             elif topic == "voice.level":
+                # Throttle/coalesce voice.level to ~10 Hz and skip entirely when no WS clients are connected.
+                if not self.clients:
+                    return
+                now_m = time.monotonic()
+                if now_m - self._voice_level_last_ts < 0.1:
+                    return
+                self._voice_level_last_ts = now_m
                 asyncio.run_coroutine_threadsafe(
                     self.broadcast_all({"type": "voice_level", **payload}),
                     loop,
@@ -1117,7 +1246,12 @@ class BridgeServer:
                 return False
             if request.method in ("POST", "PUT", "PATCH", "DELETE"):
                 ctype = str(request.headers.get("content-type") or "").lower()
-                if ctype and "application/json" not in ctype and "multipart/form-data" not in ctype:
+                clen_raw = str(request.headers.get("content-length") or "").strip()
+                has_body = bool(request.headers.get("transfer-encoding")) or (clen_raw.isdigit() and int(clen_raw) > 0)
+                if ctype:
+                    if "application/json" not in ctype and "multipart/form-data" not in ctype:
+                        return False
+                elif has_body:
                     return False
             return True
         auth = request.headers.get("authorization", "")
@@ -1186,7 +1320,7 @@ class BridgeServer:
                     else None
                 ),
                 "identity": self._identity_snapshot(),
-                "pendingQueueCount": len(self.storage.get_pending()),
+                "pendingQueueCount": self._visible_pending_count(),
             }
         )
 
@@ -1212,26 +1346,46 @@ class BridgeServer:
         if len(raw) > 12 * 1024 * 1024:
             return None
         try:
-            blob = base64.b64decode(raw, validate=False)
+            blob = base64.b64decode(raw, validate=True)
         except Exception:
             return None
         if not blob or len(blob) > 8 * 1024 * 1024:
             return None
-        mt = (image_mime or "image/jpeg").lower().strip()
-        if "png" in mt or blob[:8] == b"\x89PNG\r\n\x1a\n":
+        # Detect real image type strictly from magic bytes (never trust caller-supplied MIME header).
+        if blob[:8] == b"\x89PNG\r\n\x1a\n":
             ext, mtype = "png", "image/png"
-        elif "webp" in mt or (blob[:4] == b"RIFF" and blob[8:12] == b"WEBP"):
+        elif blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
             ext, mtype = "webp", "image/webp"
-        elif "gif" in mt or blob[:6] in (b"GIF87a", b"GIF89a"):
+        elif blob[:6] in (b"GIF87a", b"GIF89a"):
             ext, mtype = "gif", "image/gif"
-        else:
+        elif blob[:3] == b"\xff\xd8\xff":
             ext, mtype = "jpg", "image/jpeg"
+        else:
+            return None
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         fn = f"{make_id('img')}.{ext}"
         target = (self.uploads_dir.resolve() / fn).resolve()
         if target.parent != self.uploads_dir.resolve():
             return None
         target.write_bytes(blob)
+        # Keep only the 150 newest uploads so disk usage stays bounded.
+        try:
+            dated: List[tuple[float, Path]] = []
+            for p in self.uploads_dir.iterdir():
+                if p.is_file() and _UPLOAD_FILENAME_RE.fullmatch(p.name):
+                    try:
+                        dated.append((p.stat().st_mtime, p))
+                    except OSError:
+                        continue
+            if len(dated) > 150:
+                dated.sort(key=lambda item: item[0])
+                for _mt, old in dated[:-150]:
+                    try:
+                        old.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
         return target, f"/api/uploads/{quote(fn)}", mtype
 
     def _latest_timelapse_info(self) -> Optional[Dict[str, Any]]:
@@ -1245,13 +1399,16 @@ class BridgeServer:
             except Exception:
                 pass
         if self.timelapses_dir.exists():
-            files = sorted(
-                (p for p in self.timelapses_dir.iterdir() if p.is_file() and _TIMELAPSE_FILENAME_RE.fullmatch(p.name)),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            if files:
-                p = files[0]
+            dated_tl: List[tuple[float, Path]] = []
+            for p in self.timelapses_dir.iterdir():
+                if p.is_file() and _TIMELAPSE_FILENAME_RE.fullmatch(p.name):
+                    try:
+                        dated_tl.append((p.stat().st_mtime, p))
+                    except OSError:
+                        continue
+            dated_tl.sort(key=lambda item: item[0], reverse=True)
+            if dated_tl:
+                p = dated_tl[0][1]
                 mtype = "image/gif" if p.suffix.lower() == ".gif" else "video/mp4"
                 return {
                     "path": str(p),
@@ -1335,113 +1492,138 @@ class BridgeServer:
             return
 
         stream_id = make_id("stream")
-        if tgt in ("nevada", "nevada_silent") and self.nevada is not None:
-            a_disp = "AgyQuickTask" if silent else str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada")
-            await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": f"{a_disp}...", "actor": "nevada", "silent": silent})
-            try:
-                res = await asyncio.to_thread(
-                    self.nevada.handle_command,
-                    prompt_text,
-                    source="phone",
-                    silent=silent,
-                    force_target=None,
-                    on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
-                    wait_dive=True,
-                )
-                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
-                reply = str((res or {}).get("reply") or "Готово.")
-                r_actor = str((res or {}).get("actor") or "nevada")
-                r_parent = (res or {}).get("parent")
-                r_silent = bool((res or {}).get("silent", silent))
+        if tgt in ("nevada", "nevada_silent"):
+            if not self._module_enabled("agyQuickTask"):
+                self.record_message(role="agent", sender="Система", text="Модуль AgyQuickTask выключен в настройках localhost.", actor="nevada", silent=silent)
+                return
+            if self.nevada is not None:
+                a_disp = "AgyQuickTask" if silent else str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada")
+                await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": f"{a_disp}...", "actor": "nevada", "silent": silent})
                 try:
-                    from core.identity import format_chain_label
-                    chain = format_chain_label(r_actor, parent=r_parent, silent=r_silent)
-                except Exception:
-                    chain = "AGYQUICKTASK" if (r_actor == "nevada" and r_silent) else r_actor.upper()
-                self.record_message(
-                    role="agent",
-                    sender=chain,
-                    text=reply,
-                    actor=r_actor,
-                    parent=r_parent,
-                    silent=r_silent,
-                    chain_label=chain,
-                    screenshot_b64=(res or {}).get("screenshot_b64"),
-                )
-            except Exception as exc:
-                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
-                self.record_message(role="agent", sender="System", text=f"Ошибка {a_disp}: {exc}", actor="nevada", silent=silent)
-            return
-
-        if tgt == "agydive" and self.agydive is not None:
-            # Recall existing timelapse instead of running a pointless 1-step DONE task.
-            if _TIMELAPSE_RECALL_RE.search(clean_text) and not _TIMELAPSE_ACTION_RE.search(clean_text):
-                tl = self._latest_timelapse_info()
-                if tl is not None:
+                    res = await asyncio.to_thread(
+                        self.nevada.handle_command,
+                        prompt_text,
+                        source="phone",
+                        silent=silent,
+                        force_target=None,
+                        on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                        wait_dive=True,
+                    )
+                    await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                    reply = str((res or {}).get("reply") or "Готово.")
+                    r_actor = str((res or {}).get("actor") or "nevada")
+                    r_parent = (res or {}).get("parent")
+                    r_silent = bool((res or {}).get("silent", silent))
+                    try:
+                        from core.identity import format_chain_label
+                        chain = format_chain_label(r_actor, parent=r_parent, silent=r_silent)
+                    except Exception:
+                        chain = "AGYQUICKTASK" if (r_actor == "nevada" and r_silent) else r_actor.upper()
                     self.record_message(
                         role="agent",
-                        sender="AgyDive",
-                        text="🎬 Последний таймлапс",
-                        actor="agydive",
-                        parent="phone",
-                        chain_label="PHONE → AGYDIVE",
-                        extra={
-                            "attachmentUrl": tl["url"],
-                            "mediaType": tl.get("mediaType") or "video/mp4",
-                            "filename": tl.get("filename") or "",
-                            "durationS": round(float(tl.get("duration_s") or 0.0), 2),
-                            "steps": int(tl.get("steps") or 0),
-                        },
+                        sender=chain,
+                        text=reply,
+                        actor=r_actor,
+                        parent=r_parent,
+                        silent=r_silent,
+                        chain_label=chain,
+                        screenshot_b64=(res or {}).get("screenshot_b64"),
                     )
-                else:
-                    self.record_message(
-                        role="agent",
-                        sender="AgyDive",
-                        text="Пока нет сохранённого таймлапса.",
-                        actor="agydive",
-                        parent="phone",
-                        chain_label="PHONE → AGYDIVE",
-                    )
+                except Exception as exc:
+                    await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                    self.record_message(role="agent", sender="System", text=f"Ошибка {a_disp}: {exc}", actor="nevada", silent=silent)
                 return
 
-            await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Запускаю AgyDive...", "actor": "agydive"})
-            try:
-                dive_mode = str(_cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"))
-                dive_silent = bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))
-                res = await asyncio.to_thread(
-                    self.agydive.run_task,
-                    prompt_text,
-                    mode=dive_mode,
-                    silent=dive_silent,
-                    source="phone",
-                    parent="phone",
-                    on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
-                    wait=True,
-                )
-                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
-                summary = str((res or {}).get("summary") or "Задача AgyDive завершена.")
-                self.record_message(
-                    role="agent",
-                    sender="AgyDive",
-                    text=summary,
-                    actor="agydive",
-                    parent="phone",
-                    silent=bool((res or {}).get("silent", dive_silent)),
-                    chain_label="PHONE → AGYDIVE",
-                    screenshot_b64=(res or {}).get("screenshot_b64"),
-                )
-            except Exception as exc:
-                await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
-                self.record_message(role="agent", sender="Система", text=f"Ошибка AgyDive: {exc}", actor="agydive")
-            return
+        if tgt == "agydive":
+            if not self._module_enabled("agyDive"):
+                self.record_message(role="agent", sender="Система", text="Модуль AgyDive выключен в настройках localhost.", actor="agydive")
+                return
+            if self.agydive is not None:
+                # Recall existing timelapse instead of running a pointless 1-step DONE task.
+                if _TIMELAPSE_RECALL_RE.search(clean_text) and not _TIMELAPSE_ACTION_RE.search(clean_text):
+                    tl = self._latest_timelapse_info()
+                    if tl is not None:
+                        self.record_message(
+                            role="agent",
+                            sender="AgyDive",
+                            text="🎬 Последний таймлапс",
+                            actor="agydive",
+                            parent="phone",
+                            chain_label="PHONE → AGYDIVE",
+                            extra={
+                                "attachmentUrl": tl["url"],
+                                "mediaType": tl.get("mediaType") or "video/mp4",
+                                "filename": tl.get("filename") or "",
+                                "durationS": round(float(tl.get("duration_s") or 0.0), 2),
+                                "steps": int(tl.get("steps") or 0),
+                            },
+                        )
+                    else:
+                        self.record_message(
+                            role="agent",
+                            sender="AgyDive",
+                            text="Пока нет сохранённого таймлапса.",
+                            actor="agydive",
+                            parent="phone",
+                            chain_label="PHONE → AGYDIVE",
+                        )
+                    return
+
+                await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Запускаю AgyDive...", "actor": "agydive"})
+                try:
+                    dive_mode = str(_cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"))
+                    dive_silent = bool(_cfg_get(self.config, "nevada_silent", "nevadaSilent", False))
+                    res = await asyncio.to_thread(
+                        self.agydive.run_task,
+                        prompt_text,
+                        mode=dive_mode,
+                        silent=dive_silent,
+                        source="phone",
+                        parent="phone",
+                        on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                        wait=True,
+                    )
+                    await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                    summary = str((res or {}).get("summary") or "Задача AgyDive завершена.")
+                    self.record_message(
+                        role="agent",
+                        sender="AgyDive",
+                        text=summary,
+                        actor="agydive",
+                        parent="phone",
+                        silent=bool((res or {}).get("silent", dive_silent)),
+                        chain_label="PHONE → AGYDIVE",
+                        screenshot_b64=(res or {}).get("screenshot_b64"),
+                    )
+                except Exception as exc:
+                    await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
+                    self.record_message(role="agent", sender="Система", text=f"Ошибка AgyDive: {exc}", actor="agydive")
+                return
 
         # Default: Antigravity CLI chat
-        if self._active_chat_job is not None:
-            self._active_chat_job.abort()
+        prev_job = self._active_chat_job
+        if prev_job is not None:
             self._active_chat_job = None
+            prev_job.abort()
 
         await self.broadcast_all({"type": "chat_stream_start", "streamId": stream_id, "status": "Передаю запрос агенту на ПК...", "actor": "antigravity"})
         self._set_identity(actor="antigravity", state="thinking", task=clean_text[:80], source="phone")
+
+        def _emit_delta(d: str, full: str) -> None:
+            loop = self._loop
+            if loop is None or loop.is_closed() or not self.clients:
+                return
+            dash_pkt = {"type": "chat_delta", "streamId": stream_id, "delta": d}
+            phone_pkt = {"type": "chat_delta", "streamId": stream_id, "delta": d, "fullText": full}
+
+            async def _send() -> None:
+                conns = list(self.clients.values())
+                await asyncio.gather(
+                    *(c.send_json(dash_pkt if c.client_type == "dashboard" else phone_pkt) for c in conns),
+                    return_exceptions=True,
+                )
+
+            asyncio.run_coroutine_threadsafe(_send(), loop)
 
         job = run_agy_prompt(
             prompt=prompt_text,
@@ -1454,25 +1636,33 @@ class BridgeServer:
             conversation_id=str(_cfg_get(self.config, "active_conversation_id", "activeConversationId", "")),
             system_prompt_prefix=self._build_system_prompt(is_voice_call=False),
             on_status=lambda lbl, _k: self.broadcast_threadsafe({"type": "chat_status", "streamId": stream_id, "status": lbl}),
-            on_delta=lambda d, full: self.broadcast_threadsafe({"type": "chat_delta", "streamId": stream_id, "delta": d, "fullText": full}),
+            on_delta=_emit_delta,
             on_conversation_id=self._update_conversation_id,
         )
         self._active_chat_job = job
+        self._active_chat_stream_id = stream_id
+        self._active_jobs.add(job)
 
         try:
             result = await job.wait()
             if self._active_chat_job is job:
                 self._active_chat_job = None
+                self._active_chat_stream_id = ""
             await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
             self.record_message(role="agent", sender="Antigravity", text=result.text, actor="antigravity")
         except asyncio.CancelledError:
+            if self._active_chat_job is job:
+                self._active_chat_job = None
+                self._active_chat_stream_id = ""
             await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id, "aborted": True})
         except Exception as exc:
             if self._active_chat_job is job:
                 self._active_chat_job = None
+                self._active_chat_stream_id = ""
             await self.broadcast_all({"type": "chat_stream_end", "streamId": stream_id})
             self.record_message(role="agent", sender="Система", text=f"Не удалось получить ответ от agy: {exc}", actor="antigravity")
         finally:
+            self._active_jobs.discard(job)
             if self._active_chat_job is None or self._active_chat_job is job:
                 self._set_identity(actor="antigravity", state="idle", task="")
 
@@ -1541,86 +1731,123 @@ class BridgeServer:
             )
             return
 
-        if is_cancel_phrase(clean_text) and self.agydive is not None and hasattr(self.agydive, "is_busy"):
-            try:
-                if self.agydive.is_busy() and hasattr(self.agydive, "cancel"):
-                    self.agydive.cancel("voice_cancel")
-                    await self.calls.speak_to_call(call, "Хорошо, остановил AgyDive. Что делаем дальше?", expect_reply=True)
-                    return
-            except Exception:
-                pass
+        if is_cancel_phrase(clean_text):
+            cancelled_any = False
+            if self.nevada is not None and hasattr(self.nevada, "cancel"):
+                try:
+                    if hasattr(self.nevada, "is_busy") and self.nevada.is_busy():
+                        self.nevada.cancel("voice_cancel")
+                        cancelled_any = True
+                    elif call.busy_turn and call.target in ("nevada", "nevada_silent"):
+                        self.nevada.cancel("voice_cancel")
+                        cancelled_any = True
+                except Exception:
+                    pass
+            if not cancelled_any and self.agydive is not None and hasattr(self.agydive, "is_busy"):
+                try:
+                    if self.agydive.is_busy() and hasattr(self.agydive, "cancel"):
+                        self.agydive.cancel("voice_cancel")
+                        cancelled_any = True
+                except Exception:
+                    pass
+            if cancelled_any:
+                await self.calls.speak_to_call(call, "Хорошо, остановил текущую задачу. Что делаем дальше?", expect_reply=True)
+                return
+
+        if call.busy_turn:
+            step = call.last_status_label or "выполняю задачу на компьютере"
+            await self.calls.speak_to_call(
+                call,
+                f"Я ещё работаю — {step.lower().rstrip('.')}. Скоро отвечу.",
+                expect_reply=True,
+            )
+            return
 
         # Route through AgyQuickTask / Voice Assistant
-        if call.target in ("nevada", "nevada_silent") and self.nevada is not None:
-            c_silent = call.target == "nevada_silent"
-            a_disp = "AgyQuickTask" if c_silent else str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada")
-            call.last_status_label = f"{a_disp}..."
-            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "nevada", "silent": c_silent})
-            try:
-                res = await asyncio.to_thread(
-                    self.nevada.handle_command,
-                    clean_text,
-                    source="phone",
-                    silent=c_silent,
-                    on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
-                    wait_dive=True,
-                )
-                reply = str((res or {}).get("reply") or "Готово.")
-                r_actor = str((res or {}).get("actor") or "nevada")
-                r_parent = (res or {}).get("parent")
-                r_silent = bool((res or {}).get("silent", call.silent))
+        if call.target in ("nevada", "nevada_silent"):
+            if not self._module_enabled("agyQuickTask"):
+                await self.calls.speak_to_call(call, "Модуль AgyQuickTask сейчас выключен в настройках.", expect_reply=True)
+                return
+            if self.nevada is not None:
+                c_silent = call.target == "nevada_silent"
+                a_disp = "AgyQuickTask" if c_silent else str(_cfg_get(self.config, "assistant_name", "assistantName", "Nevada") or "Nevada")
+                call.busy_turn = True
+                call.last_status_label = f"{a_disp}..."
+                await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "nevada", "silent": c_silent})
                 try:
-                    from core.identity import format_chain_label
-                    chain = format_chain_label(r_actor, parent=r_parent, silent=r_silent)
-                except Exception:
-                    chain = "AGYQUICKTASK" if (r_actor == "nevada" and r_silent) else r_actor.upper()
-                self.record_message(
-                    role="agent",
-                    sender=chain,
-                    text=reply,
-                    from_voice=True,
-                    actor=r_actor,
-                    parent=r_parent,
-                    silent=r_silent,
-                    chain_label=chain,
-                    screenshot_b64=(res or {}).get("screenshot_b64"),
-                )
-                await self.calls.speak_to_call(call, reply, expect_reply=True, actor=r_actor, parent=r_parent, chain_label=chain)
-            except Exception as exc:
-                await self.calls.speak_to_call(call, f"Ошибка в {a_disp}: {exc}", expect_reply=True)
-            return
+                    res = await asyncio.to_thread(
+                        self.nevada.handle_command,
+                        clean_text,
+                        source="phone",
+                        silent=c_silent,
+                        on_progress=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                        wait_dive=True,
+                    )
+                    reply = str((res or {}).get("reply") or "Готово.")
+                    r_actor = str((res or {}).get("actor") or "nevada")
+                    r_parent = (res or {}).get("parent")
+                    r_silent = bool((res or {}).get("silent", call.silent))
+                    try:
+                        from core.identity import format_chain_label
+                        chain = format_chain_label(r_actor, parent=r_parent, silent=r_silent)
+                    except Exception:
+                        chain = "AGYQUICKTASK" if (r_actor == "nevada" and r_silent) else r_actor.upper()
+                    self.record_message(
+                        role="agent",
+                        sender=chain,
+                        text=reply,
+                        from_voice=True,
+                        actor=r_actor,
+                        parent=r_parent,
+                        silent=r_silent,
+                        chain_label=chain,
+                        screenshot_b64=(res or {}).get("screenshot_b64"),
+                    )
+                    await self.calls.speak_to_call(call, reply, expect_reply=True, actor=r_actor, parent=r_parent, chain_label=chain)
+                except Exception as exc:
+                    await self.calls.speak_to_call(call, f"Ошибка в {a_disp}: {exc}", expect_reply=True)
+                finally:
+                    call.busy_turn = False
+                return
 
         # Route directly to AgyDive if call target is AgyDive
-        if call.target == "agydive" and self.agydive is not None:
-            call.last_status_label = "Запускаю AgyDive..."
-            await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "agydive"})
-            try:
-                res = await asyncio.to_thread(
-                    self.agydive.run_task,
-                    clean_text,
-                    mode=str(_cfg_get(self.config, "agydive_mode", "agydiveMode", "auto")),
-                    silent=bool(call.silent),
-                    source="phone",
-                    parent="phone",
-                    on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
-                    wait=True,
-                )
-                summary = str((res or {}).get("summary") or "Готово.")
-                self.record_message(
-                    role="agent",
-                    sender="AgyDive",
-                    text=summary,
-                    from_voice=True,
-                    actor="agydive",
-                    parent="phone",
-                    silent=bool((res or {}).get("silent", call.silent)),
-                    chain_label="PHONE → AGYDIVE",
-                    screenshot_b64=(res or {}).get("screenshot_b64"),
-                )
-                await self.calls.speak_to_call(call, summary, expect_reply=True, actor="agydive", parent="phone", chain_label="PHONE → AGYDIVE")
-            except Exception as exc:
-                await self.calls.speak_to_call(call, f"Ошибка в AgyDive: {exc}", expect_reply=True)
-            return
+        if call.target == "agydive":
+            if not self._module_enabled("agyDive"):
+                await self.calls.speak_to_call(call, "Модуль AgyDive сейчас выключен в настройках.", expect_reply=True)
+                return
+            if self.agydive is not None:
+                call.busy_turn = True
+                call.last_status_label = "Запускаю AgyDive..."
+                await self.broadcast_all({"type": "call_status", "callId": call.call_id, "status": call.last_status_label, "actor": "agydive"})
+                try:
+                    res = await asyncio.to_thread(
+                        self.agydive.run_task,
+                        clean_text,
+                        mode=str(_cfg_get(self.config, "agydive_mode", "agydiveMode", "auto")),
+                        silent=bool(call.silent),
+                        source="phone",
+                        parent="phone",
+                        on_event=lambda *a: self.broadcast_threadsafe({"type": "agydive_step", **_normalize_progress_event(*a)}),
+                        wait=True,
+                    )
+                    summary = str((res or {}).get("summary") or "Готово.")
+                    self.record_message(
+                        role="agent",
+                        sender="AgyDive",
+                        text=summary,
+                        from_voice=True,
+                        actor="agydive",
+                        parent="phone",
+                        silent=bool((res or {}).get("silent", call.silent)),
+                        chain_label="PHONE → AGYDIVE",
+                        screenshot_b64=(res or {}).get("screenshot_b64"),
+                    )
+                    await self.calls.speak_to_call(call, summary, expect_reply=True, actor="agydive", parent="phone", chain_label="PHONE → AGYDIVE")
+                except Exception as exc:
+                    await self.calls.speak_to_call(call, f"Ошибка в AgyDive: {exc}", expect_reply=True)
+                finally:
+                    call.busy_turn = False
+                return
 
         # AgyPhone calls can use a separate model.
         call.last_status_label = "Думаю..."
@@ -1642,6 +1869,7 @@ class BridgeServer:
             on_conversation_id=self._update_conversation_id,
         )
         call.current_job = job
+        self._active_jobs.add(job)
 
         try:
             result = await job.wait()
@@ -1666,6 +1894,8 @@ class BridgeServer:
                     "Произошла небольшая ошибка при обращении к агенту. Повтори, пожалуйста.",
                     expect_reply=True,
                 )
+        finally:
+            self._active_jobs.discard(job)
 
     def _on_call_job_status(self, call: ActiveCall, label: str) -> None:
         call.last_status_label = label
@@ -1693,37 +1923,60 @@ class BridgeServer:
             if remaining <= 1.0:
                 pruned = True
                 continue
-            self._add_timer(remaining, norm["label"], call_on_done=norm["callOnDone"])
+            self._add_timer(
+                remaining,
+                norm["label"],
+                call_on_done=norm["callOnDone"],
+                persist=False,
+                timer_id=norm["timerId"] or None,
+                orig_seconds=norm["seconds"] or remaining,
+                created_at=norm.get("createdAt"),
+                due_at=norm["dueAt"],
+            )
         if pruned:
             self._persist_timers()
 
-    def _add_timer(self, seconds: float, label: str, call_on_done: bool = False) -> Dict[str, Any]:
+    def _add_timer(
+        self,
+        seconds: float,
+        label: str,
+        call_on_done: bool = False,
+        *,
+        persist: bool = True,
+        timer_id: Optional[str] = None,
+        orig_seconds: Optional[float] = None,
+        created_at: Optional[int] = None,
+        due_at: Optional[float] = None,
+    ) -> Dict[str, Any]:
         sec = max(1.0, min(float(seconds or 60.0), 86400.0))
         lbl = str(label or "Таймер Project AGY").strip()
         if self.nevada is not None and hasattr(self.nevada, "add_timer"):
             try:
                 rec = _normalize_timer(dict(self.nevada.add_timer(sec, lbl, call_on_done=bool(call_on_done))))
-                self._persist_timers()
+                if persist:
+                    self._persist_timers()
                 return rec
             except Exception:
                 pass
-        tid = make_id("tmr")
+        tid = timer_id or make_id("tmr")
+        target_due = float(due_at) if due_at is not None else (time.time() + sec)
         rec = _normalize_timer(
             {
                 "timerId": tid,
                 "label": lbl,
-                "seconds": sec,
-                "dueAt": time.time() + sec,
+                "seconds": float(orig_seconds if orig_seconds is not None else sec),
+                "dueAt": target_due,
                 "callOnDone": bool(call_on_done),
-                "createdAt": _now_ms(),
+                "createdAt": int(created_at if created_at is not None else _now_ms()),
             }
         )
         self._local_timers[tid] = rec
-        self._persist_timers()
+        if persist:
+            self._persist_timers()
 
         async def _fire() -> None:
             try:
-                await asyncio.sleep(sec)
+                await asyncio.sleep(max(0.1, target_due - time.time()))
                 self._local_timers.pop(tid, None)
                 self._persist_timers()
                 self.record_message(role="agent", sender="Таймер Project AGY", text=f"⏰ {lbl}", urgent=True, actor="nevada")
@@ -1798,21 +2051,20 @@ class BridgeServer:
         for camel, snake in str_map:
             val = data.get(camel) if camel in data else data.get(snake)
             if isinstance(val, str):
-                if snake.endswith("_model") and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", val.strip()):
+                cleaned_val = val.strip()
+                if snake.endswith("_model") and cleaned_val and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", cleaned_val):
                     continue
                 if snake in ("scout_activity_level", "scout_monitoring_power"):
-                    norm = val.strip().lower()
+                    norm = cleaned_val.lower()
                     if norm not in ("low", "medium", "high"):
                         continue
-                    val = norm
-                _cfg_set(self.config, snake, val.strip(), camel)
+                    cleaned_val = norm
+                _cfg_set(self.config, snake, cleaned_val, camel)
                 changed_keys.add(snake)
 
         bool_map = [
             ("allowPcCommands", "allow_pc_commands"),
             ("nevadaSilent", "nevada_silent"),
-            ("pcSilent", "nevada_silent"),
-            ("pc_silent", "nevada_silent"),
             ("gamingMode", "gaming_mode"),
             ("autoGamingMode", "auto_gaming_mode"),
             ("wakeEnabled", "wake_enabled"),
@@ -1832,6 +2084,13 @@ class BridgeServer:
             if isinstance(val, bool):
                 _cfg_set(self.config, snake, val, camel)
                 changed_keys.add(snake)
+        # Apply legacy pcSilent/pc_silent aliases ONLY when canonical nevadaSilent is absent.
+        if "nevada_silent" not in changed_keys:
+            for alias in ("pcSilent", "pc_silent"):
+                if isinstance(data.get(alias), bool):
+                    _cfg_set(self.config, "nevada_silent", data[alias], "nevadaSilent")
+                    changed_keys.add("nevada_silent")
+                    break
 
         for camel, snake, lo, hi in (
             ("autoGamingThreshold", "auto_gaming_threshold", 20, 95),
@@ -1839,7 +2098,7 @@ class BridgeServer:
             ("whisperBeamSize", "whisper_beam_size", 1, 8),
         ):
             raw_i = data.get(camel) if camel in data else data.get(snake)
-            if isinstance(raw_i, (int, float)) and not isinstance(raw_i, bool):
+            if isinstance(raw_i, (int, float)) and not isinstance(raw_i, bool) and math.isfinite(float(raw_i)):
                 _cfg_set(self.config, snake, max(lo, min(hi, int(raw_i))), camel)
                 changed_keys.add(snake)
 
@@ -1948,6 +2207,10 @@ class BridgeServer:
                 self.scout.next_scan = min(self.scout.next_scan, now_t + mp["scanSeconds"]) if self.scout.next_scan else 0
                 self.scout.next_pc_scan = min(self.scout.next_pc_scan, now_t + mp["pcScanSeconds"]) if self.scout.next_pc_scan else 0
                 self.scout.next_news_scan = min(self.scout.next_news_scan, now_t + mp["newsScanSeconds"]) if self.scout.next_news_scan else 0
+                if "scout_pc_scan_enabled" in changed_keys and bool(_cfg_get(self.config, "scout_pc_scan_enabled", "scoutPcScanEnabled", True)):
+                    self.scout.next_pc_scan = 0
+                if "scout_news_enabled" in changed_keys and bool(_cfg_get(self.config, "scout_news_enabled", "scoutNewsEnabled", True)):
+                    self.scout.next_news_scan = 0
                 if "scout_screenshots_enabled" in changed_keys:
                     if bool(_cfg_get(self.config, "scout_screenshots_enabled", "scoutScreenshotsEnabled", False)):
                         self.scout.next_screen_scan = 0
@@ -1956,16 +2219,15 @@ class BridgeServer:
                 self.scout.wake.set()
                 act_lvl = self.scout._activity_level()
                 mon_lvl = self.scout._monitoring_power()
-                loop = self._loop
-                if loop is not None and not loop.is_closed() and loop.is_running():
-                    loop.create_task(
-                        self.scout.record_log(
-                            "lifecycle",
-                            f"Scout settings updated: activity={act_lvl}, monitoring={mon_lvl}",
-                            status="info",
-                        )
-                    )
-                    loop.create_task(self._scout_status(self.scout.status()))
+                self._spawn_bg(
+                    self.scout.record_log(
+                        "lifecycle",
+                        f"Scout settings updated: activity={act_lvl}, monitoring={mon_lvl}",
+                        status="info",
+                    ),
+                    name="scout-cfg-log",
+                )
+                self._spawn_bg(self._scout_status(self.scout.status()), name="scout-cfg-status")
             except Exception:
                 pass
 
@@ -2129,6 +2391,8 @@ class BridgeServer:
     async def _route_scout_delegation_reject(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not self._module_enabled("agyScout"):
+            return JSONResponse({"ok": False, "error": "AgyScout disabled"}, status_code=403)
         did = str(request.path_params.get("delegation_id") or "").strip()
         body = await self._json_body(request)
         by = str(body.get("by") or "api")[:40]
@@ -2212,12 +2476,18 @@ class BridgeServer:
     async def _route_scout_connectors_poll(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not self._module_enabled("agyScout"):
+            return JSONResponse({"ok": False, "error": "AgyScout disabled"}, status_code=403)
         await self.scout.scan_connectors()
         return JSONResponse({"ok": True, "connectors": self.scout.connectors.list_public(), "digest": self.scout.connector_digest})
 
     async def _route_scout_connectors_test_push(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not self._module_enabled("agyScout"):
+            return JSONResponse({"ok": False, "error": "AgyScout disabled"}, status_code=403)
+        if not bool(_cfg_get(self.config, "scout_push_enabled", "scoutPushEnabled", True)):
+            return JSONResponse({"ok": False, "error": "AgyScout push notifications disabled"}, status_code=403)
         res = await asyncio.to_thread(self.scout.connectors.broadcast_push, "Test notification from AgyScout")
         return JSONResponse({"ok": True, "results": res, "connectors": self.scout.connectors.list_public()})
 
@@ -2246,7 +2516,7 @@ class BridgeServer:
             )
             await self.broadcast_all({"type": "identity_updated", "identity": self._identity_snapshot()})
 
-        asyncio.create_task(_demo())
+        self._spawn_bg(_demo(), name="test-chain-demo")
         return JSONResponse({"ok": True, "message": "Dry-run цепочка AGYQUICKTASK → AGYDIVE запущена."})
 
     async def _route_health(self, request: Request) -> Response:
@@ -2291,7 +2561,7 @@ class BridgeServer:
                 "gamingMode": bool(_cfg_get(self.config, "gaming_mode", "gamingMode", False)),
                 "wakeEnabled": bool(_cfg_get(self.config, "wake_enabled", "wakeEnabled", True)),
                 "timersCount": len(self._list_timers()),
-                "pendingQueueCount": len(self.storage.get_pending()),
+                "pendingQueueCount": self._visible_pending_count(),
                 "scheduledCallsCount": len(self.storage.list_scheduled_calls()),
             }
         )
@@ -2315,7 +2585,7 @@ class BridgeServer:
                 "port": self.port,
                 "agyCliFound": agy_found,
                 "agyCliInstallCmd": "irm https://antigravity.google/cli/install.ps1 | iex",
-                "primaryIp": self._primary_ip(),
+                "primaryIp": ips[0]["address"] if ips else "127.0.0.1",
                 "ips": ips,
                 "baseUrl": self._base_url(),
                 "pairingToken": self._pairing_token(),
@@ -2325,7 +2595,7 @@ class BridgeServer:
                 "activeCall": self.calls.active_call.to_presence() if self.calls.active_call else None,
                 "identity": self._identity_snapshot(),
                 "voice": self._voice_health(),
-                "pendingQueueCount": len(self.storage.get_pending()),
+                "pendingQueueCount": self._visible_pending_count(),
                 "scheduledCalls": self.storage.list_scheduled_calls(),
                 "timers": self._list_timers(),
                 "commentator": self._commentator_status(),
@@ -2358,6 +2628,11 @@ class BridgeServer:
             f"&token={quote(self._pairing_token(), safe='')}"
         )
         web_phone_url = f"{base_url}/?token={quote(self._pairing_token(), safe='')}&mode=phone"
+        download_qr, pair_qr, web_phone_qr = await asyncio.gather(
+            asyncio.to_thread(qr_to_data_url, download_url),
+            asyncio.to_thread(qr_to_data_url, pair_uri),
+            asyncio.to_thread(qr_to_data_url, web_phone_url),
+        )
         return JSONResponse(
             {
                 "baseUrl": base_url,
@@ -2366,9 +2641,9 @@ class BridgeServer:
                 "pairUri": pair_uri,
                 "legacyPairUri": legacy_pair_uri,
                 "webPhoneUrl": web_phone_url,
-                "downloadQr": qr_to_data_url(download_url),
-                "pairQr": qr_to_data_url(pair_uri),
-                "webPhoneQr": qr_to_data_url(web_phone_url),
+                "downloadQr": download_qr,
+                "pairQr": pair_qr,
+                "webPhoneQr": web_phone_qr,
             }
         )
 
@@ -2392,7 +2667,6 @@ class BridgeServer:
         cached = getattr(self, "_apk_meta_cache", None)
         if cached and cached[0] == cache_key:
             return cached[1]
-        import hashlib, re
 
         h = hashlib.sha256()
         with self.apk_path.open("rb") as f:
@@ -2406,11 +2680,12 @@ class BridgeServer:
         if meta_file.exists():
             try:
                 m = json.loads(meta_file.read_text(encoding="utf-8-sig"))
-                if not m.get("sha256") or str(m.get("sha256")).lower() == sha256:
+                meta_sha = str(m.get("sha256") or "").strip().lower()
+                if meta_sha and meta_sha == sha256:
                     version_code = int(m.get("versionCode") or 0)
                     version_name = str(m.get("versionName") or "")
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.warning("Failed to parse apk_meta.json: %s", exc)
 
         if version_code <= 0:
             gradle_file = PROJECT_ROOT / "android" / "app" / "build.gradle.kts"
@@ -2441,7 +2716,7 @@ class BridgeServer:
     async def _route_apk_info(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        return JSONResponse(self._read_apk_metadata())
+        return JSONResponse(await asyncio.to_thread(self._read_apk_metadata))
 
     async def _route_limits(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -2467,7 +2742,7 @@ class BridgeServer:
             return JSONResponse({"error": err}, status_code=400)
         hist = self.storage.get_history(limit=limit or 50)
         if request.query_params.get("actor") == "agyscout":
-            hist["messages"] = self.scout.history[-(limit or 50):] if self._module_enabled("agyScout") else []
+            hist["messages"] = [dict(m) for m in self.scout.history[-(limit or 50):]] if self._module_enabled("agyScout") else []
             hist["calls"] = []
         # Keep dashboard voice privacy masking consistent with WS welcome/broadcasts.
         auth = request.headers.get("authorization", "")
@@ -2522,8 +2797,8 @@ class BridgeServer:
         if not log_file.exists():
             return JSONResponse({"lines": [], "path": str(log_file)})
         try:
-            content = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
-            return JSONResponse({"lines": content[-(lines_n or 120) :], "path": str(log_file)})
+            tail = await asyncio.to_thread(_tail_file_lines, log_file, lines_n or 120)
+            return JSONResponse({"lines": tail, "path": str(log_file)})
         except Exception as exc:
             return JSONResponse({"lines": [], "error": str(exc)})
 
@@ -2542,17 +2817,22 @@ class BridgeServer:
     async def _route_timelapses_list(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        items: List[Dict[str, Any]] = []
-        if self.timelapses_dir.exists():
-            files = sorted(
-                (p for p in self.timelapses_dir.iterdir() if p.is_file() and _TIMELAPSE_FILENAME_RE.fullmatch(p.name)),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )[:15]
-            for p in files:
-                st = p.stat()
+
+        def _list_tls() -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            if not self.timelapses_dir.exists():
+                return out
+            rows: List[tuple[Any, Path]] = []
+            for p in self.timelapses_dir.iterdir():
+                if p.is_file() and _TIMELAPSE_FILENAME_RE.fullmatch(p.name):
+                    try:
+                        rows.append((p.stat(), p))
+                    except OSError:
+                        continue
+            rows.sort(key=lambda pair: pair[0].st_mtime, reverse=True)
+            for st, p in rows[:15]:
                 mtype = "image/gif" if p.suffix.lower() == ".gif" else "video/mp4"
-                items.append(
+                out.append(
                     {
                         "filename": p.name,
                         "url": f"/api/timelapses/{quote(p.name)}",
@@ -2561,7 +2841,9 @@ class BridgeServer:
                         "mtime": int(st.st_mtime * 1000),
                     }
                 )
-        return JSONResponse({"ok": True, "timelapses": items})
+            return out
+
+        return JSONResponse({"ok": True, "timelapses": await asyncio.to_thread(_list_tls)})
 
     async def _route_timelapse_file(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -2683,20 +2965,7 @@ class BridgeServer:
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         data = await self._json_body(request)
         summary = self._apply_config_patch(data)
-        snap = self._identity_snapshot()
-        await self.broadcast_all({
-            "type": "settings_updated",
-            "pcSilent": summary["nevadaSilent"],
-            "gamingMode": summary["gamingMode"],
-            "sttEngine": summary["sttEngine"],
-            "ttsProvider": summary["ttsProvider"],
-            "voiceName": summary["voiceName"],
-            "voiceRate": summary["voiceRate"],
-            "wakeEnabled": summary["wakeEnabled"],
-            "activeActor": snap.get("actor", "antigravity"),
-            "settings": summary,
-            "serverInfo": {**summary, "availableVoices": AVAILABLE_VOICES, "settings": summary},
-        })
+        await self.broadcast_all(self._broadcast_settings_updated_payload(summary))
         return JSONResponse({"ok": True, "config": summary})
 
     async def _route_mode(self, request: Request) -> Response:
@@ -2714,40 +2983,29 @@ class BridgeServer:
         if "agydiveMode" in data and isinstance(data["agydiveMode"], str):
             patch["agydiveMode"] = data["agydiveMode"]
 
+        cur_silent = bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False)))
         if mode == "antigravity":
-            self._set_identity(actor="antigravity", parent=None, silent=False, state="idle", source="bridge")
+            self._set_identity(actor="antigravity", parent=None, silent=cur_silent, state="idle", source="bridge")
         elif mode == "nevada":
             if "silent" not in patch:
                 patch["nevadaSilent"] = False
-            self._set_identity(actor="nevada", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+            self._set_identity(actor="nevada", parent=None, silent=bool(patch.get("nevadaSilent", cur_silent)), state="idle", source="bridge")
         elif mode == "nevada_silent":
             patch["nevadaSilent"] = True
             self._set_identity(actor="nevada", parent=None, silent=True, state="idle", source="bridge")
         elif mode == "agydive":
-            self._set_identity(actor="agydive", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+            self._set_identity(actor="agydive", parent=None, silent=cur_silent, state="idle", source="bridge")
         elif mode == "agydive_guide":
             patch["agydiveMode"] = "guide"
-            self._set_identity(actor="agydive", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+            self._set_identity(actor="agydive", parent=None, silent=cur_silent, state="idle", source="bridge")
         elif mode == "agydive_auto":
             patch["agydiveMode"] = "auto"
-            self._set_identity(actor="agydive", parent=None, silent=bool(patch.get("nevadaSilent", _cfg_get(self.config, "nevada_silent", default=False))), state="idle", source="bridge")
+            self._set_identity(actor="agydive", parent=None, silent=cur_silent, state="idle", source="bridge")
 
         summary = self._apply_config_patch(patch) if patch else self._config_summary()
         snap = self._identity_snapshot()
         await self.broadcast_all({"type": "identity_updated", "identity": snap})
-        await self.broadcast_all({
-            "type": "settings_updated",
-            "pcSilent": summary["nevadaSilent"],
-            "gamingMode": summary["gamingMode"],
-            "sttEngine": summary["sttEngine"],
-            "ttsProvider": summary["ttsProvider"],
-            "voiceName": summary["voiceName"],
-            "voiceRate": summary["voiceRate"],
-            "wakeEnabled": summary["wakeEnabled"],
-            "activeActor": snap.get("actor", "antigravity"),
-            "settings": summary,
-            "serverInfo": {**summary, "availableVoices": AVAILABLE_VOICES, "settings": summary},
-        })
+        await self.broadcast_all(self._broadcast_settings_updated_payload(summary))
         return JSONResponse({"ok": True, "mode": mode or snap.get("actor"), "identity": snap, "config": summary})
 
     async def _route_panic_stop(self, request: Request) -> Response:
@@ -2870,11 +3128,13 @@ class BridgeServer:
     ) -> Optional[str]:
         blob: Optional[bytes] = raw_bytes if raw_bytes else None
         if blob is None and b64_data:
+            if len(b64_data) > 12 * 1024 * 1024:
+                return None
             try:
-                blob = base64.b64decode(b64_data)
+                blob = base64.b64decode(b64_data, validate=True)
             except Exception:
                 return None
-        if not blob:
+        if not blob or len(blob) > 8 * 1024 * 1024:
             return None
         try:
             self.screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -2883,16 +3143,21 @@ class BridgeServer:
             tmp_path.write_bytes(blob)
             os.replace(tmp_path, out_path)
             # Keep only the 25 newest tester screenshots so disk stays lean.
-            old_files = sorted(self.screenshots_dir.glob("tester_*.jpg"), key=lambda p: p.stat().st_mtime)
-            for p in old_files[:-25]:
+            dated: List[tuple[float, Path]] = []
+            for p in self.screenshots_dir.glob("tester_*.jpg"):
+                try:
+                    dated.append((p.stat().st_mtime, p))
+                except OSError:
+                    continue
+            dated.sort(key=lambda item: item[0])
+            for _mt, p in dated[:-25]:
                 try:
                     p.unlink()
                 except Exception:
                     pass
             return str(out_path)
         except Exception as exc:
-            import logging
-            logging.getLogger("project_agy.bridge").warning("Failed to save tester screenshot: %s", exc)
+            LOG.warning("Failed to save tester screenshot: %s", exc)
             return None
 
     async def _route_tester(self, request: Request) -> Response:
@@ -2915,8 +3180,8 @@ class BridgeServer:
         keep_open = bool(data.get("keep_open", data.get("keepOpen", True)))
         wait = bool(data.get("wait", True))
         include_b64 = bool(data.get("include_image_b64", False))
-        parent = str(data.get("parent") or "antigravity")
-        chain = "ANTIGRAVITY → TESTER (AGYDIVE)"
+        parent = str(data.get("parent") or "antigravity").strip() or "antigravity"
+        chain = f"{parent.upper()} → TESTER (AGYDIVE)"
 
         if action == "status":
             st = dict(self.agydive.status()) if hasattr(self.agydive, "status") else {}
@@ -3003,10 +3268,10 @@ class BridgeServer:
         if action == "run":
             if not goal:
                 return JSONResponse({"ok": False, "error": "goal is required for action='run'"}, status_code=400)
-            is_busy = bool(self.agydive.is_busy()) if hasattr(self.agydive, "is_busy") else False
-            is_sess = bool(self.agydive.is_session_active()) if hasattr(self.agydive, "is_session_active") else False
+            is_busy = bool(await asyncio.to_thread(self.agydive.is_busy)) if hasattr(self.agydive, "is_busy") else False
+            is_sess = bool(await asyncio.to_thread(self.agydive.is_session_active)) if hasattr(self.agydive, "is_session_active") else False
             if keep_open and not is_busy and not is_sess and hasattr(self.agydive, "enter_session"):
-                await asyncio.to_thread(
+                ent = await asyncio.to_thread(
                     self.agydive.enter_session,
                     mode=mode,
                     initial_goal=None,
@@ -3014,6 +3279,13 @@ class BridgeServer:
                     source="tester",
                     parent=parent,
                 )
+                if isinstance(ent, dict) and ent.get("ok") is False:
+                    return JSONResponse({
+                        **ent,
+                        "action": "run",
+                        "actor": "agydive",
+                        "chain": chain,
+                    }, status_code=500)
             res = await asyncio.to_thread(
                 self.agydive.run_task,
                 goal,
@@ -3033,7 +3305,7 @@ class BridgeServer:
                 out.pop("screenshot_b64", None)
             out["action"] = "run"
             out["chain"] = chain
-            out["session_active"] = bool(self.agydive.is_session_active()) if hasattr(self.agydive, "is_session_active") else False
+            out["session_active"] = bool(await asyncio.to_thread(self.agydive.is_session_active)) if hasattr(self.agydive, "is_session_active") else False
             if out["session_active"]:
                 out["hint"] = "Tester session stays open for follow-up checks. Call tester(action='stop') when done."
             return JSONResponse(out)
@@ -3066,9 +3338,13 @@ class BridgeServer:
         q = str(data.get("question") or "").strip()
         if not q:
             return JSONResponse({"error": "question is required"}, status_code=400)
+        try:
+            timeout_s = _parse_finite_float(data.get("timeoutSeconds"), 180.0, 10.0, 600.0, name="timeoutSeconds")
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         res = await self.calls.create_ask(
             question=q,
-            timeout_seconds=float(data.get("timeoutSeconds", 180)),
+            timeout_seconds=timeout_s,
             urgent=bool(data.get("urgent", True)),
             actor=str(data.get("actor") or "antigravity"),
         )
@@ -3078,12 +3354,22 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         data = await self._json_body(request)
+        try:
+            ring_s = _parse_finite_float(
+                data.get("ringTimeoutSeconds", data.get("ring_timeout_seconds")),
+                45.0,
+                15.0,
+                90.0,
+                name="ringTimeoutSeconds",
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         res = await self.calls.start_agent_call(
             reason=str(data.get("reason") or "Нужно уточнение по задаче"),
             opening_message=str(data.get("openingMessage") or data.get("opening_message") or ""),
             wait_for_answer=bool(data.get("waitForAnswer", data.get("wait_for_answer", True))),
             continue_conversation=bool(data.get("continueConversation", data.get("continue_conversation", False))),
-            ring_timeout_seconds=float(data.get("ringTimeoutSeconds", data.get("ring_timeout_seconds", 45))),
+            ring_timeout_seconds=ring_s,
             queue_if_offline=bool(data.get("queueIfOffline", data.get("queue_if_offline", True))),
             force=bool(data.get("force", False)),
             actor=str(data.get("actor") or "antigravity"),
@@ -3097,7 +3383,16 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         data = await self._json_body(request)
-        delay = float(data.get("delaySeconds", data.get("delay_seconds", 60)))
+        try:
+            delay = _parse_finite_float(
+                data.get("delaySeconds", data.get("delay_seconds")),
+                60.0,
+                1.0,
+                86400.0,
+                name="delaySeconds",
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         sid = self.calls.schedule_call(
             delay_seconds=delay,
             reason=str(data.get("reason") or "Запланированный звонок"),
@@ -3138,6 +3433,7 @@ class BridgeServer:
                 system_prompt_prefix=self._build_system_prompt(is_voice_call=True),
                 on_conversation_id=self._update_conversation_id,
             )
+            self._active_jobs.add(job)
             try:
                 res = await job.wait()
                 summary = res.text or "Задача выполнена."
@@ -3154,13 +3450,21 @@ class BridgeServer:
                         actor="antigravity",
                         queue_if_offline=True,
                     )
+            except asyncio.CancelledError:
+                job.abort()
+                self.storage.upsert_background_task(
+                    {"jobId": job_id, "task": task_text, "reason": reason, "status": "cancelled", "finishedAt": _now_ms()}
+                )
+                raise
             except Exception as exc:
                 self.storage.upsert_background_task(
                     {"jobId": job_id, "task": task_text, "reason": reason, "status": "error", "error": str(exc), "finishedAt": _now_ms()}
                 )
                 self.record_message(role="agent", sender="Система", text=f"Фоновая задача завершилась с ошибкой: {exc}", urgent=True)
+            finally:
+                self._active_jobs.discard(job)
 
-        asyncio.create_task(_bg())
+        self._spawn_bg(_bg(), name=f"bg-task-{job_id}")
         return JSONResponse(
             {
                 "ok": True,
@@ -3198,12 +3502,7 @@ class BridgeServer:
             )
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             b64 = base64.b64encode(wav).decode("ascii") if wav else ""
-            if raw_meta and "/" in str(raw_meta):
-                mime = str(raw_meta)
-                used_provider = provider
-            else:
-                mime = "audio/wav"
-                used_provider = str(raw_meta or provider)
+            mime, used_provider = normalize_tts_meta(raw_meta, default_provider=provider)
             return JSONResponse(
                 {
                     "ok": bool(wav),
@@ -3245,8 +3544,12 @@ class BridgeServer:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         data = await self._json_body(request)
+        try:
+            secs = _parse_finite_float(data.get("seconds"), 60.0, 1.0, 86400.0, name="seconds")
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         rec = self._add_timer(
-            seconds=float(data.get("seconds", 60)),
+            seconds=secs,
             label=str(data.get("label") or "Напоминание"),
             call_on_done=bool(data.get("callOnDone", data.get("call_on_done", False))),
         )
@@ -3283,16 +3586,20 @@ class BridgeServer:
         _tn = _act_to_tool.get(act, act)
         if _tn in set(self._disabled_mcp_list()):
             return JSONResponse({"ok": False, "disabled": True, "error": f"MCP tool '{_tn}' выключен в настройках localhost."}, status_code=403)
+        data = await self._json_body(request)
         if not bool(_cfg_get(self.config, "allow_pc_commands", "allowPcCommands", True)):
             _ro_acts = {
                 "screenshot", "ocr", "ui_tree", "system_diag", "active_context",
                 "check_processes", "win_events", "net_diag", "log_watch",
                 "gpu_sensors", "usb_devices", "winget_check", "diff_preview",
-                "screen_wait_change", "push_notify", "toast", "shared_memory",
+                "screen_wait_change",
             }
-            if act not in _ro_acts:
+            if act == "shared_memory":
+                sm_act = str(data.get("action") or "list").strip().lower()
+                if sm_act not in ("get", "list", "search"):
+                    return JSONResponse({"ok": False, "error": "PC commands disabled (shared_memory writes blocked)."}, status_code=403)
+            elif act not in _ro_acts:
                 return JSONResponse({"ok": False, "error": "PC commands disabled (allowPcCommands=false)."}, status_code=403)
-        data = await self._json_body(request)
         try:
             if act == "play_youtube":
                 res = await asyncio.to_thread(self.pc.play_youtube, str(data.get("query") or ""))
@@ -3348,15 +3655,14 @@ class BridgeServer:
             elif act == "app":
                 res = await asyncio.to_thread(self.pc.app_control, str(data.get("action") or "open"), str(data.get("target") or ""), str(data.get("args") or ""))
             elif act == "shell":
-                t_raw = data.get("timeout_seconds")
-                timeout_s = 30 if t_raw in (None, "") else int(t_raw)
+                timeout_s = _parse_finite_int(data.get("timeout_seconds"), 30, 1, 120, name="timeout_seconds")
                 res = await asyncio.to_thread(self.pc.run_shell, str(data.get("command") or ""), timeout_s)
             elif act == "ui_tree":
                 from core import power_tools
                 res = await asyncio.to_thread(
                     power_tools.ui_tree,
                     str(data.get("window_title") or ""),
-                    int(data.get("max_items") or 60),
+                    _parse_finite_int(data.get("max_items"), 60, 1, 300, name="max_items"),
                     bool(data.get("interactive_only", True)),
                 )
             elif act == "ui_action":
@@ -3376,9 +3682,9 @@ class BridgeServer:
                 res = await asyncio.to_thread(
                     power_tools.screen_wait_change,
                     data.get("region"),
-                    float(data.get("threshold") or 0.015),
-                    float(data.get("timeout_seconds") or 15.0),
-                    float(data.get("poll_interval") or 0.25),
+                    _parse_finite_float(data.get("threshold"), 0.015, 0.001, 1.0, name="threshold"),
+                    _parse_finite_float(data.get("timeout_seconds"), 15.0, 0.5, 120.0, name="timeout_seconds"),
+                    _parse_finite_float(data.get("poll_interval"), 0.25, 0.05, 5.0, name="poll_interval"),
                 )
             elif act == "ocr":
                 from core import power_tools
@@ -3394,18 +3700,18 @@ class BridgeServer:
                     str(data.get("action") or "status"),
                     str(data.get("command") or ""),
                     str(data.get("cwd") or ""),
-                    int(data.get("pid") or 0),
+                    _parse_finite_int(data.get("pid"), 0, 0, 10_000_000, name="pid"),
                     str(data.get("url") or ""),
                     str(data.get("log_path") or ""),
-                    int(data.get("lines") or 40),
-                    float(data.get("timeout_seconds") or 25.0),
+                    _parse_finite_int(data.get("lines"), 40, 1, 500, name="lines"),
+                    _parse_finite_float(data.get("timeout_seconds"), 25.0, 1.0, 120.0, name="timeout_seconds"),
                 )
             elif act == "system_diag":
                 from core import power_tools
                 res = await asyncio.to_thread(
                     power_tools.system_diag,
                     bool(data.get("include_ports", True)),
-                    int(data.get("top_n") or 8),
+                    _parse_finite_int(data.get("top_n"), 8, 1, 50, name="top_n"),
                 )
             elif act == "active_context":
                 from core import power_tools
@@ -3425,10 +3731,10 @@ class BridgeServer:
                 res = await asyncio.to_thread(
                     power_tools.check_processes,
                     str(data.get("query") or ""),
-                    int(data.get("pid") or 0),
-                    int(data.get("port") or 0),
+                    _parse_finite_int(data.get("pid"), 0, 0, 10_000_000, name="pid"),
+                    _parse_finite_int(data.get("port"), 0, 0, 65535, name="port"),
                     str(data.get("sort_by") or "ram"),
-                    int(data.get("limit") or 25),
+                    _parse_finite_int(data.get("limit"), 25, 1, 200, name="limit"),
                     bool(data.get("include_cmdline", False)),
                     bool(data.get("detect_duplicates", True)),
                 )
@@ -3437,17 +3743,17 @@ class BridgeServer:
                 res = await asyncio.to_thread(
                     power_tools.win_events,
                     str(data.get("log_name") or "Application"),
-                    int(data.get("minutes") or 60),
+                    _parse_finite_int(data.get("minutes"), 60, 1, 43200, name="minutes"),
                     str(data.get("level") or "error"),
                     str(data.get("source") or ""),
-                    int(data.get("limit") or 20),
+                    _parse_finite_int(data.get("limit"), 20, 1, 200, name="limit"),
                 )
             elif act == "net_diag":
                 from core import power_tools
                 res = await asyncio.to_thread(
                     power_tools.net_diag,
                     str(data.get("host") or ""),
-                    int(data.get("port") or 0),
+                    _parse_finite_int(data.get("port"), 0, 0, 65535, name="port"),
                     bool(data.get("include_ports", True)),
                 )
             elif act == "log_watch":
@@ -3456,14 +3762,12 @@ class BridgeServer:
                     power_tools.log_watch,
                     str(data.get("path") or ""),
                     str(data.get("pattern") or ""),
-                    int(data.get("tail_lines") or 40),
-                    float(data.get("timeout_seconds") or 0.0),
+                    _parse_finite_int(data.get("tail_lines"), 40, 1, 500, name="tail_lines"),
+                    _parse_finite_float(data.get("timeout_seconds"), 0.0, 0.0, 120.0, name="timeout_seconds"),
                     bool(data.get("regex", False)),
                 )
             elif act == "clipboard_history":
                 from core import power_tools
-                if not hasattr(self, "_clip_history"):
-                    self._clip_history = power_tools.ClipboardHistoryStore(Path(self._data_dir) / "clipboard_history.json")
                 def _ch_get() -> str:
                     r = self.pc.clipboard_control("get", "")
                     return str(r.get("text") or "") if isinstance(r, dict) else ""
@@ -3472,7 +3776,7 @@ class BridgeServer:
                 res = await asyncio.to_thread(
                     self._clip_history.handle,
                     str(data.get("action") or "list"),
-                    int(data.get("index") or 0),
+                    _parse_finite_int(data.get("index"), 0, 0, 500, name="index"),
                     str(data.get("query") or ""),
                     _ch_get,
                     _ch_set,
@@ -3483,8 +3787,8 @@ class BridgeServer:
                     power_tools.power_ctl,
                     str(data.get("action") or "status"),
                     str(data.get("plan") or ""),
-                    int(data["brightness"]) if data.get("brightness") is not None else -1,
-                    int(data.get("minutes") or 0),
+                    _parse_finite_int(data.get("brightness"), -1, -1, 100, name="brightness"),
+                    _parse_finite_int(data.get("minutes"), 0, 0, 1440, name="minutes"),
                     bool(data.get("keep_display", False)),
                 )
             elif act == "audio_device_ctl":
@@ -3495,13 +3799,13 @@ class BridgeServer:
                 res = await asyncio.to_thread(extra_tools.startup_audit, str(data.get("action") or "list"), str(data.get("name") or ""), str(data.get("scope") or "HKCU"))
             elif act == "winget_check":
                 from core import extra_tools
-                res = await asyncio.to_thread(extra_tools.winget_check, int(data.get("limit") or 25))
+                res = await asyncio.to_thread(extra_tools.winget_check, _parse_finite_int(data.get("limit"), 25, 1, 200, name="limit"))
             elif act == "gpu_sensors":
                 from core import extra_tools
                 res = await asyncio.to_thread(extra_tools.gpu_sensors)
             elif act == "window_snap":
                 from core import extra_tools
-                res = await asyncio.to_thread(extra_tools.window_snap, str(data.get("layout") or "left"), str(data.get("title") or ""), int(data.get("monitor") or 0))
+                res = await asyncio.to_thread(extra_tools.window_snap, str(data.get("layout") or "left"), str(data.get("title") or ""), _parse_finite_int(data.get("monitor"), 0, 0, 16, name="monitor"))
             elif act == "archive_helper":
                 from core import extra_tools
                 res = await asyncio.to_thread(extra_tools.archive_helper, str(data.get("action") or "list"), str(data.get("archive_path") or ""), str(data.get("target_path") or ""))
@@ -3510,7 +3814,7 @@ class BridgeServer:
                 res = await asyncio.to_thread(extra_tools.qr_tool, str(data.get("action") or "generate"), str(data.get("data") or ""), str(data.get("image_path") or ""), str(data.get("output_path") or ""))
             elif act == "diff_preview":
                 from core import extra_tools
-                res = await asyncio.to_thread(extra_tools.diff_preview, str(data.get("path_a") or ""), str(data.get("path_b") or ""), int(data.get("max_lines") or 120))
+                res = await asyncio.to_thread(extra_tools.diff_preview, str(data.get("path_a") or ""), str(data.get("path_b") or ""), _parse_finite_int(data.get("max_lines"), 120, 10, 500, name="max_lines"))
             elif act == "usb_devices":
                 from core import extra_tools
                 res = await asyncio.to_thread(extra_tools.usb_devices, str(data.get("filter_class") or ""))
@@ -3530,8 +3834,12 @@ class BridgeServer:
                     req_ch = {str(x).strip().lower() for x in raw_ch if str(x).strip()}
                 else:
                     req_ch = {"all"}
+                valid_channels = {"all", "pc", "hub", "phone", "telegram", "discord"}
+                unknown_ch = sorted(req_ch - valid_channels)
                 if not text:
                     res = {"ok": False, "error": "message is required"}
+                elif unknown_ch:
+                    res = {"ok": False, "error": f"Unknown push channel(s): {', '.join(unknown_ch)}", "delivered": {}}
                 else:
                     want_all = "all" in req_ch or not req_ch
                     disabled_set = set(self._disabled_mcp_list())
@@ -3556,9 +3864,10 @@ class BridgeServer:
                         delivered["hub"] = True
                     # 3. AgyPhone Android Push (+ offline queue)
                     if (want_all or "phone" in req_ch) and self._module_enabled("agyPhone") and "phone_message" not in disabled_set:
+                        phones = self.get_connected_phones()
                         entry = self.record_message(role="agent", sender=title, text=text, urgent=urgent, actor=actor)
-                        delivered["phone"] = True if self.get_connected_phones() else "queued_offline"
-                        if not self.get_connected_phones():
+                        delivered["phone"] = True if phones else "queued_offline"
+                        if not phones:
                             await self._queue_phone_message(entry)
                     # 4. External Telegram / Discord connectors (when configured & enabled)
                     want_tg = want_all or "telegram" in req_ch
@@ -3575,7 +3884,10 @@ class BridgeServer:
                             ct = item.get("type")
                             if ct in allowed_types:
                                 delivered[f"{ct}:{item.get('id')}"] = item.get("status")
-                    res = {"ok": True, "title": title, "urgent": urgent, "delivered": delivered}
+                    any_ok = any(v is True or v in ("ok", "queued_offline") for v in delivered.values())
+                    res = {"ok": any_ok, "title": title, "urgent": urgent, "delivered": delivered}
+                    if not any_ok:
+                        res["error"] = "No push channel delivered successfully"
             elif act == "voice_speak":
                 if not self._module_enabled("agyQuickTask"):
                     return JSONResponse({"ok": False, "disabled": True, "error": "Module 'agyQuickTask' is disabled."}, status_code=403)
@@ -3657,23 +3969,26 @@ class BridgeServer:
         cid = make_id(client_type)
         conn = _ClientConn(ws=ws, client_id=cid, client_type=client_type, device_name=device_name)
         conn.device_id = device_id
-        self.clients[cid] = conn
 
         hist = self.storage.get_history(limit=60)
         if self._scout_visible(client_type):
-            hist["messages"].extend(self.scout.history)
+            hist["messages"].extend([dict(m) for m in self.scout.history[-200:]])
+            hist["messages"].sort(key=lambda m: int(m.get("ts") or 0))
+            hist["messages"] = hist["messages"][-200:]
         summary = self._config_summary()
+        local_ips = await asyncio.to_thread(_get_local_ips)
+        host_urls = [f"http://{ip['address']}:{self.port}" for ip in local_ips]
         welcome_payload = {
             "type": "welcome",
             "clientId": cid,
             "scout": self.scout.status() if self._scout_visible(client_type) else None,
             "version": self.VERSION,
-            "hosts": [f"http://{ip['address']}:{self.port}" for ip in _get_local_ips()],
+            "hosts": host_urls,
             "settings": summary,
             "serverInfo": {
                 **summary,
                 "availableVoices": AVAILABLE_VOICES,
-                "hosts": [f"http://{ip['address']}:{self.port}" for ip in _get_local_ips()],
+                "hosts": host_urls,
                 "settings": summary,
             },
             "identity": self._identity_snapshot(),
@@ -3682,10 +3997,12 @@ class BridgeServer:
             "timers": self._list_timers(),
             "commentator": self._commentator_status(),
         }
+        # Send welcome BEFORE registering in self.clients so concurrent presence broadcasts cannot arrive first.
         await conn.send_json(_sanitize_for_dashboard(welcome_payload) if client_type == "dashboard" else welcome_payload)
+        self.clients[cid] = conn
 
-        # Re-deliver live ringing call OR replay queued offline call on phone connect
-        if client_type in ("android", "webphone"):
+        # Re-deliver live ringing call OR replay queued offline call on phone connect (when agyPhone is enabled)
+        if client_type in ("android", "webphone") and self._module_enabled("agyPhone"):
             if self.calls.active_call and self.calls.active_call.state == "ringing" and self.calls.active_call.direction == "agent_to_user":
                 c = self.calls.active_call
                 chain_lbl = f"{c.parent.upper()} → {c.actor.upper()}" if c.parent else c.actor.upper()
@@ -3735,7 +4052,10 @@ class BridgeServer:
                 await conn.send_json({"type": "scout_error", "message": "AgyScout disabled"})
                 return
             if mtype == "chat_send":
-                await self.scout.submit(str(data.get("text") or ""), bool(data.get("fromVoice")))
+                self._spawn_bg(
+                    self.scout.submit(str(data.get("text") or ""), bool(data.get("fromVoice"))),
+                    name="ws-scout-submit",
+                )
                 return
         if mtype == "scout_delegation_decision":
             if not self._scout_visible(conn.client_type):
@@ -3788,7 +4108,7 @@ class BridgeServer:
             img_b64 = data.get("imageBase64")
             img_mime = str(data.get("imageMime") or "image/jpeg")
             imgs = data.get("images") if isinstance(data.get("images"), list) else None
-            asyncio.create_task(
+            self._spawn_bg(
                 self._handle_user_chat(
                     str(data.get("text") or ""),
                     from_voice=bool(data.get("fromVoice")),
@@ -3796,7 +4116,8 @@ class BridgeServer:
                     image_b64=str(img_b64) if img_b64 else None,
                     image_mime=img_mime,
                     images=imgs,
-                )
+                ),
+                name="ws-chat-send",
             )
         elif mtype == "chat_audio_in":
             b64 = data.get("audioBase64")
@@ -3824,12 +4145,15 @@ class BridgeServer:
                     await self.broadcast_all({"type": "chat_stream_end"})
                     self.record_message(role="agent", sender="Система", text=f"Не удалось распознать голос: {exc}")
 
-            asyncio.create_task(_run_chat_stt())
+            self._spawn_bg(_run_chat_stt(), name="ws-chat-stt")
         elif mtype == "chat_abort":
             if self._active_chat_job is not None:
-                self._active_chat_job.abort()
+                job = self._active_chat_job
+                sid = self._active_chat_stream_id
                 self._active_chat_job = None
-                await self.broadcast_all({"type": "chat_stream_end", "aborted": True})
+                self._active_chat_stream_id = ""
+                job.abort()
+                await self.broadcast_all({"type": "chat_stream_end", "streamId": sid, "aborted": True})
         elif mtype == "new_conversation":
             _cfg_set(self.config, "active_conversation_id", "", "activeConversationId")
             _cfg_save(self.config)
@@ -3844,12 +4168,15 @@ class BridgeServer:
                 skip_greeting=bool(data.get("skipGreeting", False)),
             )
         elif mtype == "call_accept":
-            await self.calls.accept_incoming_call(client_id=conn.id, call_id=str(data.get("callId") or ""))
+            self._spawn_bg(
+                self.calls.accept_incoming_call(client_id=conn.id, call_id=str(data.get("callId") or "")),
+                name="ws-call-accept",
+            )
         elif mtype == "call_decline":
             await self.calls.decline_incoming_call(call_id=str(data.get("callId") or ""))
         elif mtype == "call_speech":
             cid = str(data.get("callId") or (self.calls.active_call.call_id if self.calls.active_call else ""))
-            asyncio.create_task(self._handle_call_speech(cid, str(data.get("text") or "")))
+            self._spawn_bg(self._handle_call_speech(cid, str(data.get("text") or "")), name="ws-call-speech")
         elif mtype == "call_audio_in":
             cid = str(data.get("callId") or (self.calls.active_call.call_id if self.calls.active_call else ""))
             b64 = data.get("audioBase64")
@@ -3872,7 +4199,7 @@ class BridgeServer:
                     if self.calls.active_call and self.calls.active_call.call_id == cid:
                         await conn.send_json({"type": "call_resume_listen", "callId": cid, "hint": str(exc)[:120]})
 
-            asyncio.create_task(_run_call_stt())
+            self._spawn_bg(_run_call_stt(), name="ws-call-stt")
         elif mtype == "call_audio_done":
             self.calls.ack_audio_done(str(data.get("callId") or ""), str(data.get("utteranceId") or ""))
         elif mtype == "call_interrupt":
@@ -3892,21 +4219,7 @@ class BridgeServer:
                 await self.calls.finalize_active_call("completed", "Звонок завершён пользователем", abort_job=True)
         elif mtype == "update_settings":
             summary = self._apply_config_patch(data)
-            snap = self._identity_snapshot()
-            await self.broadcast_all({
-                "type": "settings_updated",
-                "pcSilent": summary["nevadaSilent"],
-                "gamingMode": summary["gamingMode"],
-                "sttEngine": summary["sttEngine"],
-                "ttsProvider": summary["ttsProvider"],
-                "voiceName": summary["voiceName"],
-                "voiceRate": summary["voiceRate"],
-                "wakeEnabled": summary["wakeEnabled"],
-                "assistantName": summary["assistantName"],
-                "activeActor": snap.get("actor", "antigravity"),
-                "settings": summary,
-                "serverInfo": {**summary, "availableVoices": AVAILABLE_VOICES, "settings": summary},
-            })
+            await self.broadcast_all(self._broadcast_settings_updated_payload(summary))
 
     async def _ping_loop(self) -> None:
         try:
@@ -3914,19 +4227,28 @@ class BridgeServer:
                 await asyncio.sleep(20.0)
                 cutoff = _now_ms() - 45000
                 dropped = False
-                for cid, conn in list(self.clients.items()):
+                clients = list(self.clients.items())
+
+                async def _check_one(cid: str, conn: _ClientConn) -> bool:
                     if conn.last_seen < cutoff:
                         try:
-                            await conn.ws.close(code=1001, reason="Ping timeout")
+                            await asyncio.wait_for(conn.ws.close(code=1001, reason="Ping timeout"), timeout=5.0)
                         except Exception:
                             pass
                         self.clients.pop(cid, None)
-                        dropped = True
-                    else:
-                        ok = await conn.send_json({"type": "ping", "ts": _now_ms()})
-                        if not ok:
-                            self.clients.pop(cid, None)
-                            dropped = True
+                        return True
+                    try:
+                        ok = await asyncio.wait_for(conn.send_json({"type": "ping", "ts": _now_ms()}), timeout=5.0)
+                    except Exception:
+                        ok = False
+                    if not ok:
+                        self.clients.pop(cid, None)
+                        return True
+                    return False
+
+                if clients:
+                    results = await asyncio.gather(*(_check_one(cid, c) for cid, c in clients), return_exceptions=True)
+                    dropped = any(r is True for r in results)
                 if dropped:
                     await self.broadcast_presence()
         except asyncio.CancelledError:
@@ -3962,12 +4284,38 @@ class BridgeServer:
                 await asyncio.sleep(0.02)
             self._started.set()
 
-        asyncio.create_task(_mark_ready())
+        mark_task = asyncio.create_task(_mark_ready())
         try:
             await self._uvicorn_server.serve()
+        except BaseException as exc:
+            self._startup_error = exc
+            raise
         finally:
+            self._started.set()
+            if not mark_task.done():
+                mark_task.cancel()
             if self._ping_task is not None and not self._ping_task.done():
                 self._ping_task.cancel()
+            if self._active_chat_job is not None:
+                self._active_chat_job.abort()
+                self._active_chat_job = None
+            for job in list(self._active_jobs):
+                try:
+                    job.abort()
+                except Exception:
+                    pass
+            self._active_jobs.clear()
+            for t in list(self._bg_tasks):
+                t.cancel()
+            if self._bg_tasks:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*list(self._bg_tasks), return_exceptions=True),
+                        timeout=2.0,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+            self._bg_tasks.clear()
             await self.scout.close()
             await self.calls.stop()
             for t in list(self._timer_tasks.values()):
@@ -3985,29 +4333,31 @@ class BridgeServer:
         if self._thread is not None and self._thread.is_alive():
             return
         self._started.clear()
+        self._startup_error = None
         self._started_at = time.time()
 
         def _thread_main() -> None:
-            asyncio.run(self._serve_async())
+            try:
+                asyncio.run(self._serve_async())
+            except Exception as exc:
+                self._startup_error = exc
+                LOG.exception("BridgeServer thread exited with error: %s", exc)
+            finally:
+                self._started.set()
 
         self._thread = threading.Thread(target=_thread_main, name="project-agy-bridge", daemon=True)
         self._thread.start()
         self._started.wait(timeout=wait_timeout)
 
     def _on_tunnel_url(self, url: str) -> None:
-        if self.config is not None:
-            cur_url = str(_cfg_get(self.config, "public_url", "publicUrl", "") or "").strip()
-            if url:
-                self._last_tunnel_public_url = url
-                _cfg_set(self.config, "public_url", url, "publicUrl")
-                _cfg_save(self.config)
-            else:
-                last_cf = getattr(self, "_last_tunnel_public_url", "")
-                if cur_url and (cur_url == last_cf or "trycloudflare.com" in cur_url.lower()):
-                    self._last_tunnel_public_url = ""
-                    _cfg_set(self.config, "public_url", "", "publicUrl")
-                    _cfg_save(self.config)
-        self.broadcast_threadsafe({"type": "tunnel_updated", "tunnel": self.tunnel.status(), "publicUrl": _cfg_get(self.config, "public_url", "publicUrl", "") if self.config is not None else url})
+        # Keep quick-tunnel URL strictly in runtime state so custom permanent public_url is never clobbered.
+        self._runtime_tunnel_url = str(url or "").strip()
+        pub_url = str(_cfg_get(self.config, "public_url", "publicUrl", "") or "").strip() if self.config is not None else ""
+        self.broadcast_threadsafe({
+            "type": "tunnel_updated",
+            "tunnel": self.tunnel.status(),
+            "publicUrl": pub_url or self._runtime_tunnel_url,
+        })
 
     async def _route_models_get(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -4139,9 +4489,9 @@ class BridgeServer:
                     pass
                 try:
                     if hasattr(self.agydive, "exit_session"):
-                        self.agydive.exit_session("module_disabled")
+                        await asyncio.to_thread(self.agydive.exit_session, "module_disabled")
                     elif hasattr(self.agydive, "stop_session"):
-                        self.agydive.stop_session()
+                        await asyncio.to_thread(self.agydive.stop_session)
                 except Exception:
                     pass
             if self.voice is not None and hasattr(self.voice, "pause_wake"):
@@ -4156,7 +4506,7 @@ class BridgeServer:
         _cfg_save(self.config)
         summary = self._config_summary()
         # Keep GEMINI.md managed block in sync automatically when markers already exist.
-        try:
+        def _sync_gemini_if_marked() -> None:
             from core import prompt_builder as _pb
 
             gmd = _pb.default_gemini_md_path()
@@ -4164,8 +4514,11 @@ class BridgeServer:
                 existing = gmd.read_text(encoding="utf-8", errors="ignore")
                 if _pb.MARKER_START in existing and _pb.MARKER_END in existing:
                     _pb.sync_to_gemini_md(gmd, self._prompt_config_payload()["assembled"])
-        except Exception:
-            pass
+
+        try:
+            await asyncio.to_thread(_sync_gemini_if_marked)
+        except Exception as exc:
+            LOG.warning("Failed to auto-sync GEMINI.md: %s", exc)
         await self.broadcast_all({"type": "settings_updated", "settings": summary, "modules": summary["modules"]})
         if "modules" in data and summary["modules"]["agyScout"]:
             await self._scout_status(self.scout.status(), sync=True)
@@ -4205,7 +4558,7 @@ class BridgeServer:
         payload = self._prompt_config_payload()
         if data.get("applyToGeminiMd"):
             try:
-                sync_res = _pb.sync_to_gemini_md(None, payload["assembled"])
+                sync_res = await asyncio.to_thread(_pb.sync_to_gemini_md, None, payload["assembled"])
                 payload["geminiMdSynced"] = sync_res
             except Exception as exc:
                 payload["geminiMdSynced"] = {"ok": False, "error": str(exc)}
@@ -4264,20 +4617,23 @@ class BridgeServer:
     async def _route_update_apply(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        from core import updater as _upd
+        if self._update_lock.locked():
+            return JSONResponse({"ok": False, "error": "Update already in progress"}, status_code=409)
+        async with self._update_lock:
+            from core import updater as _upd
 
-        repo = str(_cfg_get(self.config, "update_repo", "updateRepo", _upd.DEFAULT_REPO) or _upd.DEFAULT_REPO)
-        tok = str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "")
-        edition = str(_cfg_get(self.config, "edition", "edition", "agy") or "agy")
-        res = await asyncio.to_thread(
-            _upd.apply_update,
-            root_dir=PROJECT_ROOT,
-            repo=repo,
-            current_version=self.VERSION,
-            token=tok,
-            edition=edition,
-        )
-        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+            repo = str(_cfg_get(self.config, "update_repo", "updateRepo", _upd.DEFAULT_REPO) or _upd.DEFAULT_REPO)
+            tok = str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "")
+            edition = str(_cfg_get(self.config, "edition", "edition", "agy") or "agy")
+            res = await asyncio.to_thread(
+                _upd.apply_update,
+                root_dir=PROJECT_ROOT,
+                repo=repo,
+                current_version=self.VERSION,
+                token=tok,
+                edition=edition,
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
     async def _route_tunnel_stop(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -4294,6 +4650,9 @@ class BridgeServer:
             self._uvicorn_server.should_exit = True
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
+        if self._thread is not None and self._thread.is_alive():
+            LOG.warning("BridgeServer thread did not exit within %.1fs", timeout)
+            return
         self._thread = None
         self._uvicorn_server = None
         self._loop = None

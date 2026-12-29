@@ -43,14 +43,43 @@ class _PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
+_KERNEL32: Any = None
+if sys.platform == "win32":
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.GetSystemTimes.argtypes = [
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    _KERNEL32.GetSystemTimes.restype = wintypes.BOOL
+    _KERNEL32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _KERNEL32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _KERNEL32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _KERNEL32.Process32FirstW.restype = wintypes.BOOL
+    _KERNEL32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _KERNEL32.Process32NextW.restype = wintypes.BOOL
+    _KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    _KERNEL32.GetProcessTimes.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
+
+
 def _win32_system_times() -> tuple[int, int, int] | None:
-    if sys.platform != "win32":
+    if sys.platform != "win32" or _KERNEL32 is None:
         return None
     idle = wintypes.FILETIME()
     kernel = wintypes.FILETIME()
     user = wintypes.FILETIME()
     try:
-        ok = ctypes.windll.kernel32.GetSystemTimes(
+        ok = _KERNEL32.GetSystemTimes(
             ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
         )
         if not ok:
@@ -63,31 +92,29 @@ def _win32_system_times() -> tuple[int, int, int] | None:
 def _win32_descendant_pids(root_pid: int) -> set[int]:
     """Return ``{root_pid}`` plus all live descendant PIDs via Toolhelp32."""
     result = {int(root_pid)}
-    if sys.platform != "win32":
+    if sys.platform != "win32" or _KERNEL32 is None:
         return result
     TH32CS_SNAPPROCESS = 0x00000002
     INVALID_HANDLE = ctypes.c_void_p(-1).value
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    snap = _KERNEL32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if not snap or snap == INVALID_HANDLE:
         return result
     children: dict[int, list[int]] = {}
     try:
         entry = _PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
-        if kernel32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+        if _KERNEL32.Process32FirstW(snap, ctypes.byref(entry)):
             while True:
                 pid = int(entry.th32ProcessID)
                 ppid = int(entry.th32ParentProcessID)
                 children.setdefault(ppid, []).append(pid)
-                if not kernel32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+                if not _KERNEL32.Process32NextW(snap, ctypes.byref(entry)):
                     break
     except Exception:
-        pass
+        log.debug("Toolhelp32 snapshot iteration failed", exc_info=True)
     finally:
         try:
-            kernel32.CloseHandle(ctypes.c_void_p(snap))
+            _KERNEL32.CloseHandle(snap)
         except Exception:
             pass
 
@@ -102,12 +129,10 @@ def _win32_descendant_pids(root_pid: int) -> set[int]:
 
 
 def _win32_process_cpu_time(pid: int) -> int | None:
-    if sys.platform != "win32":
+    if sys.platform != "win32" or _KERNEL32 is None:
         return None
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    h = _KERNEL32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
     if not h:
         return None
     try:
@@ -115,8 +140,8 @@ def _win32_process_cpu_time(pid: int) -> int | None:
         exit_t = wintypes.FILETIME()
         kernel = wintypes.FILETIME()
         user = wintypes.FILETIME()
-        if not kernel32.GetProcessTimes(
-            ctypes.c_void_p(h),
+        if not _KERNEL32.GetProcessTimes(
+            h,
             ctypes.byref(creation),
             ctypes.byref(exit_t),
             ctypes.byref(kernel),
@@ -128,7 +153,7 @@ def _win32_process_cpu_time(pid: int) -> int | None:
         return None
     finally:
         try:
-            kernel32.CloseHandle(ctypes.c_void_p(h))
+            _KERNEL32.CloseHandle(h)
         except Exception:
             pass
 
@@ -140,7 +165,6 @@ class SystemLoadSampler:
         self.root_pid = int(root_pid or os.getpid())
         self._prev_sys: tuple[int, int, int] | None = None
         self._prev_proc: dict[int, int] = {}
-        self._prev_total_delta: int = 0
 
     def sample(self) -> dict[str, float] | None:
         sys_now = _win32_system_times()

@@ -139,13 +139,7 @@ _VOCAB_CORR_RE_LIST = (
     re.compile(r"^\s*я\s+сказал[а]?\s+([^,;.!?]+?)\s*,\s*а\s+не\s+([^,;.!?]+?)\s*[.!]*\s*$", re.I),
     re.compile(r"^\s*запомни\s+(?:что\s+)?([^,;.!?]+?)\s+(?:это|=|—|-|->)\s+([^,;.!?]+?)\s*[.!]*\s*$", re.I),
     re.compile(r"^\s*исправь\s+([^,;.!?]+?)\s+на\s+([^,;.!?]+?)\s*[.!]*\s*$", re.I),
-    re.compile(r"^\s*не\s+([^,;.!?]+?)\s*,\s*а\s+([^,;.!?]+?)\s*[.!]*\s*$", re.I),
 )
-_VOCAB_NEG_STOPWORDS = {
-    "знаю", "хочу", "могу", "буду", "надо", "нужно", "уверен", "уверена",
-    "понял", "поняла", "работает", "получается", "так", "то", "только", "вижу",
-    "слышу", "люблю", "нравится", "выходит", "помню", "можешь", "умею", "успел",
-}
 
 
 def _clean_vocab_term(text: str) -> str:
@@ -214,7 +208,7 @@ _DIVE_NAME = (
     r")"
 )
 _DIVE_NAME_FUZZY_CLOSE = (
-    rf"(?:{_DIVE_NAME}|джедаев|и\s*дай|ай\s*дай|эджи\s*дай|аджи\s*дай|эйджи\s*дай|рой\s*дайв|рай\s*дайв|дай)"
+    rf"(?:{_DIVE_NAME}|джедаев|и\s*дай|ай\s*дай|эджи\s*дай|аджи\s*дай|эйджи\s*дай|рой\s*дайв|рай\s*дайв)"
 )
 _DIVE_WAKE_PREFIX = r"(?:(?:эй|слушай|окей|ок)?[\s,]*невад\w*[\s,.:;-]+)?"
 _DIVE_ON_VERB = r"(?:включи|ключи|запусти|открой|активируй|покажи|переключи(?:сь)?\s+на|перейди\s+(?:в|на))"
@@ -336,9 +330,10 @@ _WIN_VERB_CLOSE_RE = re.compile(
     re.I,
 )
 _WIN_ALL_STOP_RE = re.compile(
-    r"^(?:вс[её]|все\s+окна|всё\s+окна|окна|окно|это\s+окно|текущее\s+окно|активное\s+окно|экран|рабочий\s+стол|"
-    r"погод\w*|врем\w*|новост\w*|список\w*|файл\w*|вкладк\w*|реклам\w*|песн\w*|кнопк\w*|меню|текст|код|ошибк\w*|на\s+экране.*|куда\s+.*|"
-    r"agydive|агидайв|эйджидайв|эджидайв|дайв|dave|dive|skydive|комментатор\w*|тихий\s+режим|звук|музык\w*|трек|видео|таймер\w*)$",
+    r"^(?:вс[её]|все\s+окна|всё\s+окна|все\s+вкладки|окна|окно|это\s+окно|текущее\s+окно|активное\s+окно|экран|рабочий\s+стол|"
+    r"файл\w*|реклам\w*|песн\w*|кнопк\w*|меню|текст|код|на\s+экране.*|куда\s+.*|"
+    r"agydive|агидайв|эйджидайв|эджидайв|дайв|dave|dive|skydive|комментатор\w*|тихий\s+режим|звук|музык\w*|трек|видео|таймер\w*)$"
+    r"|\b(?:загрузк\w*|заряд\w*|батаре\w*|процесс\w*|вкладк\w*|памят\w*|температур\w*|диск\w*|громкост\w*|погод\w*|врем\w*|новост\w*|список\w*|ошибк\w*|сеть|ip)\b",
     re.I,
 )
 _WIN_TARGET_TRAIL_RE = re.compile(
@@ -497,14 +492,11 @@ def route_intent(
             meta={"wrong": corr[0], "right": corr[1]},
         )
 
-    # Status / screenshot / phone call
+    # Status / screenshot / timers (checked before immediate phone call so "позвони мне через 5 минут" schedules a timer)
     if _STATUS_RE.match(clean):
         return RouteDecision(kind="status", target="nevada", payload=clean)
     if _SCREENSHOT_RE.match(clean):
         return RouteDecision(kind="screenshot", target="nevada", payload=clean)
-    m_call = _PHONE_CALL_RE.match(clean)
-    if m_call:
-        return RouteDecision(kind="phone_call", target="nevada", payload=_clean_phone_call_message(m_call.group(1)))
 
     # Timers
     if _TIMER_LIST_RE.match(clean):
@@ -515,6 +507,17 @@ def route_intent(
     parsed_timer = parse_timer_command(clean)
     if parsed_timer is not None:
         return RouteDecision(kind="timer", target="nevada", payload=parsed_timer["label"], meta=parsed_timer)
+
+    m_call = _PHONE_CALL_RE.match(clean)
+    if m_call:
+        raw_tail = (m_call.group(1) or "").strip()
+        if re.search(r"\bчерез\b", raw_tail, re.I):
+            delayed = parse_timer_command(f"напомни {raw_tail}")
+            if delayed is not None:
+                delayed["call_on_done"] = True
+                delayed["label"] = _clean_phone_call_message(delayed.get("label", "")) if delayed.get("label") not in ("", "Таймер") else "Звонок по таймеру"
+                return RouteDecision(kind="timer", target="nevada", payload=delayed["label"], meta=delayed)
+        return RouteDecision(kind="phone_call", target="nevada", payload=_clean_phone_call_message(raw_tail))
 
     # Clipboard
     if _CLIP_READ_RE.match(clean):
@@ -540,9 +543,7 @@ def route_intent(
     if _WHOAMI_RE.match(clean):
         return RouteDecision(kind="easter_egg", target="nevada", payload="whoami")
 
-    # Pure AgyDive mode activation / deactivation (don't send "включи AgyDive" as a vision goal!)
-    if _DIVE_OFF_RE.match(clean):
-        return RouteDecision(kind="mode", target="nevada", payload="agydive_off")
+    # Pure AgyDive mode activation (deactivation already handled above)
     if _DIVE_GUIDE_ON_RE.match(clean):
         return RouteDecision(kind="mode", target="agydive", payload="agydive_guide_on")
     if _DIVE_ON_RE.match(clean):
@@ -577,9 +578,9 @@ def route_intent(
         return RouteDecision(kind="dive", target="agydive", payload=goal or raw, meta={"mode": "auto"})
 
     # Fast-path hint check (controller runs actual execution via agydive.agent.fast_path)
-    if _FALLBACK_OPEN_RE.match(clean):
-        m_open = _FALLBACK_OPEN_RE.match(clean)
-        target_name = m_open.group(1).strip(" \"'«»").lower() if m_open else ""
+    m_open = _FALLBACK_OPEN_RE.match(clean)
+    if m_open:
+        target_name = m_open.group(1).strip(" \"'«»").lower()
         if target_name in _FALLBACK_APPS:
             return RouteDecision(
                 kind="fast_path",
@@ -670,10 +671,15 @@ def parse_llm_directive(raw_text: str) -> tuple[str, str]:
         arg = (m.group(2) or "").strip()
         if kind == "SILENT":
             return ("SILENT", "")
-        # Strip surrounding quotes or backticks on PowerShell commands
-        if kind in ("RUN_PS", "QUERY_PS") and arg.startswith("```") and arg.endswith("```"):
-            arg = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", arg)
-            arg = re.sub(r"\s*```$", "", arg).strip()
+        # Strip surrounding fences, backticks, or matching quotes on PowerShell commands
+        if kind in ("RUN_PS", "QUERY_PS"):
+            if arg.startswith("```") and arg.endswith("```") and len(arg) >= 6:
+                arg = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", arg)
+                arg = re.sub(r"\s*```$", "", arg).strip()
+            elif len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in ("`", '"', "'"):
+                arg = arg[1:-1].strip()
+        if kind in ("RUN_PS", "QUERY_PS", "DIVE", "DIVE_GUIDE", "ANTIGRAVITY") and not arg:
+            return ("SILENT", "")
         return (kind, arg)
 
     # Check if SILENT appears alone on the first line

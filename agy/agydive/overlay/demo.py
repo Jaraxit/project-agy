@@ -10,8 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
-import sys
+import math
 import time
 from pathlib import Path
 from typing import Optional
@@ -28,18 +27,6 @@ def _grab_desktop(save_path: Path) -> None:
     img = ImageGrab.grab(all_screens=False)
     img.save(str(save_path), "PNG")
     print(f"[capture] Saved {save_path} ({img.size[0]}x{img.size[1]})")
-
-
-def _stream_russian(ctrl: OverlayController, text: str, *, status: str, action: str | None, latency_ms: int, char_delay: float = 0.025, stop_partial: bool = False) -> None:
-    ctrl.stream_text("", replace=True, done=False, status=status, action=action, latency_ms=latency_ms, ttl_s=8.0)
-    words = text.split(" ")
-    acc = ""
-    for i, w in enumerate(words):
-        chunk = ("" if i == 0 else " ") + w
-        acc += chunk
-        done = (i == len(words) - 1) and not stop_partial
-        ctrl.stream_text(acc, replace=True, done=done, status=status, action=action, latency_ms=latency_ms, ttl_s=8.0)
-        time.sleep(char_delay * max(1, len(w) // 2))
 
 
 def run_scene_a(ctrl: OverlayController, capture_dir: Optional[Path] = None, pause_s: float = 2.0) -> None:
@@ -207,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = OverlayConfig(
         target_fps=60,
         exclude_from_capture=not (args.allow_capture or cap_dir is not None),
+        start_visible=True,
         show_hud=not args.no_hud,
         hud_position="bottom",
         on_submit=lambda txt: print(f"[HUD submit] {txt}"),
@@ -228,7 +216,6 @@ def main(argv: list[str] | None = None) -> int:
             t0 = time.perf_counter()
             step = 0
             while time.perf_counter() - t0 < 3.0:
-                import math
                 ang = (time.perf_counter() - t0) * 3.0
                 ctrl.move_cursor(cx + math.cos(ang) * 180, cy + math.sin(ang) * 110, trail=True)
                 ctrl.set_mic_level(0.3 + 0.65 * abs(math.sin(ang * 2.1)))

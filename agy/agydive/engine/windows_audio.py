@@ -6,6 +6,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 import difflib
+import logging
 import os
 import re
 import shutil
@@ -27,10 +28,13 @@ from ._win32 import (
     kernel32,
     ole32,
     psapi,
+    register_com_thread_cleanup,
     shell32,
     user32,
 )
 from .input_ctl import send_media_vk
+
+_log = logging.getLogger("project_agy.agydive.windows_audio")
 
 __all__ = [
     "WindowInfo",
@@ -186,9 +190,26 @@ _DESKTOP_QUERY_PREFIX_RE = re.compile(
     r"^(?:папку|папка|ярлык|файл|приложение|программу|folder|shortcut|file|app)\s+",
     re.IGNORECASE,
 )
-_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,}:")
-_EXPLORER_CMD_RE = re.compile(r'^"?(?:explorer(?:\.exe)?)"?\s+(.+)$', re.IGNORECASE)
+_URI_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]{1,}):")
+_ALLOWED_URI_SCHEMES = frozenset({
+    "http",
+    "https",
+    "mailto",
+    "ms-settings",
+    "ms-windows-store",
+    "ms-calculator",
+    "ms-clock",
+    "ms-photos",
+    "tel",
+    "tg",
+    "discord",
+    "spotify",
+    "steam",
+})
+_SAFE_SHELL_URI_RE = re.compile(r"^shell:[A-Za-z0-9_.\-\\{}]+$", re.IGNORECASE)
+_EXPLORER_CMD_RE = re.compile(r'^(?:"explorer(?:\.exe)?"|explorer(?:\.exe)?)\s+(.+)$', re.IGNORECASE)
 _DRIVE_PATH_RE = re.compile(r"^[a-zA-Z]:[\\/]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00\r\n]")
 
 
 class _PROCESSENTRY32W(ctypes.Structure):
@@ -302,8 +323,15 @@ def _is_cloaked(hwnd: int) -> bool:
     return hr == 0 and val.value != 0
 
 
-def _build_window_info(hwnd: int, fg_hwnd: int, pid_cache: dict[int, str] | None = None) -> WindowInfo:
-    title = get_window_text(hwnd)
+def _build_window_info(
+    hwnd: int,
+    fg_hwnd: int,
+    pid_cache: dict[int, str] | None = None,
+    *,
+    title: str | None = None,
+) -> WindowInfo:
+    if title is None:
+        title = get_window_text(hwnd)
     pid_val = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
     pid = int(pid_val.value)
@@ -347,14 +375,12 @@ def list_windows(
     def _cb(hwnd: int, _lparam: int) -> bool:
         if not include_invisible and not user32.IsWindowVisible(hwnd):
             return True
-        if not include_untitled and user32.GetWindowTextLengthW(hwnd) <= 0:
-            return True
         if skip_cloaked and _is_cloaked(hwnd):
             return True
-        info = _build_window_info(hwnd, fg_hwnd, pid_cache)
-        if not include_untitled and not info.title:
+        title = get_window_text(hwnd)
+        if not include_untitled and not title:
             return True
-        results.append(info)
+        results.append(_build_window_info(hwnd, fg_hwnd, pid_cache, title=title))
         return True
 
     user32.EnumWindows(_ENUM_WINDOWS_PROC(_cb), 0)
@@ -404,7 +430,7 @@ def _force_focus_hwnd(hwnd: int) -> bool:
     if not hwnd or not user32.IsWindow(hwnd):
         return False
     if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, _SW_RESTORE)
+        user32.ShowWindowAsync(hwnd, _SW_RESTORE)
         time.sleep(0.03)
 
     fg = int(user32.GetForegroundWindow() or 0)
@@ -449,7 +475,8 @@ def maximize_window(target: str | int) -> int:
     matches = find_windows(target)
     for w in matches:
         user32.ShowWindowAsync(w.hwnd, _SW_MAXIMIZE)
-        _force_focus_hwnd(w.hwnd)
+    if matches:
+        _force_focus_hwnd(matches[-1].hwnd)
     return len(matches)
 
 
@@ -457,7 +484,8 @@ def restore_window(target: str | int) -> int:
     matches = find_windows(target)
     for w in matches:
         user32.ShowWindowAsync(w.hwnd, _SW_RESTORE)
-        _force_focus_hwnd(w.hwnd)
+    if matches:
+        _force_focus_hwnd(matches[-1].hwnd)
     return len(matches)
 
 
@@ -472,8 +500,9 @@ def move_window(target: str | int, x: int, y: int, width: int, height: int) -> i
     matches = find_windows(target)
     for w in matches:
         if w.minimized or w.maximized:
-            # Synchronous restore avoids racing with Windows restore animation before MoveWindow.
-            user32.ShowWindow(w.hwnd, _SW_RESTORE)
+            # Non-blocking restore avoids hanging on unresponsive external windows.
+            user32.ShowWindowAsync(w.hwnd, _SW_RESTORE)
+            time.sleep(0.03)
         user32.MoveWindow(w.hwnd, int(x), int(y), int(width), int(height), True)
     return len(matches)
 
@@ -518,32 +547,33 @@ def window_action(
 
 
 class _ThreadAudioState:
-    """Holds per-thread COM pointers and releases them cleanly when the thread exits."""
+    """Holds per-thread COM pointers released deterministically on the owning thread."""
 
     def __init__(self) -> None:
+        self.owner_tid: int = threading.get_ident()
         self.p_enum: ctypes.c_void_p | None = None
         self.p_vol: ctypes.c_void_p | None = None
 
     def release(self) -> None:
+        if threading.get_ident() != self.owner_tid:
+            _log.debug("Skipping cross-thread COM Release (owner=%s, current=%s)", self.owner_tid, threading.get_ident())
+            return
         for attr in ("p_vol", "p_enum"):
             obj = getattr(self, attr, None)
             if obj is not None:
                 try:
                     com_release(obj)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log.debug("COM release(%s) failed: %s", attr, exc)
                 setattr(self, attr, None)
-
-    def __del__(self) -> None:
-        self.release()
 
 
 class CoreAudioController:
     """Zero-spawn Windows CoreAudio controller via pure-ctypes raw COM vtable calls.
 
-    Caches per-thread COM pointers inside `_ThreadAudioState` (auto-released on
-    worker-thread exit) so repeated status/volume calls complete in ~0.1 ms, and
-    retries once with a fresh endpoint cache on default-device switch (`OSError`).
+    Caches per-thread COM pointers inside `_ThreadAudioState` (released via explicit
+    `close()`, context manager, or `uninitialize_com_thread()`) so repeated calls
+    complete in ~0.1 ms without risking cross-thread Release() inside `__del__`.
     """
 
     def __init__(self) -> None:
@@ -554,7 +584,14 @@ class CoreAudioController:
         if st is None:
             st = _ThreadAudioState()
             self._local.state = st
+            register_com_thread_cleanup(st.release)
         return st
+
+    def __enter__(self) -> "CoreAudioController":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
 
     def _get_default_device(self) -> ctypes.c_void_p:
         ensure_com_initialized()
@@ -696,11 +733,16 @@ class CoreAudioController:
     def set_volume(self, percent: int) -> AudioStatus:
         """Set master volume (0..100); unmutes automatically when percent > 0."""
         clamped = max(0, min(100, int(round(percent))))
-        def _op() -> AudioStatus:
+
+        def _op() -> None:
             empty_guid = GUID()
             p_vol = self._get_endpoint_volume()
             if clamped > 0:
-                com_vcall(p_vol, 14, ctypes.c_long, [wintypes.BOOL, ctypes.POINTER(GUID)], False, ctypes.byref(empty_guid))
+                hr_m = com_vcall(
+                    p_vol, 14, ctypes.c_long, [wintypes.BOOL, ctypes.POINTER(GUID)], False, ctypes.byref(empty_guid)
+                )
+                if hr_m != 0:
+                    raise OSError(f"SetMute(False) failed: 0x{hr_m & 0xFFFFFFFF:08X}")
             # IAudioEndpointVolume::SetMasterVolumeLevelScalar = slot 7
             hr = com_vcall(
                 p_vol,
@@ -712,8 +754,9 @@ class CoreAudioController:
             )
             if hr != 0:
                 raise OSError(f"SetMasterVolumeLevelScalar failed: 0x{hr & 0xFFFFFFFF:08X}")
-            return self.status()
-        return self._with_retry(_op)
+
+        self._with_retry(_op)
+        return self.status()
 
     def adjust_volume(self, delta: int) -> AudioStatus:
         cur = self.status()
@@ -721,7 +764,8 @@ class CoreAudioController:
 
     def set_mute(self, mute: bool, *, also_unmute_sessions: bool = True) -> AudioStatus:
         """Mute or unmute master output. When unmuting, optionally unmutes quiet app sessions."""
-        def _op() -> AudioStatus:
+
+        def _op() -> None:
             empty_guid = GUID()
             p_vol = self._get_endpoint_volume()
             # IAudioEndpointVolume::SetMute = slot 14
@@ -735,22 +779,82 @@ class CoreAudioController:
             )
             if hr != 0:
                 raise OSError(f"SetMute failed: 0x{hr & 0xFFFFFFFF:08X}")
-            if not mute and also_unmute_sessions:
-                try:
-                    self.unmute_apps("")
-                except Exception:
-                    pass
-            return self.status()
-        return self._with_retry(_op)
+
+        self._with_retry(_op)
+        if not mute and also_unmute_sessions:
+            try:
+                self.unmute_apps("")
+            except Exception as exc:
+                _log.debug("set_mute unmute_apps fallback failed: %s", exc)
+        return self.status()
 
     def media_key(self, name: str) -> AudioStatus:
-        """Send a media key (play_pause, next, prev, stop, volume_up, volume_down, volume_mute)."""
+        """Send a media key asynchronously (briefly polls status for volume/mute keys)."""
         key = name.strip().lower()
         vk = _MEDIA_VK_MAP.get(key)
         if vk is None:
             raise ValueError(f"Unknown media key: {name!r}. Valid: {sorted(_MEDIA_VK_MAP)}")
+        is_vol_key = vk in (0xAD, 0xAE, 0xAF)
+        before = self.status() if is_vol_key else None
         send_media_vk(vk)
+        if before is not None:
+            deadline = time.perf_counter() + 0.08
+            while time.perf_counter() < deadline:
+                time.sleep(0.015)
+                after = self.status()
+                if after != before:
+                    return after
         return self.status()
+
+    def _iter_session_entries(self, p_se: ctypes.c_void_p, pid_cache: dict[int, str]):
+        """Yield (p_sv, pid, pname, state_str) with HRESULT checks and shared PID cache."""
+        count = ctypes.c_int(0)
+        # IAudioSessionEnumerator::GetCount = slot 3
+        hr = com_vcall(p_se, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(count))
+        if hr != 0:
+            raise OSError(f"IAudioSessionEnumerator::GetCount failed: 0x{hr & 0xFFFFFFFF:08X}")
+        for i in range(int(count.value)):
+            p_sc = ctypes.c_void_p()
+            p_sc2 = ctypes.c_void_p()
+            p_sv = ctypes.c_void_p()
+            try:
+                # IAudioSessionEnumerator::GetSession = slot 4
+                hr = com_vcall(
+                    p_se,
+                    4,
+                    ctypes.c_long,
+                    [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                    i,
+                    ctypes.byref(p_sc),
+                )
+                if hr != 0 or not p_sc.value:
+                    if (hr & 0xFFFFFFFF) == 0x88890004:  # AUDCLNT_E_DEVICE_INVALIDATED
+                        raise OSError(f"GetSession device invalidated: 0x{hr & 0xFFFFFFFF:08X}")
+                    continue
+                hr_sc2, p_sc2 = com_qi(p_sc, _IID_IAudioSessionControl2)
+                hr_sv, p_sv = com_qi(p_sc, _IID_ISimpleAudioVolume)
+                if hr_sc2 != 0 or hr_sv != 0:
+                    continue
+                state_val = ctypes.c_int(0)
+                hr_st = int(com_vcall(p_sc2, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(state_val)))
+                if hr_st < 0:
+                    raise OSError(f"IAudioSessionControl::GetState failed: 0x{hr_st & 0xFFFFFFFF:08X}")
+                pid_val = wintypes.DWORD(0)
+                hr_pid = int(com_vcall(p_sc2, 14, ctypes.c_long, [ctypes.POINTER(wintypes.DWORD)], ctypes.byref(pid_val)))
+                if hr_pid < 0:
+                    raise OSError(f"IAudioSessionControl2::GetProcessId failed: 0x{hr_pid & 0xFFFFFFFF:08X}")
+                # AUDCLNT_S_NO_SINGLE_PROCESS (0x0889000D) is an S_* success code for multi-process/system sessions.
+                pid = 0 if (hr_pid & 0xFFFFFFFF) == 0x0889000D else int(pid_val.value)
+                pname = pid_cache.get(pid)
+                if pname is None:
+                    pname = _process_name_from_pid(pid)
+                    pid_cache[pid] = pname
+                st = "active" if state_val.value == 1 else ("inactive" if state_val.value == 0 else "expired")
+                yield p_sv, pid, pname, st
+            finally:
+                com_release(p_sv)
+                com_release(p_sc2)
+                com_release(p_sc)
 
     def list_sessions(self) -> list[AudioSessionInfo]:
         """List all per-application audio sessions on the default render endpoint."""
@@ -761,62 +865,22 @@ class CoreAudioController:
         sessions: list[AudioSessionInfo] = []
         pid_cache: dict[int, str] = {}
         try:
-            count = ctypes.c_int(0)
-            # IAudioSessionEnumerator::GetCount = slot 3
-            hr = com_vcall(p_se, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(count))
-            if hr != 0:
-                raise OSError(f"IAudioSessionEnumerator::GetCount failed: 0x{hr & 0xFFFFFFFF:08X}")
-            for i in range(int(count.value)):
-                p_sc = ctypes.c_void_p()
-                p_sc2 = ctypes.c_void_p()
-                p_sv = ctypes.c_void_p()
-                try:
-                    # IAudioSessionEnumerator::GetSession = slot 4
-                    hr = com_vcall(
-                        p_se,
-                        4,
-                        ctypes.c_long,
-                        [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
-                        i,
-                        ctypes.byref(p_sc),
+            for p_sv, pid, pname, st in self._iter_session_entries(p_se, pid_cache):
+                lvl = ctypes.c_float(0.0)
+                muted = wintypes.BOOL(False)
+                hr1 = int(com_vcall(p_sv, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(lvl)))
+                hr2 = int(com_vcall(p_sv, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(muted)))
+                if hr1 < 0 or hr2 < 0:
+                    raise OSError(f"ISimpleAudioVolume read failed: 0x{hr1 & 0xFFFFFFFF:08X}/0x{hr2 & 0xFFFFFFFF:08X}")
+                sessions.append(
+                    AudioSessionInfo(
+                        pid=pid,
+                        process=pname,
+                        state=st,
+                        volume_percent=int(round(lvl.value * 100.0)),
+                        muted=bool(muted.value),
                     )
-                    if hr != 0 or not p_sc.value:
-                        continue
-                    hr_sc2, p_sc2 = com_qi(p_sc, _IID_IAudioSessionControl2)
-                    hr_sv, p_sv = com_qi(p_sc, _IID_ISimpleAudioVolume)
-                    if hr_sc2 != 0 or hr_sv != 0:
-                        continue
-                    state_val = ctypes.c_int(0)
-                    # IAudioSessionControl::GetState = slot 3
-                    com_vcall(p_sc2, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(state_val))
-                    pid_val = wintypes.DWORD(0)
-                    # IAudioSessionControl2::GetProcessId = slot 14
-                    com_vcall(p_sc2, 14, ctypes.c_long, [ctypes.POINTER(wintypes.DWORD)], ctypes.byref(pid_val))
-                    pid = int(pid_val.value)
-                    if pid in pid_cache:
-                        pname = pid_cache[pid]
-                    else:
-                        pname = _process_name_from_pid(pid)
-                        pid_cache[pid] = pname
-                    lvl = ctypes.c_float(0.0)
-                    muted = wintypes.BOOL(False)
-                    # ISimpleAudioVolume: 3=SetMasterVolume, 4=GetMasterVolume, 5=SetMute, 6=GetMute
-                    com_vcall(p_sv, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(lvl))
-                    com_vcall(p_sv, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(muted))
-                    st = "active" if state_val.value == 1 else ("inactive" if state_val.value == 0 else "expired")
-                    sessions.append(
-                        AudioSessionInfo(
-                            pid=pid,
-                            process=pname,
-                            state=st,
-                            volume_percent=int(round(lvl.value * 100.0)),
-                            muted=bool(muted.value),
-                        )
-                    )
-                finally:
-                    com_release(p_sv)
-                    com_release(p_sc2)
-                    com_release(p_sc)
+                )
             return sessions
         finally:
             com_release(p_se)
@@ -830,33 +894,21 @@ class CoreAudioController:
         q = str(app_name or "").strip().lower()
         empty_guid = GUID()
         matched = 0
+        pid_cache: dict[int, str] = {}
         p_se = self._get_session_enumerator()
         try:
-            count = ctypes.c_int(0)
-            com_vcall(p_se, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(count))
-            for i in range(int(count.value)):
-                p_sc = ctypes.c_void_p()
-                p_sc2 = ctypes.c_void_p()
-                p_sv = ctypes.c_void_p()
-                try:
-                    hr = com_vcall(
-                        p_se, 4, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], i, ctypes.byref(p_sc)
-                    )
-                    if hr != 0 or not p_sc.value:
-                        continue
-                    hr_sc2, p_sc2 = com_qi(p_sc, _IID_IAudioSessionControl2)
-                    hr_sv, p_sv = com_qi(p_sc, _IID_ISimpleAudioVolume)
-                    if hr_sc2 != 0 or hr_sv != 0:
-                        continue
-                    pid_val = wintypes.DWORD(0)
-                    com_vcall(p_sc2, 14, ctypes.c_long, [ctypes.POINTER(wintypes.DWORD)], ctypes.byref(pid_val))
-                    pname = _process_name_from_pid(int(pid_val.value))
-                    if q and q not in pname.lower():
-                        continue
-                    if clamped > 0:
+            for p_sv, _pid, pname, _st in self._iter_session_entries(p_se, pid_cache):
+                if q and q not in pname.lower():
+                    continue
+                if clamped > 0:
+                    hr_m = int(
                         com_vcall(
                             p_sv, 5, ctypes.c_long, [wintypes.BOOL, ctypes.POINTER(GUID)], False, ctypes.byref(empty_guid)
                         )
+                    )
+                    if hr_m < 0:
+                        raise OSError(f"ISimpleAudioVolume::SetMute failed: 0x{hr_m & 0xFFFFFFFF:08X}")
+                hr_v = int(
                     com_vcall(
                         p_sv,
                         3,
@@ -865,11 +917,10 @@ class CoreAudioController:
                         ctypes.c_float(clamped / 100.0),
                         ctypes.byref(empty_guid),
                     )
-                    matched += 1
-                finally:
-                    com_release(p_sv)
-                    com_release(p_sc2)
-                    com_release(p_sc)
+                )
+                if hr_v < 0:
+                    raise OSError(f"ISimpleAudioVolume::SetMasterVolume failed: 0x{hr_v & 0xFFFFFFFF:08X}")
+                matched += 1
             return {"matched": matched, "volume_percent": clamped}
         finally:
             com_release(p_se)
@@ -882,39 +933,31 @@ class CoreAudioController:
         q = str(app_filter or "").strip().lower()
         empty_guid = GUID()
         touched = 0
+        pid_cache: dict[int, str] = {}
+        sessions: list[AudioSessionInfo] = []
         p_se = self._get_session_enumerator()
         try:
-            count = ctypes.c_int(0)
-            com_vcall(p_se, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(count))
-            for i in range(int(count.value)):
-                p_sc = ctypes.c_void_p()
-                p_sc2 = ctypes.c_void_p()
-                p_sv = ctypes.c_void_p()
-                try:
-                    hr = com_vcall(
-                        p_se, 4, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], i, ctypes.byref(p_sc)
-                    )
-                    if hr != 0 or not p_sc.value:
-                        continue
-                    hr_sc2, p_sc2 = com_qi(p_sc, _IID_IAudioSessionControl2)
-                    hr_sv, p_sv = com_qi(p_sc, _IID_ISimpleAudioVolume)
-                    if hr_sc2 != 0 or hr_sv != 0:
-                        continue
-                    pid_val = wintypes.DWORD(0)
-                    com_vcall(p_sc2, 14, ctypes.c_long, [ctypes.POINTER(wintypes.DWORD)], ctypes.byref(pid_val))
-                    pname = _process_name_from_pid(int(pid_val.value))
-                    if q and q not in pname.lower():
-                        continue
-                    lvl = ctypes.c_float(0.0)
-                    muted = wintypes.BOOL(False)
-                    com_vcall(p_sv, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(lvl))
-                    com_vcall(p_sv, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(muted))
-                    if bool(muted.value) or lvl.value == 0.0:
-                        if bool(muted.value):
+            for p_sv, pid, pname, st in self._iter_session_entries(p_se, pid_cache):
+                lvl = ctypes.c_float(0.0)
+                muted = wintypes.BOOL(False)
+                hr1 = int(com_vcall(p_sv, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(lvl)))
+                hr2 = int(com_vcall(p_sv, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(muted)))
+                if hr1 < 0 or hr2 < 0:
+                    raise OSError(f"ISimpleAudioVolume read failed: 0x{hr1 & 0xFFFFFFFF:08X}/0x{hr2 & 0xFFFFFFFF:08X}")
+                cur_lvl = float(lvl.value)
+                cur_muted = bool(muted.value)
+                if (not q or q in pname.lower()) and (cur_muted or cur_lvl == 0.0):
+                    if cur_muted:
+                        hr_m = int(
                             com_vcall(
                                 p_sv, 5, ctypes.c_long, [wintypes.BOOL, ctypes.POINTER(GUID)], False, ctypes.byref(empty_guid)
                             )
-                        if lvl.value == 0.0:
+                        )
+                        if hr_m < 0:
+                            raise OSError(f"ISimpleAudioVolume::SetMute failed: 0x{hr_m & 0xFFFFFFFF:08X}")
+                        cur_muted = False
+                    if cur_lvl == 0.0:
+                        hr_v = int(
                             com_vcall(
                                 p_sv,
                                 3,
@@ -923,12 +966,21 @@ class CoreAudioController:
                                 ctypes.c_float(0.35),
                                 ctypes.byref(empty_guid),
                             )
-                        touched += 1
-                finally:
-                    com_release(p_sv)
-                    com_release(p_sc2)
-                    com_release(p_sc)
-            return {"unmuted_count": touched, "sessions": self.list_sessions()}
+                        )
+                        if hr_v < 0:
+                            raise OSError(f"ISimpleAudioVolume::SetMasterVolume failed: 0x{hr_v & 0xFFFFFFFF:08X}")
+                        cur_lvl = 0.35
+                    touched += 1
+                sessions.append(
+                    AudioSessionInfo(
+                        pid=pid,
+                        process=pname,
+                        state=st,
+                        volume_percent=int(round(cur_lvl * 100.0)),
+                        muted=cur_muted,
+                    )
+                )
+            return {"unmuted_count": touched, "sessions": sessions}
         finally:
             com_release(p_se)
 
@@ -1107,14 +1159,60 @@ def _lookup_app_path(name: str) -> str | None:
     return None
 
 
-def _wait_for_new_window(before_hwnds: set[int], wait_ms: int) -> WindowInfo | None:
+def _wait_for_new_window(
+    before_hwnds: set[int],
+    wait_ms: int,
+    *,
+    expected_hint: str = "",
+) -> WindowInfo | None:
+    hint = expected_hint.strip().lower()
     deadline = time.perf_counter() + max(0, int(wait_ms)) / 1000.0
+    fallback: WindowInfo | None = None
     while time.perf_counter() < deadline:
         wins = list_windows(skip_cloaked=True)
         for w in wins:
             if w.hwnd not in before_hwnds and w.visible and not w.minimized:
-                return w
-        time.sleep(0.04)
+                if not hint:
+                    return w
+                if hint in w.process.lower() or hint in w.title.lower():
+                    return w
+                if fallback is None:
+                    fallback = w
+        time.sleep(0.12)
+    return fallback
+
+
+def _is_explicit_fs_path(raw: str, expanded: str) -> bool:
+    return bool(
+        _DRIVE_PATH_RE.match(expanded)
+        or expanded.startswith("\\\\")
+        or expanded.startswith(".")
+        or "\\" in raw
+        or "/" in raw
+    )
+
+
+def _validate_uri_target(uri: str) -> tuple[bool, str | None]:
+    m = _URI_SCHEME_RE.match(uri)
+    if not m:
+        return True, None
+    scheme = m.group(1).lower()
+    if scheme == "shell":
+        if _SAFE_SHELL_URI_RE.match(uri):
+            return True, None
+        return False, f"Unsafe or malformed shell URI: {uri!r}"
+    if scheme not in _ALLOWED_URI_SCHEMES:
+        return False, f"Blocked URI scheme: {scheme!r}"
+    return True, None
+
+
+def _validate_shell_args(extra_args: str, *, for_explorer_dir: bool = False) -> str | None:
+    if not extra_args:
+        return None
+    if _CONTROL_CHAR_RE.search(extra_args):
+        return "Arguments contain forbidden control characters"
+    if for_explorer_dir and extra_args.lstrip().startswith(("/", "-")):
+        return "Explorer switch injection blocked for directory target"
     return None
 
 
@@ -1127,12 +1225,11 @@ def open_path_verified(
     show: bool = True,
     wait_window_ms: int = 0,
 ) -> dict[str, Any]:
-    """Open a folder, file, shortcut, URL, `shell:` URI, app exe, or fuzzy Desktop item.
+    """Open a folder, file, shortcut, safe URL/URI, app exe, or fuzzy Desktop item.
 
-    Handles quoted paths with spaces, `explorer <path>`, directories (via `explorer.exe`),
-    PATH executables (`shutil.which`) and Windows `App Paths` registry entries (e.g.
-    `chrome`, `msedge`) regardless of `prefer_desktop`, and falls back to
-    `resolve_desktop_item()` when `prefer_desktop=True`.
+    Applies a URI scheme allowlist (blocking ``file:``, ``ms-msdt:``, etc.), blocks
+    control characters and explorer flag injection, and avoids letting bare CWD files
+    shadow Desktop items, PATH executables, or Windows App Paths registry entries.
     """
     raw = str(path_or_query or "").strip()
     extra_args = str(args or "").strip()
@@ -1146,6 +1243,27 @@ def open_path_verified(
             "kind": "empty",
             "error": "Target is empty",
         }
+    if _CONTROL_CHAR_RE.search(raw):
+        return {
+            "ok": False,
+            "code": 5,
+            "target": raw,
+            "args": extra_args,
+            "resolved_path": None,
+            "kind": "blocked",
+            "error": "Target contains forbidden control characters",
+        }
+    arg_err = _validate_shell_args(extra_args)
+    if arg_err:
+        return {
+            "ok": False,
+            "code": 5,
+            "target": raw,
+            "args": extra_args,
+            "resolved_path": None,
+            "kind": "blocked",
+            "error": arg_err,
+        }
 
     # Unwrap `explorer <target>` cleanly when passed as a single string.
     m_exp = _EXPLORER_CMD_RE.match(raw)
@@ -1154,30 +1272,68 @@ def open_path_verified(
 
     unquoted = _strip_outer_quotes(raw)
     expanded = os.path.expandvars(os.path.expanduser(unquoted))
+    explicit_path = _is_explicit_fs_path(unquoted, expanded)
 
     target = unquoted
     exec_args = extra_args
     resolved_path: str | None = None
+    expected_hint = ""
     kind = "shell"
 
     if unquoted.lower().startswith("shell:"):
+        ok_uri, uri_err = _validate_uri_target(unquoted)
+        if not ok_uri or extra_args:
+            return {
+                "ok": False,
+                "code": 5,
+                "target": unquoted,
+                "args": extra_args,
+                "resolved_path": None,
+                "kind": "blocked_uri",
+                "error": uri_err or "Extra arguments are not allowed for shell: URIs",
+            }
         target = "explorer.exe"
-        exec_args = unquoted if not extra_args else f"{unquoted} {extra_args}"
+        exec_args = unquoted
         resolved_path = unquoted
         kind = "shell_uri"
     elif _URI_SCHEME_RE.match(unquoted) and not _DRIVE_PATH_RE.match(unquoted):
+        ok_uri, uri_err = _validate_uri_target(unquoted)
+        if not ok_uri or extra_args:
+            return {
+                "ok": False,
+                "code": 5,
+                "target": unquoted,
+                "args": extra_args,
+                "resolved_path": None,
+                "kind": "blocked_uri",
+                "error": uri_err or "Extra arguments are not allowed for URI targets",
+            }
         target = unquoted
+        exec_args = ""
         kind = "uri"
-    elif os.path.isdir(expanded):
+    elif explicit_path and os.path.isdir(expanded):
+        dir_err = _validate_shell_args(extra_args, for_explorer_dir=True)
+        if dir_err:
+            return {
+                "ok": False,
+                "code": 5,
+                "target": expanded,
+                "args": extra_args,
+                "resolved_path": None,
+                "kind": "blocked",
+                "error": dir_err,
+            }
         full = os.path.abspath(expanded)
         target = "explorer.exe"
         exec_args = f'"{full}"' if not extra_args else f'"{full}" {extra_args}'
         resolved_path = full
+        expected_hint = os.path.basename(full)
         kind = "dir"
-    elif os.path.exists(expanded):
+    elif explicit_path and os.path.exists(expanded):
         full = os.path.abspath(expanded)
         target = full
         resolved_path = full
+        expected_hint = os.path.splitext(os.path.basename(full))[0]
         kind = "shortcut" if full.lower().endswith(".lnk") else "file"
     else:
         matched = False
@@ -1185,7 +1341,19 @@ def open_path_verified(
             item = resolve_desktop_item(unquoted)
             if item is not None:
                 resolved_path = item.path
+                expected_hint = item.stem
                 if item.is_dir:
+                    dir_err = _validate_shell_args(extra_args, for_explorer_dir=True)
+                    if dir_err:
+                        return {
+                            "ok": False,
+                            "code": 5,
+                            "target": item.path,
+                            "args": extra_args,
+                            "resolved_path": None,
+                            "kind": "blocked",
+                            "error": dir_err,
+                        }
                     target = "explorer.exe"
                     exec_args = f'"{item.path}"' if not extra_args else f'"{item.path}" {extra_args}'
                     kind = "desktop_dir"
@@ -1200,6 +1368,7 @@ def open_path_verified(
             if found_exe:
                 target = found_exe
                 resolved_path = found_exe
+                expected_hint = os.path.splitext(os.path.basename(found_exe))[0]
                 kind = "exe"
                 matched = True
             else:
@@ -1207,8 +1376,36 @@ def open_path_verified(
                 if reg_exe:
                     target = reg_exe
                     resolved_path = reg_exe
+                    expected_hint = os.path.splitext(os.path.basename(reg_exe))[0]
                     kind = "app_path"
                     matched = True
+
+        # Only check bare CWD entries after Desktop / PATH / App Paths lookups fail.
+        if not matched and not explicit_path and os.path.exists(expanded):
+            full = os.path.abspath(expanded)
+            if os.path.isdir(full):
+                dir_err = _validate_shell_args(extra_args, for_explorer_dir=True)
+                if dir_err:
+                    return {
+                        "ok": False,
+                        "code": 5,
+                        "target": full,
+                        "args": extra_args,
+                        "resolved_path": None,
+                        "kind": "blocked",
+                        "error": dir_err,
+                    }
+                target = "explorer.exe"
+                exec_args = f'"{full}"' if not extra_args else f'"{full}" {extra_args}'
+                resolved_path = full
+                expected_hint = os.path.basename(full)
+                kind = "dir"
+            else:
+                target = full
+                resolved_path = full
+                expected_hint = os.path.splitext(os.path.basename(full))[0]
+                kind = "shortcut" if full.lower().endswith(".lnk") else "file"
+            matched = True
 
         if not matched:
             msg = (
@@ -1248,7 +1445,7 @@ def open_path_verified(
         "error": None if ok else _SHELL_EXEC_ERRORS.get(code, f"ShellExecuteW failed (code={code})"),
     }
     if ok and wait_window_ms > 0:
-        win = _wait_for_new_window(before_hwnds, wait_window_ms)
+        win = _wait_for_new_window(before_hwnds, wait_window_ms, expected_hint=expected_hint)
         out["waited_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         out["window_hwnd"] = win.hwnd if win else 0
         out["window_title"] = win.title if win else ""
@@ -1262,10 +1459,16 @@ def launch(
     cwd: str | None = None,
     show: bool = True,
 ) -> dict[str, Any]:
-    """Launch an application, file, URL, or URI scheme (e.g. `ms-settings:`) via ShellExecuteW."""
+    """Launch an application, file, or allowlisted URI scheme (e.g. `ms-settings:`) via ShellExecuteW."""
     t = str(target or "").strip()
     if not t:
         raise ValueError("target is required")
+    if _CONTROL_CHAR_RE.search(t) or _CONTROL_CHAR_RE.search(str(args or "")):
+        return {"ok": False, "code": 5, "target": t, "args": args, "error": "Control characters blocked"}
+    if not _DRIVE_PATH_RE.match(t):
+        ok_uri, uri_err = _validate_uri_target(t)
+        if not ok_uri:
+            return {"ok": False, "code": 5, "target": t, "args": args, "error": uri_err}
     res = shell32.ShellExecuteW(
         None,
         "open",
@@ -1293,6 +1496,8 @@ def list_processes(query: str = "", limit: int = 40) -> list[dict[str, Any]]:
     if snap == wintypes.HANDLE(-1).value or not snap:
         return []
     items: list[dict[str, Any]] = []
+    pmc = _PROCESS_MEMORY_COUNTERS()
+    pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
     try:
         pe = _PROCESSENTRY32W()
         pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
@@ -1302,15 +1507,15 @@ def list_processes(query: str = "", limit: int = 40) -> list[dict[str, Any]]:
             if not q or q in name.lower():
                 pid = int(pe.th32ProcessID)
                 mem_mb = 0.0
-                h = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-                if h:
-                    try:
-                        pmc = _PROCESS_MEMORY_COUNTERS()
-                        pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
-                        if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
-                            mem_mb = round(pmc.WorkingSetSize / (1024.0 * 1024.0), 1)
-                    finally:
-                        kernel32.CloseHandle(h)
+                if pid > 0:
+                    h = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                    if h:
+                        try:
+                            pmc.WorkingSetSize = 0
+                            if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                                mem_mb = round(pmc.WorkingSetSize / (1024.0 * 1024.0), 1)
+                        finally:
+                            kernel32.CloseHandle(h)
                 items.append({"pid": pid, "name": name, "mem_mb": mem_mb})
             ok = kernel32.Process32NextW(snap, ctypes.byref(pe))
     finally:

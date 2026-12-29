@@ -22,11 +22,9 @@ if str(PROJECT_ROOT) not in sys.path:
 from nevada import (
     ActionHistory,
     AntigravityDelegator,
-    DesktopBridge,
     NevadaAcpClient,
     NevadaController,
     ScreenCommentator,
-    TimerManager,
     check_command_safety,
     create_desktop_bridge,
     parse_llm_directive,
@@ -1191,6 +1189,366 @@ class TestNevadaController(unittest.TestCase):
                 self.assertEqual(client.current_model, "gemini-helium-low")
             finally:
                 client.close()
+
+
+class TestAuditRegressions(unittest.TestCase):
+    def test_critical_9_delegator_cancel_race_no_frozen_error(self) -> None:
+        from unittest.mock import patch
+        from nevada.acp_client import DelegationResult
+
+        delegator = AntigravityDelegator(fallback_model="m-fallback")
+
+        def _fake_run_once(*args, **kwargs):
+            # Simulate cancel() winning the race just as _run_once() returns ok=True.
+            delegator._cancelled = True
+            return DelegationResult(ok=True, response="partial", conversation_id="c1", duration_ms=5.0)
+
+        with patch.object(delegator, "_run_once", side_effect=_fake_run_once):
+            res = delegator.run("task")
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error, "cancelled")
+        self.assertEqual(res.response, "partial")
+
+    def test_delegator_nonzero_exit_with_partial_text_is_not_ok(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "fake_del_fail.py"
+            script.write_text(
+                textwrap.dedent(
+                    """
+                    import json, sys
+                    sys.stdout.write(json.dumps({"type": "delta", "delta": {"text": "partial text"}}) + "\\n")
+                    sys.stdout.flush()
+                    sys.stderr.write("boom error\\n")
+                    sys.stderr.flush()
+                    sys.exit(3)
+                    """
+                ),
+                encoding="utf-8",
+            )
+            delegator = AntigravityDelegator(
+                command_prefix=[sys.executable, "-u", str(script)],
+                fallback_model="",
+                cwd=td,
+            )
+            res = delegator.run("do work")
+            self.assertFalse(res.ok)
+            self.assertEqual(res.response, "partial text")
+            self.assertIn("code 3", res.error or "")
+
+    def test_acp_direct_cancel_unblocks_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "fake_slow_acp.py"
+            script.write_text(
+                textwrap.dedent(
+                    """
+                    import json, sys, time
+                    for line in sys.stdin:
+                        msg = json.loads(line)
+                        mid, method = msg.get("id"), msg.get("method")
+                        if method == "initialize":
+                            out = {"jsonrpc": "2.0", "id": mid, "result": {}}
+                        elif method == "session/new":
+                            out = {"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s1"}}
+                        elif method == "session/set_model":
+                            out = {"jsonrpc": "2.0", "id": mid, "result": {}}
+                        elif method == "session/prompt":
+                            time.sleep(5.0)
+                            out = {"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}
+                        elif method == "session/cancel":
+                            continue
+                        elif method == "session/close":
+                            continue
+                        else:
+                            continue
+                        sys.stdout.write(json.dumps(out) + "\\n")
+                        sys.stdout.flush()
+                    """
+                ),
+                encoding="utf-8",
+            )
+            client = NevadaAcpClient(
+                command=[sys.executable, "-u", str(script)],
+                cwd=td,
+                default_timeout_s=10.0,
+            )
+            try:
+                client.start()
+                timer = threading.Timer(0.25, client.cancel)
+                timer.start()
+                t0 = time.perf_counter()
+                res = client.ask("wait")
+                elapsed = time.perf_counter() - t0
+                timer.cancel()
+                self.assertFalse(res.ok)
+                self.assertTrue(res.cancelled)
+                self.assertLess(elapsed, 4.0)
+            finally:
+                client.close()
+
+    def test_critical_10_shim_multitoken_quoting_cwd_and_file(self) -> None:
+        shim = ensure_shim_compiled(force=True)
+        self.assertIsNotNone(shim)
+        assert shim is not None and SHIM_EXE.exists()
+        bridge = create_desktop_bridge()
+        try:
+            env = bridge.env_for_subprocess()
+            # Non-ASCII token rejected cleanly without TypeError
+            with socket.create_connection(("127.0.0.1", bridge.port), timeout=5.0) as s:
+                s.sendall("привет\nYQ==\n".encode("utf-8"))
+                self.assertEqual(s.recv(1024), b"")
+
+            # Multi-token -Command preserves spaces & prevents injection!
+            with tempfile.TemporaryDirectory() as td:
+                marker = Path(td) / "pwned.txt"
+                proc = subprocess.run(
+                    [str(shim), "-Command", "Write-Output", f"hello world; Set-Content '{marker}' x"],
+                    env=env,
+                    cwd=td,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15.0,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertFalse(marker.exists(), "Unquoted -Command arg executed injected command!")
+                self.assertIn("hello world; Set-Content", proc.stdout)
+
+                # Caller CWD forwarded through bridge
+                cwd_proc = subprocess.run(
+                    [str(shim), "-Command", "(Get-Location).Path"],
+                    env=env,
+                    cwd=td,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15.0,
+                )
+                self.assertEqual(cwd_proc.returncode, 0, cwd_proc.stderr)
+                self.assertEqual(Path(cwd_proc.stdout.strip()).resolve(), Path(td).resolve())
+
+                # -File without args preserves $PSScriptRoot and param()
+                ps1 = Path(td) / "test_root.ps1"
+                ps1.write_text('param([string]$Name = "ok")\nWrite-Output "$PSScriptRoot|$Name"\n', encoding="utf-8")
+                fproc = subprocess.run(
+                    [str(shim), "-File", str(ps1)],
+                    env=env,
+                    cwd=td,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15.0,
+                )
+                self.assertEqual(fproc.returncode, 0, fproc.stderr)
+                self.assertIn(f"{Path(td).resolve()}|ok", fproc.stdout.replace("\\\\", "\\"))
+
+                # -File with extra args preserves $args (ExecutionPolicy Bypass for unsigned temp script)
+                fproc2 = subprocess.run(
+                    [str(shim), "-ExecutionPolicy", "Bypass", "-File", str(ps1), "CustomArg"],
+                    env=env,
+                    cwd=td,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15.0,
+                )
+                self.assertEqual(fproc2.returncode, 0, fproc2.stderr)
+                self.assertIn("|CustomArg", fproc2.stdout)
+
+            # Bridge prelude must not break leading param()
+            pr = bridge.execute('param([string]$x = "hi"); Write-Output $x')
+            self.assertEqual(pr.returncode, 0, pr.stderr)
+            self.assertIn("hi", pr.stdout)
+
+            # Exact max_bytes boundary in _BufferedLineReader
+            from nevada.desktop_bridge import _BufferedLineReader
+
+            class _MemSock:
+                def __init__(self, data: bytes) -> None:
+                    self._data = data
+                    self._pos = 0
+                def settimeout(self, t: float) -> None:
+                    pass
+                def recv(self, n: int) -> bytes:
+                    chunk = self._data[self._pos : self._pos + n]
+                    self._pos += len(chunk)
+                    return chunk
+
+            rdr = _BufferedLineReader(_MemSock(b"abcd\r\n"))
+            self.assertEqual(rdr.readline_bounded(4), b"abcd")
+        finally:
+            bridge.stop()
+
+    def test_safety_hardening_and_segment_splitting(self) -> None:
+        self.assertTrue(check_command_safety("Remove-Item a.txt; Get-ChildItem -Recurse").allowed)
+        for bad in (
+            "reg delete HKEY_LOCAL_MACHINE\\SOFTWARE\\Test",
+            "rm -Recurse C:\\tmp\\foo",
+            "[System.IO.Directory]::Delete('C:\\tmp\\foo', $true)",
+            "robocopy a b /mir",
+            "shutdown /p",
+            "shutdown -s -t 0",
+            "kill -Name explorer",
+            "spps -Name python",
+            "S`top-C`omputer -Force",
+            "Stop-Process `\n  -Name explorer",
+            "iex 'Write-Output 1'",
+            "powershell -EncodedCommand AAA=",
+        ):
+            dec = check_command_safety(bad)
+            self.assertFalse(dec.allowed, f"Should block: {bad}")
+            self.assertTrue(dec.needs_confirm, f"Should require confirm: {bad}")
+
+    def test_router_timer_and_directive_fixes(self) -> None:
+        self.assertIsNone(parse_timer_command("не ставь сейчас таймер на 5 минут"))
+        t_sec = parse_timer_command("поставь таймер на семьдесят секунд")
+        self.assertIsNotNone(t_sec)
+        assert t_sec is not None
+        self.assertEqual(t_sec["seconds"], 70)
+        t_mom = parse_timer_command("напомни через 5 минут позвони маме")
+        self.assertIsNotNone(t_mom)
+        assert t_mom is not None
+        self.assertFalse(t_mom["call_on_done"])
+        d_delayed = route_intent("позвони мне через 5 минут")
+        self.assertEqual(d_delayed.kind, "timer")
+        self.assertEqual(d_delayed.meta["seconds"], 300)
+        self.assertTrue(d_delayed.meta["call_on_done"])
+        self.assertNotEqual(route_intent("закрой дай").payload, "agydive_off")
+        self.assertNotEqual(route_intent("покажи заряд батареи").kind, "window_control")
+        self.assertNotEqual(route_intent("покажи загрузку процессора").kind, "window_control")
+        self.assertEqual(parse_llm_directive("RUN_PS: `Get-Date`"), ("RUN_PS", "Get-Date"))
+        self.assertEqual(parse_llm_directive("RUN_PS"), ("SILENT", ""))
+
+    def test_controller_commentator_ownership_history_count_and_delegation_lock(self) -> None:
+        class _SpyComm:
+            def __init__(self) -> None:
+                self.stopped = 0
+                self.enabled = False
+                self.lang = "ru"
+                self.assistant_name = "Nevada"
+            def stop(self) -> None:
+                self.stopped += 1
+            def status(self) -> dict:
+                return {"enabled": False, "interval_s": 15.0}
+
+        comm = _SpyComm()
+        started = threading.Event()
+        release = threading.Event()
+
+        class _SlowDelegator:
+            def run(self, task_text: str, on_progress=None, abort_event=None):
+                from nevada.acp_client import DelegationResult
+                started.set()
+                release.wait(timeout=3.0)
+                return DelegationResult(ok=True, response="done", duration_ms=10.0)
+            def cancel(self) -> None:
+                release.set()
+
+        voice = _MockVoice()
+        long_translation = " ".join(f"слово{i}" for i in range(50))
+        ctrl = NevadaController(
+            voice=voice,
+            commentator=comm,
+            delegator=_SlowDelegator(),
+            acp_client=_FakeAcp([f"SAY: {long_translation}"]),
+        )
+        ctrl.history.record(
+            text="t", reply="r", actor="nevada", parent=None, silent=True,
+            source="text", action_type="test", delegated_to=None, ok=True, duration_ms=1.0,
+        )
+        self.assertEqual(ctrl.status()["history_count"], 1)
+
+        from unittest.mock import patch
+
+        with patch("nevada.brain.get_clipboard", return_value="Hello world test"):
+            tr = ctrl.handle_command("переведи буфер", source="text", silent=False)
+        self.assertEqual(len(tr["reply"].split()), 50)
+        self.assertLessEqual(len(voice.spoken[-1][0].split()), 32)
+
+        # Quick commands must remain responsive during a slow Antigravity delegation!
+        t = threading.Thread(target=ctrl.handle_command, args=("передай антигравити долгую задачу",), kwargs={"silent": True})
+        t.start()
+        self.assertTrue(started.wait(timeout=2.0))
+        st_res = ctrl.handle_command("статус", source="text", silent=True)
+        self.assertTrue(st_res["ok"])
+        self.assertNotEqual(st_res["action_type"], "busy")
+        release.set()
+        t.join(timeout=3.0)
+
+        ctrl.stop()
+        self.assertEqual(comm.stopped, 0, "stop() must not stop externally injected commentator")
+
+    def test_commentator_gen_guard_callback_errors_and_dedupe(self) -> None:
+        from nevada.acp_client import AcpTurnResult
+
+        spoken: list[str] = []
+        entered_ask = threading.Event()
+        release_ask = threading.Event()
+
+        class _RacingAcp:
+            def ask(self, prompt_text: str, abort_event=None, **kwargs):
+                entered_ask.set()
+                release_ask.wait(timeout=3.0)
+                return AcpTurnResult(text="Одинаковая реплика", ttft_ms=1.0, total_ms=2.0, model="m", ok=True)
+
+            def cancel(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        def _boom() -> bool:
+            raise RuntimeError("callback error")
+
+        comm = ScreenCommentator(
+            acp_client=_RacingAcp(),
+            capture_fn=lambda: b"\xff\xd8\xff\xe0J",
+            speak_fn=spoken.append,
+            is_silent_fn=_boom,
+            is_tts_busy_fn=_boom,
+            is_agydive_busy_fn=_boom,
+            interval_s=300.0,
+        )
+        # Set enabled state without launching the background loop so we deterministically test the race.
+        with comm._lock:
+            comm._enabled = True
+            comm._gen += 1
+            comm._abort_event = threading.Event()
+        # Disable + re-enable while tick 1 is mid-ask: stale tick 1 must NOT speak.
+        t1_out: list[dict] = []
+        t1 = threading.Thread(target=lambda: t1_out.append(comm.run_once()))
+        t1.start()
+        self.assertTrue(entered_ask.wait(timeout=2.0))
+        with comm._lock:
+            comm._enabled = False
+            comm._gen += 1
+            comm._abort_event.set()
+            comm._enabled = True
+            comm._gen += 1
+            comm._abort_event = threading.Event()
+        release_ask.set()
+        t1.join(timeout=2.0)
+        self.assertEqual(spoken, [])
+        self.assertEqual(t1_out[0]["reason"], "disabled")
+
+        # Concurrent forced ticks must still deduplicate identical remarks.
+        results: list[dict] = []
+        lock = threading.Lock()
+        release_ask.set()
+
+        def _force_tick() -> None:
+            r = comm.run_once(force=True)
+            with lock:
+                results.append(r)
+
+        ta = threading.Thread(target=_force_tick)
+        tb = threading.Thread(target=_force_tick)
+        ta.start()
+        tb.start()
+        ta.join(timeout=2.0)
+        tb.join(timeout=2.0)
+        self.assertEqual(len(spoken), 1)
+        self.assertTrue(any(r.get("reason") == "repeat_remark" for r in results))
+        comm.stop()
 
 
 if __name__ == "__main__":

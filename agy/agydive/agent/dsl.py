@@ -121,41 +121,73 @@ def _tokenize_coord_args(rest: str) -> list[str]:
     return out
 
 
+_RAW_PAYLOAD_VERBS: frozenset[str] = frozenset(
+    {"TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "CLICK_TEXT", "SCROLL_TO"}
+)
+_INLINE_DELIM_RE = re.compile(r"[|;]")
+
+
+def _strip_matching_outer_quotes(text: str) -> str:
+    """Strip a single matching outer quote pair only if unescaped quote does not close earlier."""
+    if len(text) < 2 or text[0] not in ('"', "'") or text[-1] != text[0]:
+        return text
+    q = text[0]
+    escaped = False
+    for i in range(1, len(text) - 1):
+        ch = text[i]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == q:
+            return text
+    return text[1:-1]
+
+
 def _split_inline_pipe_segments(line: str) -> list[str]:
     """Split echoed inline `|` or `;` DSL lines (e.g. `KEY ctrl+b; DCLICK 330 407`) into individual lines.
 
-    Never splits `TYPE ...` or `LAUNCH ...` (nor `SAY`/`ASK` for `;`) so literal delimiters
-    in typed text, spoken text, or `LAUNCH target | args` remain completely intact.
+    Once ANY segment starts with a raw-payload verb (`TYPE`, `LAUNCH`, `WEB_SEARCH`,
+    `CLICK_TEXT`, `SCROLL_TO`), stops splitting for the rest of the line so literal
+    delimiters inside payloads remain completely intact. Also keeps `;` inside `SAY`/`ASK`.
     """
     stripped = line.strip()
     if not stripped or ("|" not in stripped and ";" not in stripped):
         return [line]
-    m_head = _VERB_RE.match(stripped)
-    head_tok = m_head.group(1).upper() if m_head else ""
-    if head_tok in ("TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "CLICK_TEXT", "SCROLL_TO"):
-        return [line]
-
-    def _split_delim(chunk: str, delim: str) -> list[str]:
-        if delim not in chunk:
-            return [chunk]
-        mc = _VERB_RE.match(chunk.strip())
-        ct = mc.group(1).upper() if mc else ""
-        if ct in ("TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "CLICK_TEXT", "SCROLL_TO"):
-            return [chunk]
-        if delim == ";" and ct in ("SAY", "ASK"):
-            return [chunk]
-        raw_parts = chunk.split(delim)
-        segs: list[str] = [raw_parts[0]]
-        for part in raw_parts[1:]:
-            if _INLINE_PIPE_VERB_RE.match(part):
-                segs.append(part.strip())
-            else:
-                segs[-1] = segs[-1] + delim + part
-        return segs
 
     segments: list[str] = []
-    for p in _split_delim(line, "|"):
-        segments.extend(_split_delim(p, ";"))
+    cur_start = 0
+    pos = 0
+    n = len(line)
+    while pos < n:
+        m_del = _INLINE_DELIM_RE.search(line, pos)
+        if m_del is None:
+            segments.append(line[cur_start:])
+            break
+        del_idx = m_del.start()
+        delim = m_del.group(0)
+        cur_seg = line[cur_start:del_idx]
+        mc = _VERB_RE.match(cur_seg.strip())
+        ct = mc.group(1).upper() if mc else ""
+        # Once a raw-payload verb begins, NEVER split the remainder of this line.
+        if ct in _RAW_PAYLOAD_VERBS:
+            segments.append(line[cur_start:])
+            break
+        if delim == ";" and ct in ("SAY", "ASK"):
+            pos = del_idx + 1
+            continue
+        rhs = line[del_idx + 1 :]
+        if _INLINE_PIPE_VERB_RE.match(rhs):
+            segments.append(cur_seg)
+            cur_start = del_idx + 1
+            pos = cur_start
+        else:
+            pos = del_idx + 1
+    else:
+        segments.append(line[cur_start:])
+
     return [s for s in segments if s.strip() and not (_is_meta_leak_line(s) and s.strip().upper().rstrip(".") != "DONE")]
 
 
@@ -180,7 +212,16 @@ def _clamp_coord(val: int, coord_mode: Literal["norm", "pixel"]) -> int:
 
 
 def _normalize_key_combo(combo: str) -> str:
-    cleaned = combo.strip().strip("`\"'").rstrip("}]>;,").replace(" ", "")
+    cleaned = combo.strip().strip("`").strip()
+    if len(cleaned) > 2:
+        cleaned = _strip_matching_outer_quotes(cleaned)
+    cleaned = cleaned.replace(" ", "")
+    while len(cleaned) > 1 and cleaned[-1] in "}]>;," and cleaned[-2] != "+":
+        cleaned = cleaned[:-1]
+    if not cleaned:
+        return ""
+    if cleaned == "+":
+        return "plus"
     aliases = {
         "cmd": "win",
         "super": "win",
@@ -211,7 +252,21 @@ def _normalize_key_combo(combo: str) -> str:
         "pgup": "pageup",
         "pgdn": "pagedown",
     }
-    parts = [p for p in cleaned.split("+") if p]
+    raw_parts = cleaned.split("+")
+    parts: list[str] = []
+    i = 0
+    while i < len(raw_parts):
+        p = raw_parts[i]
+        if p == "":
+            # `ctrl++` splits as ['ctrl', '', '']; `++` splits as ['', '', ''].
+            if i + 1 < len(raw_parts) and raw_parts[i + 1] == "":
+                parts.append("plus")
+                i += 2
+                continue
+            i += 1
+            continue
+        parts.append(p)
+        i += 1
     normed = [aliases.get(p.lower(), p.lower()) for p in parts]
     return "+".join(normed)
 
@@ -222,29 +277,12 @@ _META_LEAK_RE = re.compile(
     r"|^\s*(?:system|assistant|planner|thought)\s*:|^\s*done\.?\s*$)",
     re.IGNORECASE,
 )
-_TRAILING_SELF_CORRECT_RE = re.compile(
-    r"(?:\bNo,\s*just\s+`?[A-Z]{2,}.*|\bLet['’]s\s+output\s+only\s+DSL\.?.*)$",
-    re.IGNORECASE,
-)
 
 
 def _is_meta_leak_line(line: str) -> bool:
     if re.match(r"^\s*(?:TYPE|TYPE_TEXT|TYPETEXT|TYPE-TEXT)\s+", line, re.I):
         return False
     return bool(_META_LEAK_RE.search(line))
-
-
-def _strip_meta_tail(line: str) -> str:
-    """Strip inline model self-correction leaks like `... No, just `KEY BackSpace`. Let's output only DSL.`."""
-    if not line or ("`" not in line and "output only" not in line.lower() and "no, just" not in line.lower()):
-        return line
-    if _is_meta_leak_line(line):
-        # If the whole line is self-correction commentary around backticked DSL, drop it cleanly.
-        m = _TRAILING_SELF_CORRECT_RE.search(line)
-        if m:
-            head = line[: m.start()].rstrip(" ?/,;:-`")
-            return head
-    return line
 
 
 def parse_dsl_line(
@@ -326,8 +364,7 @@ def parse_dsl_line(
             re.IGNORECASE,
         )
         payload = m_raw.group(1).rstrip("\r\n") if m_raw else rest
-        if len(payload) >= 2 and payload[0] == payload[-1] and payload[0] in ('"', "'"):
-            payload = payload[1:-1]
+        payload = _strip_matching_outer_quotes(payload)
         if not payload:
             return None
         return DslAction(verb="TYPE", text=payload, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
@@ -443,9 +480,7 @@ def parse_dsl_line(
         )
 
     if verb == "CLICK_TEXT":
-        txt = rest.strip()
-        if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
-            txt = txt[1:-1].strip()
+        txt = _strip_matching_outer_quotes(rest.strip()).strip()
         if not txt:
             return None
         return DslAction(verb="CLICK_TEXT", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
@@ -453,29 +488,30 @@ def parse_dsl_line(
     if verb == "SCROLL_TO":
         if not rest.strip():
             return None
-        m_xy = re.match(r"^\s*\(?\s*(?:x=)?(\d+)[\s,;]+(?:y=)?(\d+)\)?\s+(.+)$", rest, re.I)
+        m_xy = re.match(
+            r"^\s*\(?\s*(?:x\s*=\s*)?([+-]?\d+(?:[.,]\d+)?)[\s,;]+(?:y\s*=\s*)?([+-]?\d+(?:[.,]\d+)?)\)?\s+(.+)$",
+            rest,
+            re.I,
+        )
         if m_xy:
-            sx = _clamp_coord(int(m_xy.group(1)), coord_mode)
-            sy = _clamp_coord(int(m_xy.group(2)), coord_mode)
-            txt = m_xy.group(3).strip()
-            if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
-                txt = txt[1:-1].strip()
-            if not txt:
-                return None
-            return DslAction(
-                verb="SCROLL_TO", x=sx, y=sy, text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode
-            )
-        txt = rest.strip()
-        if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
-            txt = txt[1:-1].strip()
+            sx_raw = _parse_int(m_xy.group(1))
+            sy_raw = _parse_int(m_xy.group(2))
+            if sx_raw is not None and sy_raw is not None:
+                sx = _clamp_coord(sx_raw, coord_mode)
+                sy = _clamp_coord(sy_raw, coord_mode)
+                txt = _strip_matching_outer_quotes(m_xy.group(3).strip()).strip()
+                if not txt:
+                    return None
+                return DslAction(
+                    verb="SCROLL_TO", x=sx, y=sy, text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode
+                )
+        txt = _strip_matching_outer_quotes(rest.strip()).strip()
         if not txt:
             return None
         return DslAction(verb="SCROLL_TO", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
 
     if verb == "WEB_SEARCH":
-        txt = rest.strip()
-        if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'"):
-            txt = txt[1:-1].strip()
+        txt = _strip_matching_outer_quotes(rest.strip()).strip()
         if not txt:
             return None
         return DslAction(verb="WEB_SEARCH", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
@@ -529,7 +565,15 @@ def parse_dsl_line(
         if verb == "BOX":
             lx1, lx2 = (x1, x2) if x1 <= x2 else (x2, x1)
             ly1, ly2 = (y1, y2) if y1 <= y2 else (y2, y1)
-            label = " ".join(parts[4:]).strip()
+            box_coords = re.match(
+                r"^\s*\(?\s*(?:x1?\s*=\s*)?[-+]?\d+(?:[.,]\d+)?[\s,;]+"
+                r"(?:y1?\s*=\s*)?[-+]?\d+(?:[.,]\d+)?\)?[\s,;]+"
+                r"\(?\s*(?:x2?\s*=\s*)?[-+]?\d+(?:[.,]\d+)?[\s,;]+"
+                r"(?:y2?\s*=\s*)?[-+]?\d+(?:[.,]\d+)?\)?(?:\s+|$)",
+                rest,
+                re.I,
+            )
+            label = rest[box_coords.end():].strip() if box_coords else " ".join(parts[4:]).strip()
             return DslAction(
                 verb="BOX",
                 x=lx1,
@@ -687,7 +731,6 @@ class StreamingDSLParser:
         self.allow_prose_as_say = allow_prose_as_say
 
         self._buffer = ""
-        self._in_fence = False
         self._emitted_say_len = 0
         self._saw_non_say_action = False
         self.actions: list[DslAction] = []
@@ -696,7 +739,6 @@ class StreamingDSLParser:
         if turn_id is not None:
             self.turn_id = turn_id
         self._buffer = ""
-        self._in_fence = False
         self._emitted_say_len = 0
         self._saw_non_say_action = False
         self.actions.clear()
@@ -747,7 +789,6 @@ class StreamingDSLParser:
 
     def _process_completed_line(self, line: str) -> list[DslAction]:
         if _FENCE_RE.match(line):
-            self._in_fence = not self._in_fence
             return []
         out: list[DslAction] = []
         for seg in _split_inline_pipe_segments(line):
@@ -781,17 +822,23 @@ def resolve_point_to_screen(
     y: int,
     frame: Any,
     coord_mode: Literal["norm", "pixel"] = "norm",
+    *,
+    clamp: bool = True,
 ) -> tuple[int, int]:
-    """Convert a normalized (0..1000) or JPEG-pixel point to physical screen pixels, clamped to frame."""
+    """Convert a normalized (0..1000) or JPEG-pixel point to physical screen pixels."""
     if coord_mode == "pixel":
-        px = max(0, min(int(frame.width) - 1, int(x)))
-        py = max(0, min(int(frame.height) - 1, int(y)))
+        if clamp:
+            px = max(0, min(int(frame.width) - 1, int(x)))
+            py = max(0, min(int(frame.height) - 1, int(y)))
+        else:
+            px = int(x)
+            py = int(y)
         sx, sy = frame.image_to_screen(px, py)
     else:
-        nx = _clamp_norm(int(x))
-        ny = _clamp_norm(int(y))
+        nx = _clamp_norm(int(x)) if clamp else int(x)
+        ny = _clamp_norm(int(y)) if clamp else int(y)
         sx, sy = frame.norm_to_screen(nx, ny)
-    return clamp_to_frame_bounds(sx, sy, frame)
+    return clamp_to_frame_bounds(sx, sy, frame) if clamp else (int(sx), int(sy))
 
 
 def clamp_to_frame_bounds(sx: int, sy: int, frame: Any) -> tuple[int, int]:
@@ -815,15 +862,17 @@ def validate_screen_coords(sx: int, sy: int, frame: Any) -> bool:
 def resolve_action_coords(
     action: DslAction,
     frame: Any,
+    *,
+    clamp: bool = True,
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """Resolve primary `(x, y)` and optional secondary `(x2, y2)` into physical screen pixels."""
     p1 = (
-        resolve_point_to_screen(action.x, action.y, frame, action.coord_mode)
+        resolve_point_to_screen(action.x, action.y, frame, action.coord_mode, clamp=clamp)
         if action.x is not None and action.y is not None
         else None
     )
     p2 = (
-        resolve_point_to_screen(action.x2, action.y2, frame, action.coord_mode)
+        resolve_point_to_screen(action.x2, action.y2, frame, action.coord_mode, clamp=clamp)
         if action.x2 is not None and action.y2 is not None
         else None
     )

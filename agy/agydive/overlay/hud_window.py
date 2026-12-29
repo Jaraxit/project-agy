@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ctypes
-import time
+import logging
 from ctypes import wintypes
 from typing import Callable, Optional, Tuple
 
@@ -14,8 +14,6 @@ from .win32_layered import (
     IDC_HAND,
     IDC_IBEAM,
     IDC_SIZEALL,
-    LPARAM,
-    LRESULT,
     MA_ACTIVATE,
     MA_NOACTIVATE,
     POINT,
@@ -31,15 +29,17 @@ from .win32_layered import (
     WM_MOUSEMOVE,
     WM_SETCURSOR,
     WM_SETFOCUS,
-    WPARAM,
     LayeredSurface,
     force_foreground_window,
     get_clipboard_text,
     get_real_cursor_pos,
-    get_virtual_screen_rect,
+    get_virtual_screen_bounds,
     set_clipboard_text,
     user32,
 )
+
+_log = logging.getLogger("project_agy.agydive.overlay.hud")
+MAX_INPUT_CHARS = 1024
 
 VK_BACK = 0x08
 VK_RETURN = 0x0D
@@ -117,12 +117,14 @@ class HudBarWindow:
         self._custom_pos: Optional[Tuple[int, int]] = None
         self._prev_fg_hwnd: Optional[int] = None
         self._tracking_leave = False
+        self._pending_high_surrogate: Optional[int] = None
         self._hits: Optional[HudHitRegions] = None
         self._win_w = 0
         self._win_h = 0
         self._bar_offset_y = 0
         self._dirty = True
         self._last_render_key: Optional[tuple] = None
+        self._last_err_ts = 0.0
 
         self.surface = LayeredSurface(
             "AgyDiveHudWindow",
@@ -258,43 +260,65 @@ class HudBarWindow:
             self.caret_pos = len(self.input_text)
             self.mark_dirty()
         elif ctrl and vk == VK_C:
-            if self.input_text:
-                set_clipboard_text(self.input_text)
+            if self.select_all and self.input_text:
+                set_clipboard_text(self.input_text, self.hwnd)
         elif ctrl and vk == VK_X:
             if self.select_all and self.input_text:
-                set_clipboard_text(self.input_text)
+                set_clipboard_text(self.input_text, self.hwnd)
                 self.input_text = ""
                 self.caret_pos = 0
                 self.select_all = False
                 self.mark_dirty()
         elif ctrl and vk == VK_V:
-            clip = get_clipboard_text().replace("\r", " ").replace("\n", " ")
+            clip = get_clipboard_text(self.hwnd).replace("\r", " ").replace("\n", " ")
             if clip:
                 if self.select_all:
-                    self.input_text = clip
-                    self.caret_pos = len(clip)
+                    new_text = clip[:MAX_INPUT_CHARS]
+                    self.input_text = new_text
+                    self.caret_pos = len(new_text)
                     self.select_all = False
                 else:
-                    self.input_text = (
-                        self.input_text[: self.caret_pos] + clip + self.input_text[self.caret_pos :]
-                    )
-                    self.caret_pos += len(clip)
+                    room = max(0, MAX_INPUT_CHARS - len(self.input_text))
+                    if room > 0:
+                        ins = clip[:room]
+                        self.input_text = (
+                            self.input_text[: self.caret_pos] + ins + self.input_text[self.caret_pos :]
+                        )
+                        self.caret_pos += len(ins)
                 self.mark_dirty()
 
     def _handle_char(self, ch_code: int) -> None:
         if not self.input_focused:
             return
-        if ch_code < 32 or ch_code == 127 or (0xD800 <= ch_code <= 0xDFFF):
+        # Combine valid UTF-16 surrogate pairs (e.g. typed emoji) and ignore lone surrogates.
+        if 0xD800 <= ch_code <= 0xDBFF:
+            self._pending_high_surrogate = ch_code
+            return
+        if 0xDC00 <= ch_code <= 0xDFFF:
+            hi = self._pending_high_surrogate
+            self._pending_high_surrogate = None
+            if hi is None:
+                return
+            ch_code = 0x10000 + ((hi - 0xD800) << 10) + (ch_code - 0xDC00)
+        else:
+            self._pending_high_surrogate = None
+        if ch_code < 32 or ch_code == 127:
             return
         ch = chr(ch_code)
         if self.select_all:
             self.input_text = ch
             self.caret_pos = 1
             self.select_all = False
-        else:
+        elif len(self.input_text) < MAX_INPUT_CHARS:
             self.input_text = self.input_text[: self.caret_pos] + ch + self.input_text[self.caret_pos :]
             self.caret_pos += 1
         self.mark_dirty()
+
+    def _clamp_custom_pos(self, nx: int, ny: int) -> Tuple[int, int]:
+        vb = get_virtual_screen_bounds()
+        cx = max(vb[0], min(vb[2] - max(1, self._win_w), int(nx)))
+        cy = max(vb[1] - self._bar_offset_y, min(vb[3] - max(1, self._win_h), int(ny)))
+        return (cx, cy)
 
     def _proc(self, hwnd: int, msg: int, wp: int, lp: int) -> int:
         try:
@@ -333,9 +357,7 @@ class HudBarWindow:
                     cx, cy = get_real_cursor_pos()
                     nx = self._drag_origin_win[0] + (cx - self._drag_origin_cursor[0])
                     ny = self._drag_origin_win[1] + (cy - self._drag_origin_cursor[1])
-                    vb = get_virtual_screen_rect()
-                    nx = max(vb[0] - 40, min(vb[2] - self._win_w + 40, nx))
-                    ny = max(vb[1] - self._bar_offset_y, min(vb[3] - self._win_h + 12, ny))
+                    nx, ny = self._clamp_custom_pos(nx, ny)
                     self._custom_pos = (nx, ny)
                     self.surface.move(nx, ny)
                     self._on_drag(nx, ny)
@@ -413,6 +435,8 @@ class HudBarWindow:
                 return 0
 
             if msg == WM_KILLFOCUS:
+                self._prev_fg_hwnd = None
+                self._pending_high_surrogate = None
                 if self.input_focused:
                     self.input_focused = False
                     self.select_all = False
@@ -427,8 +451,13 @@ class HudBarWindow:
             if msg == WM_CHAR:
                 self._handle_char(int(wp))
                 return 0
-        except Exception:
-            pass
+        except Exception as exc:
+            import time as _t
+
+            now_m = _t.monotonic()
+            if now_m - self._last_err_ts >= 5.0:
+                self._last_err_ts = now_m
+                _log.warning("HUD _proc error (msg=0x%X): %s", msg, exc)
         return user32.DefWindowProcW(wintypes.HWND(hwnd), msg, wp, lp)
 
     def render_and_present(
@@ -454,7 +483,7 @@ class HudBarWindow:
         clamped_alpha = max(0, min(255, int(alpha)))
         caret_on = self.input_focused and (int(now * 2.0) % 2 == 0)
         mic_busy = self.mic_active and self.mic_level >= 0.03
-        anim_bucket = int(now * 30.0) if mic_busy else (int(now * 4.0) if self.mic_active else 0)
+        anim_bucket = int(now * 30.0) if mic_busy else 0
         toast_key = (self.override_toast, round(self.override_alpha, 2))
         key = (
             self.scale,
@@ -511,7 +540,7 @@ class HudBarWindow:
             self._last_render_key = key
             self._dirty = False
             return True
-        if self.surface._blend.SourceConstantAlpha != clamped_alpha:
+        if self.surface.constant_alpha != clamped_alpha:
             self.surface.move(self.surface.rect[0], self.surface.rect[1], alpha=clamped_alpha)
         return False
 
@@ -522,11 +551,9 @@ class HudBarWindow:
         work_rect: Tuple[int, int, int, int],
     ) -> Tuple[int, int]:
         if self._custom_pos is not None:
-            vb = get_virtual_screen_rect()
-            cx = max(vb[0], min(vb[2] - max(1, self._win_w), self._custom_pos[0]))
-            cy = max(vb[1] - self._bar_offset_y, min(vb[3] - max(1, self._win_h), self._custom_pos[1]))
-            if (cx, cy) != self._custom_pos:
-                self._custom_pos = (int(cx), int(cy))
+            clamped = self._clamp_custom_pos(self._custom_pos[0], self._custom_pos[1])
+            if clamped != self._custom_pos:
+                self._custom_pos = clamped
             return self._custom_pos
         wl, wt, wr, wb = work_rect
         x = wl + (wr - wl - self._win_w) // 2

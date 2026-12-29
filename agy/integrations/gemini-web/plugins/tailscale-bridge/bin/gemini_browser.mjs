@@ -1317,7 +1317,11 @@ export class GeminiBrowser {
     }
     await sleep(450);
     if (this.proc && !this.proc.killed) {
-      try { this.proc.kill(); } catch {}
+      try {
+        this.proc.kill();
+      } catch (err) {
+        console.error(`[gemini_browser] close kill: ${err?.message || err}`);
+      }
     }
     if (process.platform === "win32" && (await this.cdpAlive())) {
       try {
@@ -1400,7 +1404,20 @@ export class GeminiBrowser {
     const hasRecentToolActivity = typeof opts === "object" && typeof opts.hasRecentToolActivity === "function" ? opts.hasRecentToolActivity : () => false;
 
     const attachments = Array.isArray(opts?.attachments)
-      ? opts.attachments.filter((p) => typeof p === "string" && p.trim() && fs.existsSync(p))
+      ? (
+        await Promise.all(
+          opts.attachments
+            .filter((p) => typeof p === "string" && p.trim())
+            .map(async (p) => {
+              try {
+                await fs.promises.access(p);
+                return p;
+              } catch {
+                return null;
+              }
+            })
+        )
+      ).filter(Boolean)
       : [];
     const text = String(prompt || "").trim();
     if (!text && !attachments.length) throw new Error("Message is empty.");

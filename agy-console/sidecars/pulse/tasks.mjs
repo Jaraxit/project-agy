@@ -21,6 +21,12 @@ const RATIO_RE = /\b(\d+)\s*\/\s*(\d+)\b/;
 const transcriptCache = new Map(); // convId -> { size, mtime, active: Map<id, meta>, done: Set<id> }
 const speedSamples = new Map();    // taskId -> { at, bytes, bps }
 const hfTreeCache = new Map();     // treePath -> { size, mtime, files }
+const tailTextCache = new Map();   // logPath -> { size, mtime, text }
+
+function logWarn(ctx, err) {
+  if (!err || err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'EBADF') return;
+  console.error(`[agy-console] tasks ${ctx}: ${err.message || err}`);
+}
 
 function parseHumanBytes(str) {
   const m = /^([0-9.]+)([kMGTP]?)$/i.exec(String(str || '').trim());
@@ -50,28 +56,36 @@ function readTailText(filePath, maxBytes = 12 * 1024) {
   try {
     const st = statSync(filePath);
     if (!st.isFile() || st.size === 0) return { text: '', size: 0, mtime: st.mtimeMs || 0 };
+    const cached = tailTextCache.get(filePath);
+    if (cached && cached.size === st.size && cached.mtime === (st.mtimeMs || 0)) {
+      return cached;
+    }
     const readLen = Math.min(st.size, maxBytes);
     const startPos = st.size - readLen;
     fd = openSync(filePath, 'r');
     const buf = Buffer.allocUnsafe(readLen);
     const n = readSync(fd, buf, 0, readLen, startPos);
-    return { text: buf.subarray(0, n).toString('utf-8'), size: st.size, mtime: st.mtimeMs || 0 };
-  } catch {
+    const info = { text: buf.subarray(0, n).toString('utf-8'), size: st.size, mtime: st.mtimeMs || 0 };
+    tailTextCache.set(filePath, info);
+    return info;
+  } catch (err) {
+    logWarn('readTailText', err);
     return { text: '', size: 0, mtime: 0 };
   } finally {
     if (fd >= 0) {
-      try { closeSync(fd); } catch {}
+      try { closeSync(fd); } catch (err) { logWarn('readTailText closeSync', err); }
     }
   }
 }
 
 function scanTranscriptTasks(compactLog, convId) {
-  if (!compactLog || !existsSync(compactLog)) return [];
+  if (!compactLog) return [];
   let st;
   try {
     st = statSync(compactLog);
     if (!st.isFile() || st.size === 0) return [];
-  } catch {
+  } catch (err) {
+    logWarn('scanTranscriptTasks stat', err);
     return [];
   }
   const prev = transcriptCache.get(convId);
@@ -99,7 +113,9 @@ function scanTranscriptTasks(compactLog, convId) {
               if (recentCmds.length > 16) recentCmds.shift();
             }
           }
-        } catch {}
+        } catch (err) {
+          logWarn('scanTranscriptTasks run_command parse', err);
+        }
       } else if (line.includes('running as a background task with task id:')) {
         try {
           const step = JSON.parse(line);
@@ -133,7 +149,9 @@ function scanTranscriptTasks(compactLog, convId) {
               startedAt: Number.isFinite(startedAt) ? startedAt : 0,
             });
           }
-        } catch {}
+        } catch (err) {
+          logWarn('scanTranscriptTasks task-start parse', err);
+        }
       } else if (line.includes('finished with result:') || line.includes('SYSTEM_MESSAGE')) {
         try {
           const step = JSON.parse(line);
@@ -145,10 +163,14 @@ function scanTranscriptTasks(compactLog, convId) {
           }
           const mDone = TASK_DONE_RE.exec(content) || TASK_STOPPED_RE.exec(content);
           if (mDone) done.add(mDone[1]);
-        } catch {}
+        } catch (err) {
+          logWarn('scanTranscriptTasks task-done parse', err);
+        }
       }
     }
-  } catch {}
+  } catch (err) {
+    logWarn('scanTranscriptTasks read', err);
+  }
 
   const now = Date.now();
   // Only show tasks that are still unfinished and started within the last 6 hours (ignores dead pre-restart ghosts).
@@ -377,9 +399,11 @@ export function scanBackgroundTasks(compactLog, tasksDir, convId) {
   }
 
   const out = [];
+  const activeLogPaths = new Set();
   for (const meta of active) {
     const logPath = tasksDir ? join(tasksDir, `${meta.id}.log`) : '';
-    const logInfo = logPath && existsSync(logPath) ? readTailText(logPath) : { text: '', size: 0, mtime: 0 };
+    if (logPath) activeLogPaths.add(logPath);
+    const logInfo = logPath ? readTailText(logPath) : { text: '', size: 0, mtime: 0 };
 
     // Drop stale pre-restart tasks whose log hasn't moved and started > 45 min ago.
     const lastActivity = Math.max(meta.startedAt || 0, logInfo.mtime || 0);
@@ -403,6 +427,9 @@ export function scanBackgroundTasks(compactLog, tasksDir, convId) {
       elapsedMs: meta.startedAt > 0 ? Math.max(0, now - meta.startedAt) : 0,
       logMtime: logInfo.mtime || 0,
     });
+  }
+  for (const key of tailTextCache.keys()) {
+    if (!activeLogPaths.has(key) && tailTextCache.size > 32) tailTextCache.delete(key);
   }
   return out;
 }

@@ -29,7 +29,6 @@ from .audio_utils import (
     discover_gigaam_assets,
     discover_local_piper_assets,
     discover_silero_vad_asset,
-    list_audio_devices,
     normalize_for_diff,
     resample_audio,
     wav_bytes_to_float32,
@@ -37,7 +36,6 @@ from .audio_utils import (
 from .personal_vocab import PersonalVocab, get_personal_vocab
 from .stt_unified import (
     STT_GPU_LOCK,
-    AdaptiveSpeechDenoiser,
     EnergyVAD,
     GigaAMStt,
     MicStreamer,
@@ -50,9 +48,6 @@ from .tts_unified import TTSConfig, UnifiedTTS
 from .wake import WakeResult, WakeWordDetector
 
 log = logging.getLogger("project_agy.voice")
-
-VALID_STT_ENGINES = {"smart", "whisper_turbo", "whisper_large_v3", "gigaam"}
-VALID_TTS_PROVIDERS = {"auto", "silero", "local_piper", "sapi"}
 
 
 @dataclass(slots=True)
@@ -226,6 +221,10 @@ class UnifiedVoiceEngine:
         self._stop_event = threading.Event()
         self._work_event = threading.Event()
         self._job_lock = threading.Lock()
+        self._idle_cond = threading.Condition(self._job_lock)
+        self._in_flight: int = 0
+        self._final_cb_in_flight: int = 0
+        self._engine_gen: int = 0
         self._final_queue: deque[tuple[int, np.ndarray, str | None, bool]] = deque()
         self._pending_partial: tuple[int, np.ndarray, str | None] | None = None
         self._residual = np.zeros(0, dtype=np.float32)
@@ -234,12 +233,14 @@ class UnifiedVoiceEngine:
         self._first_partial_sent: bool = False
         self._last_partial_norm: str = ""
         self._last_partial_lang: tuple[str, float] | None = None
+        self._last_end_silence_ms: float | None = None
+        self._base_hotwords: str = (self.config.hotwords or "").strip()
         self._ptt_lock = threading.Lock()
         self._ptt_active: bool = False
         self._ptt_audio: list[np.ndarray] = []
+        self._ptt_samples: int = 0
         self._worker_thread: threading.Thread | None = None
         self._last_error: str = ""
-        self._last_mic_status: dict[str, Any] = {}
         self._last_wake_reject_log: float = 0.0
         self._last_wake_ts: float = 0.0
 
@@ -300,9 +301,6 @@ class UnifiedVoiceEngine:
         self._echo_suppress_until = max(self._echo_suppress_until, time.monotonic() + max(0.0, float(duration_s)))
         self._apply_echo_threshold()
 
-    def set_event_bus(self, event_bus: Any) -> None:
-        self._event_bus = event_bus
-
     # ------------------------------------------------------------------
     # Control setters
     # ------------------------------------------------------------------
@@ -350,36 +348,55 @@ class UnifiedVoiceEngine:
         """Hot-swap the wake-word assistant name without restarting the voice engine."""
         updated = self.wake.set_assistant_name(name)
         self.config.assistant_name = updated
-        if updated.lower() not in ("nevada", "невада") and updated.lower() not in self.config.hotwords.lower():
-            base_hw = self.config.hotwords.strip()
+        base_hw = self._base_hotwords
+        if updated.lower() not in ("nevada", "невада") and updated.lower() not in base_hw.lower():
             new_hw = f"{updated}, {base_hw}" if base_hw else updated
-            if hasattr(self, "whisper") and self.whisper is not None:
-                try:
-                    self.whisper.hotwords = new_hw
-                except Exception:
-                    pass
+        else:
+            new_hw = base_hw
+        self.config.hotwords = new_hw
+        if hasattr(self, "whisper") and self.whisper is not None:
+            try:
+                self.whisper.hotwords = new_hw
+            except Exception:
+                pass
         self._emit_bus("assistant_name", {"assistant_name": updated})
         return updated
 
     def set_stt_engine(self, mode: str) -> None:
         norm = self._normalize_stt_engine(mode)
-        self._stt_engine = norm
-        self.config.stt_engine = norm
-        if norm == "whisper_turbo":
-            self.whisper.requested_model = "turbo"
-        elif norm in ("smart", "whisper_large_v3"):
-            self.whisper.requested_model = "large-v3"
+        with self._state_lock:
+            self._engine_gen += 1
+            my_gen = self._engine_gen
+            self._stt_engine = norm
+            self.config.stt_engine = norm
+            if norm == "whisper_turbo":
+                self.whisper.requested_model = "turbo"
+            elif norm in ("smart", "whisper_large_v3"):
+                self.whisper.requested_model = "large-v3"
+            running = self._running
+            gaming = self._gaming_mode
         # Hot-load the chosen engine in background without blocking HTTP /api/config.
-        if self._running:
+        if running:
             def _reload() -> None:
                 try:
                     if norm == "gigaam":
                         if not self.gigaam.is_ready and self.gigaam.has_assets():
                             self.gigaam.load()
-                    elif not self._gaming_mode:
+                        if self.config.unload_whisper_on_gaming and self._stt_engine == "gigaam":
+                            return
+                    elif not gaming:
                         alias = "turbo" if norm == "whisper_turbo" else "large-v3"
                         if (not self.whisper.is_ready) or (self.whisper._loaded_alias and self.whisper._loaded_alias != alias):
                             self.whisper.load(model=alias, warmup=True)
+                        with self._state_lock:
+                            stale = (
+                                self._stop_event.is_set()
+                                or self._gaming_mode
+                                or self._stt_engine == "gigaam"
+                                or self._engine_gen != my_gen
+                            )
+                        if stale and self.config.unload_whisper_on_gaming:
+                            self.whisper.unload()
                 except Exception:
                     pass
 
@@ -402,8 +419,10 @@ class UnifiedVoiceEngine:
         self._emit_bus("rate", {"rate": self.tts.rate})
 
     def set_gaming_mode(self, enabled: bool) -> None:
-        self._gaming_mode = bool(enabled)
-        self.config.gaming_mode = self._gaming_mode
+        with self._state_lock:
+            self._engine_gen += 1
+            self._gaming_mode = bool(enabled)
+            self.config.gaming_mode = self._gaming_mode
         if self._gaming_mode and self.config.unload_whisper_on_gaming:
             self.whisper.unload()
         self._emit_bus("gaming_mode", {"enabled": self._gaming_mode})
@@ -415,6 +434,7 @@ class UnifiedVoiceEngine:
         with self._ptt_lock:
             self._ptt_active = False
             self._ptt_audio.clear()
+            self._ptt_samples = 0
         self.vad.reset()
         self._residual = np.zeros(0, dtype=np.float32)
 
@@ -425,6 +445,7 @@ class UnifiedVoiceEngine:
             with self._ptt_lock:
                 self._ptt_active = False
                 self._ptt_audio.clear()
+                self._ptt_samples = 0
             if self._cb_level:
                 try:
                     self._cb_level(0.0)
@@ -454,6 +475,10 @@ class UnifiedVoiceEngine:
         self._emit_bus("started", {"open_mic": open_mic, "stt_engine": self._stt_engine})
 
     def _warmup_bg(self) -> None:
+        with self._state_lock:
+            my_gen = self._engine_gen
+            want_engine = self._stt_engine
+            gaming = self._gaming_mode
         try:
             if self.config.use_silero_gate and self.silero_gate.has_assets():
                 self.silero_gate.load()
@@ -461,23 +486,45 @@ class UnifiedVoiceEngine:
                 self.whisper.denoiser.load()
             if self.gigaam.has_assets():
                 self.gigaam.load()
-            if not self._gaming_mode and self._stt_engine != "gigaam":
-                alias = "turbo" if self._stt_engine == "whisper_turbo" else "large-v3"
+            if not gaming and want_engine != "gigaam" and not self._stop_event.is_set():
+                alias = "turbo" if want_engine == "whisper_turbo" else "large-v3"
                 self.whisper.load(model=alias, warmup=True)
-            if self.tts.provider in ("auto", "local_piper", "silero"):
+                with self._state_lock:
+                    stale = (
+                        self._stop_event.is_set()
+                        or self._gaming_mode
+                        or self._stt_engine == "gigaam"
+                        or self._engine_gen != my_gen
+                    )
+                if stale and self.config.unload_whisper_on_gaming:
+                    self.whisper.unload()
+            if self.tts.provider in ("auto", "local_piper", "silero") and not self._stop_event.is_set():
                 self.tts.warmup(background=False)
         except Exception as exc:
             self._last_error = str(exc)
 
     def stop(self) -> None:
+        with self._state_lock:
+            self._engine_gen += 1
         if not self._running:
             self.tts.close()
             return
         self._running = False
         self._stop_event.set()
-        self._ptt_active = False
+        with self._ptt_lock:
+            self._ptt_active = False
+            self._ptt_audio.clear()
+            self._ptt_samples = 0
         self.mic.stop()
         self.tts.close()
+        with self._job_lock:
+            self._utt_id += 1
+            self._final_queue.clear()
+            self._pending_partial = None
+            self._last_partial_lang = None
+            self._last_partial_norm = ""
+            self._idle_cond.notify_all()
+        self._residual = np.zeros(0, dtype=np.float32)
         self._work_event.set()
         if self._worker_thread:
             self._worker_thread.join(timeout=1.5)
@@ -569,6 +616,22 @@ class UnifiedVoiceEngine:
                                 denoised=res.denoised,
                                 fallback_used="gigaam_empty_rescue",
                             )
+                        elif gres.text and not has_latin and res.avg_logprob < -0.90 and not self._is_tts_echo(gres.text):
+                            res = TranscriptionResult(
+                                text=gres.text,
+                                language="ru",
+                                language_probability=0.80,
+                                duration_s=res.duration_s,
+                                elapsed_ms=round(res.elapsed_ms + gres.elapsed_ms, 1),
+                                device=gres.device,
+                                model=f"{res.model}+gigaam_verify",
+                                engine=res.engine,
+                                is_final=True,
+                                avg_logprob=res.avg_logprob,
+                                no_speech_prob=res.no_speech_prob,
+                                denoised=res.denoised,
+                                fallback_used="gigaam_low_conf_rescue",
+                            )
                     except Exception:
                         pass
             return res
@@ -632,15 +695,16 @@ class UnifiedVoiceEngine:
         """Detect our own recent TTS playback leaking back into the microphone."""
         if not text:
             return False
-        import re
         norm = re.sub(r"[^a-zа-я0-9]+", " ", normalize_for_diff(text).replace("ё", "е")).strip()
         if not norm:
             return False
-        # Known system greetings (only checked within 14s of TTS playback or while speaking)
-        tts_recent = self.tts.is_speaking or (
+        speaking = self.tts.is_speaking
+        post_window_s = 3.5
+        tts_recent = speaking or (
             self.tts.last_tts_end_monotonic > 0.0
-            and (time.monotonic() - self.tts.last_tts_end_monotonic) <= 14.0
+            and (time.monotonic() - self.tts.last_tts_end_monotonic) <= post_window_s
         )
+        recent_spoken = self.tts.recent_spoken_texts(max_age_s=14.0 if speaking else post_window_s)
         known_greetings = (
             "готов какую задачу выполнить",
             "агидайв готов",
@@ -648,24 +712,34 @@ class UnifiedVoiceEngine:
             "агидайв выключен",
             "агидайв включен",
         )
-        if tts_recent and any(g in norm for g in known_greetings):
+        if (tts_recent or recent_spoken) and any(g in norm for g in known_greetings):
             return True
-        if not tts_recent and not self.tts.recent_spoken_texts(max_age_s=14.0):
+        if not recent_spoken:
             return False
         hyp_tokens = [tok for tok in norm.split() if len(tok) >= 3]
         if len(hyp_tokens) < 2:
             return False
         hyp_set = set(hyp_tokens)
-        for spoken in self.tts.recent_spoken_texts(max_age_s=14.0):
+        for spoken in recent_spoken:
             sp_norm = re.sub(r"[^a-zа-я0-9]+", " ", normalize_for_diff(spoken).replace("ё", "е")).strip()
             if not sp_norm:
                 continue
-            if norm in sp_norm or (len(sp_norm) >= 12 and sp_norm in norm):
-                return True
             sp_tokens = [tok for tok in sp_norm.split() if len(tok) >= 3]
-            if len(sp_tokens) >= 2:
-                overlap = len(hyp_set & set(sp_tokens)) / float(len(hyp_set))
-                if overlap >= 0.72 and len(hyp_set & set(sp_tokens)) >= 2:
+            if not sp_tokens:
+                continue
+            shared = hyp_set & set(sp_tokens)
+            if speaking:
+                if (len(norm) >= 8 and norm in sp_norm) or (len(sp_norm) >= 12 and sp_norm in norm):
+                    return True
+                if len(shared) >= 2 and (len(shared) / float(len(hyp_set))) >= 0.72:
+                    return True
+            else:
+                # Tighter post-TTS matching avoids swallowing short follow-up commands ("тихий режим").
+                if len(sp_norm) >= 12 and sp_norm in norm:
+                    return True
+                if len(hyp_tokens) >= 3 and len(norm) >= 0.6 * len(sp_norm) and norm in sp_norm:
+                    return True
+                if len(shared) >= 3 and (len(shared) / float(len(hyp_set))) >= 0.75:
                     return True
         return False
 
@@ -725,6 +799,7 @@ class UnifiedVoiceEngine:
         with self._ptt_lock:
             self._ptt_active = True
             self._ptt_audio.clear()
+            self._ptt_samples = 0
         self._begin_utterance()
         self._handle_speech_start()
 
@@ -739,26 +814,22 @@ class UnifiedVoiceEngine:
                 else np.zeros(0, dtype=np.float32)
             )
             self._ptt_audio.clear()
-        self._enqueue_final(audio, force_direct=True)
-
-    def cancel_ptt(self) -> None:
-        with self._ptt_lock:
-            self._ptt_active = False
-            self._ptt_audio.clear()
-        with self._job_lock:
-            self._utt_id += 1
-            self._pending_partial = None
-            self._last_partial_lang = None
-            self._last_partial_norm = ""
+            self._ptt_samples = 0
+        self._enqueue_final(audio, force_direct=True, copy=False)
 
     def flush_pending(self, timeout_s: float = 10.0) -> None:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            with self._job_lock:
-                empty = not self._final_queue and self._pending_partial is None
-            if empty and not self._gpu_lock.locked():
-                return
-            time.sleep(0.02)
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        with self._idle_cond:
+            while (
+                self._final_queue
+                or self._pending_partial is not None
+                or self._in_flight > 0
+                or self._final_cb_in_flight > 0
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                self._idle_cond.wait(timeout=remaining)
 
     def _is_active_listening(self) -> bool:
         return time.monotonic() < self._active_listen_until
@@ -798,7 +869,6 @@ class UnifiedVoiceEngine:
         self._emit_bus("tts_speaking", {"speaking": speaking})
 
     def _on_mic_status(self, st: dict[str, Any]) -> None:
-        self._last_mic_status = st
         self._emit_bus("mic_status", st)
 
     def _handle_speech_start(self) -> None:
@@ -832,7 +902,7 @@ class UnifiedVoiceEngine:
     def _partial_interval_now(self) -> float:
         return self.config.partial_interval_ms if self._first_partial_sent else self.config.first_partial_ms
 
-    def _maybe_submit_partial(self, audio: np.ndarray) -> None:
+    def _maybe_submit_partial(self, audio: np.ndarray, *, copy: bool = True) -> None:
         if not self._cb_partial or self._need_wake_gate():
             return
         now = time.monotonic()
@@ -845,10 +915,10 @@ class UnifiedVoiceEngine:
             self._last_partial_submit = now
             self._first_partial_sent = True
             hint = self._last_partial_lang[0] if (self._last_partial_lang and self._last_partial_lang[1] >= 0.70) else None
-            self._pending_partial = (self._utt_id, audio.copy(), hint)
+            self._pending_partial = (self._utt_id, audio.copy() if copy else audio, hint)
         self._work_event.set()
 
-    def _enqueue_final(self, audio: np.ndarray, *, force_direct: bool = False) -> None:
+    def _enqueue_final(self, audio: np.ndarray, *, force_direct: bool = False, copy: bool = True) -> None:
         with self._job_lock:
             utt_id = self._utt_id
             self._utt_id += 1
@@ -857,8 +927,32 @@ class UnifiedVoiceEngine:
             self._last_partial_norm = ""
             self._pending_partial = None
             if audio.size > 0:
-                self._final_queue.append((utt_id, audio.copy(), hint, force_direct))
+                self._final_queue.append((utt_id, audio.copy() if copy else audio, hint, force_direct))
         self._work_event.set()
+
+    def _dispatch_final_cb(self, text: str) -> None:
+        cb = self._cb_final
+        if cb is None:
+            return
+        with self._job_lock:
+            self._final_cb_in_flight += 1
+
+        def _run() -> None:
+            try:
+                cb(text)
+            except Exception as exc:
+                log.warning("on_final callback failed: %s", exc)
+            finally:
+                with self._job_lock:
+                    self._final_cb_in_flight = max(0, self._final_cb_in_flight - 1)
+                    self._idle_cond.notify_all()
+
+        try:
+            threading.Thread(target=_run, name="agy-voice-final-cb", daemon=True).start()
+        except Exception:
+            with self._job_lock:
+                self._final_cb_in_flight = max(0, self._final_cb_in_flight - 1)
+                self._idle_cond.notify_all()
 
     def _process_chunk(self, chunk: np.ndarray) -> None:
         if self._muted:
@@ -881,10 +975,12 @@ class UnifiedVoiceEngine:
             if self._need_wake_gate()
             else float(self.config.end_silence_ms)
         )
-        if hasattr(self.vad, "set_end_silence_ms"):
-            self.vad.set_end_silence_ms(target_end_ms)
-        else:
-            self.vad.config.end_silence_ms = target_end_ms
+        if target_end_ms != self._last_end_silence_ms:
+            self._last_end_silence_ms = target_end_ms
+            if hasattr(self.vad, "set_end_silence_ms"):
+                self.vad.set_end_silence_ms(target_end_ms)
+            else:
+                self.vad.config.end_silence_ms = target_end_ms
         if self._mode == "ptt":
             rms = float(np.sqrt(np.mean(frame * frame))) if frame.size else 0.0
             level = self.vad._update_level(rms)
@@ -898,7 +994,8 @@ class UnifiedVoiceEngine:
             with self._ptt_lock:
                 if self._ptt_active:
                     self._ptt_audio.append(frame.copy())
-                    total_samples = sum(x.size for x in self._ptt_audio)
+                    self._ptt_samples += frame.size
+                    total_samples = self._ptt_samples
                     if total_samples >= int(self.config.sample_rate * self.config.max_utterance_s):
                         hit_max = True
                     elif (
@@ -910,7 +1007,7 @@ class UnifiedVoiceEngine:
             if hit_max:
                 self.stop_ptt()
             elif partial_snapshot is not None:
-                self._maybe_submit_partial(partial_snapshot)
+                self._maybe_submit_partial(partial_snapshot, copy=False)
             return
 
         events = self.vad.process_frame(frame)
@@ -927,9 +1024,9 @@ class UnifiedVoiceEngine:
             elif ev.kind == "speech_frame":
                 if self._cb_partial and not self._need_wake_gate():
                     if (time.monotonic() - self._last_partial_submit) * 1000.0 >= self._partial_interval_now():
-                        self._maybe_submit_partial(self.vad.get_current_audio())
+                        self._maybe_submit_partial(self.vad.get_current_audio(), copy=False)
             elif ev.kind == "speech_end" and ev.utterance_audio is not None:
-                self._enqueue_final(ev.utterance_audio, force_direct=False)
+                self._enqueue_final(ev.utterance_audio, force_direct=False, copy=False)
 
     def _process_final_utterance(self, audio: np.ndarray, lang_hint: str | None, force_direct: bool) -> None:
         # Neural Silero VAD gate (CPU, ~3 ms, 0 MB VRAM): rejects fan bursts / clicks / creaks
@@ -962,8 +1059,8 @@ class UnifiedVoiceEngine:
 
             res = None
             w = None
-            rescued_by_whisper = False
-            gigaam_text_cache: str | None = None
+            max_nsp = float(getattr(self.config, "wake_max_no_speech_prob", 0.45))
+            min_alp = float(getattr(self.config, "wake_min_avg_logprob", -1.05))
 
             def _log_reject(reason: str, txt: str) -> None:
                 now_r = time.monotonic()
@@ -1011,8 +1108,6 @@ class UnifiedVoiceEngine:
                     if self._is_tts_echo(wres.text):
                         log.info("Ignored TTS self-echo on wake gate: %r", wres.text)
                         return
-                    max_nsp = float(getattr(self.config, "wake_max_no_speech_prob", 0.45))
-                    min_alp = float(getattr(self.config, "wake_min_avg_logprob", -1.05))
                     w_cand = self.wake.detect(wres.text)
                     if w_cand.matched:
                         if wres.no_speech_prob > max_nsp or wres.avg_logprob < min_alp:
@@ -1024,6 +1119,7 @@ class UnifiedVoiceEngine:
                         # Bare standalone wake words are the #1 source of false triggers:
                         # cross-check against zero-VRAM GigaAM CPU when available.
                         if len(w_cand.command) < 2 and self.gigaam.is_ready:
+                            gigaam_text_cache: str | None = None
                             try:
                                 g_res = self.gigaam.transcribe_array(audio, is_final=True)
                                 gigaam_text_cache = (g_res.text or "").strip()
@@ -1088,7 +1184,12 @@ class UnifiedVoiceEngine:
             ):
                 try:
                     wres = self.whisper.transcribe_array(audio, language=self.config.language, is_final=True)
-                    if wres.text:
+                    if (
+                        wres.text
+                        and not self._is_tts_echo(wres.text)
+                        and wres.no_speech_prob <= max_nsp
+                        and wres.avg_logprob >= min_alp
+                    ):
                         w2 = self.wake.detect(wres.text)
                         if w2.matched and w2.command:
                             w = w2
@@ -1114,16 +1215,14 @@ class UnifiedVoiceEngine:
                     "command": w.command,
                     "score": w.score,
                     "reason": w.reason,
-                    "rescued_by_whisper": rescued_by_whisper,
                 },
             )
             log.info(
-                "Wake detected: actor=%s word=%r cmd=%r reason=%s%s",
+                "Wake detected: actor=%s word=%r cmd=%r reason=%s",
                 w.actor,
                 w.wake_word,
                 w.command,
                 w.reason,
-                " [whisper-rescue]" if rescued_by_whisper else "",
             )
             if self._cb_wake:
                 try:
@@ -1134,11 +1233,7 @@ class UnifiedVoiceEngine:
             if len(w.command) >= 2:
                 self._active_listen_until = 0.0
                 self._emit_bus("final", {"text": w.command, "actor": w.actor, "via_wake": True})
-                if self._cb_final:
-                    try:
-                        self._cb_final(w.command)
-                    except Exception:
-                        pass
+                self._dispatch_final_cb(w.command)
             else:
                 # Standalone wake word -> open active listening window for next utterance
                 self._active_listen_until = time.monotonic() + self.config.active_listen_timeout_s
@@ -1174,11 +1269,7 @@ class UnifiedVoiceEngine:
                 "via_wake": False,
             },
         )
-        if self._cb_final:
-            try:
-                self._cb_final(res.text)
-            except Exception:
-                pass
+        self._dispatch_final_cb(res.text)
 
     def _stt_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -1202,9 +1293,11 @@ class UnifiedVoiceEngine:
                 with self._job_lock:
                     if self._final_queue:
                         final_job = self._final_queue.popleft()
+                        self._in_flight += 1
                     elif self._pending_partial is not None:
                         partial_job = self._pending_partial
                         self._pending_partial = None
+                        self._in_flight += 1
 
                 if final_job is not None:
                     _, audio, lang_hint, force_direct = final_job
@@ -1212,14 +1305,18 @@ class UnifiedVoiceEngine:
                         self._process_final_utterance(audio, lang_hint, force_direct)
                     except Exception as exc:
                         self._last_error = str(exc)
+                    finally:
+                        with self._job_lock:
+                            self._in_flight = max(0, self._in_flight - 1)
+                            self._idle_cond.notify_all()
                     continue
 
                 if partial_job is not None:
                     utt_id, audio, lang_hint = partial_job
-                    with self._job_lock:
-                        if utt_id != self._utt_id:
-                            continue
                     try:
+                        with self._job_lock:
+                            if utt_id != self._utt_id:
+                                continue
                         res = self._transcribe_with_routing(
                             audio,
                             language=self.config.language,
@@ -1246,13 +1343,13 @@ class UnifiedVoiceEngine:
                                     pass
                     except Exception as exc:
                         self._last_error = str(exc)
+                    finally:
+                        with self._job_lock:
+                            self._in_flight = max(0, self._in_flight - 1)
+                            self._idle_cond.notify_all()
                     continue
 
                 break
-
-    @staticmethod
-    def list_devices() -> dict[str, Any]:
-        return list_audio_devices()
 
     def __enter__(self) -> "UnifiedVoiceEngine":
         self.start()

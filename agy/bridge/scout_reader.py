@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import http.client
 import ipaddress
 import mimetypes
 import os
@@ -22,7 +23,10 @@ import re
 import shutil
 import socket
 import sqlite3
+import ssl
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -48,14 +52,12 @@ except Exception:  # pragma: no cover
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MAX_TEXT_BYTES = 16_000
 MAX_WEB_BYTES = 400_000
-MAX_RESULTS_ITEMS = 80
 MAX_READ_REQUESTS_PER_ROUND = 6
 
 # Surgical secret redaction — masks real credentials while keeping paths, UUIDs,
 # commit SHAs, code identifiers, and readable config keys intact.
 _PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-    re.S,
+    r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{0,8192}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----"
 )
 _KNOWN_TOKEN_RE = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -70,11 +72,31 @@ _KV_SECRET_RE = re.compile(
     r'\s*[:=]\s*)("([^"\r\n]{4,})"|\'([^\'\r\n]{4,})\'|(?:Bearer\s+)?[^\s,;}\]]{4,})'
 )
 _BASIC_AUTH_URL_RE = re.compile(r"(?i)(https?://)([^/\s:@]+:[^/\s@]+@)")
-_PARTIAL_PRIVKEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*", re.S)
+_PARTIAL_PRIVKEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\r?\n[A-Za-z0-9+/= \t:-]{1,128}){0,96}"
+)
 _SENSITIVE_KEY_NAME_RE = re.compile(
     r"(?i)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|cookie|credential|session[_-]?id|pairing|webhook)"
 )
-_BLOCKED_SENSITIVE_FILES = {"scout_connectors.json", "config.json", "keystore.properties"}
+_BLOCKED_SENSITIVE_FILES = {
+    "scout_connectors.json",
+    "config.json",
+    "keystore.properties",
+    "cookies",
+    "login data",
+    "web data",
+    "local state",
+    "key4.db",
+    "logins.json",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    ".netrc",
+    "_netrc",
+    "credentials.json",
+}
+_BLOCKED_SENSITIVE_EXTS = {".pem", ".key", ".pfx", ".p12", ".jks", ".keystore", ".kdbx"}
+_BROWSER_SQLITE_BLOCKED = {"cookies", "login data", "web data", "history", "key4.db", "cookies.sqlite"}
 _SENSITIVE_WINDOW_RE = re.compile(
     r"(?i)(?:1password|bitwarden|keepass|lastpass|dashlane|enpass|nordpass|proton\s*pass|"
     r"incognito|inprivate|private\s+browsing|инкогнито|приватное\s+окно|"
@@ -202,36 +224,99 @@ def redact_text(value: Any, limit: int = MAX_TEXT_BYTES) -> str:
     return text
 
 
+def _redact_obj(obj: Any, *, str_limit: int = 800, _depth: int = 0) -> Any:
+    """Recursively apply surgical secret redaction to arbitrary tool result structures."""
+    if _depth > 8:
+        return obj
+    if isinstance(obj, str):
+        return redact_text(obj, limit=str_limit)
+    if isinstance(obj, list):
+        return [_redact_obj(x, str_limit=str_limit, _depth=_depth + 1) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _redact_obj(v, str_limit=str_limit, _depth=_depth + 1) for k, v in obj.items()}
+    return obj
+
+
+def _get_long_win_path(p: str) -> str:
+    if os.name != "nt":
+        return p
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetLongPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        k32.GetLongPathNameW.restype = wintypes.DWORD
+        buf = ctypes.create_unicode_buffer(max(32768, len(p) + 256))
+        n = k32.GetLongPathNameW(p, buf, len(buf))
+        if n and n < len(buf):
+            return buf.value
+    except Exception:
+        pass
+    return p
+
+
+def _is_blocked_sensitive_path(raw_path: str, resolved: Optional[Path] = None, *, block_browser_db: bool = False) -> tuple[bool, str]:
+    raw_s = str(raw_path or "").strip()
+    if os.name == "nt":
+        # Reject NTFS Alternate Data Streams (':' after drive prefix)
+        body = raw_s[2:] if re.match(r"^[A-Za-z]:", raw_s) else raw_s
+        if ":" in body:
+            return True, "Blocked NTFS alternate data stream path"
+        tail = raw_s.replace("/", "\\").rstrip("\\").rsplit("\\", 1)[-1]
+        if tail and (tail.endswith(".") or tail.endswith(" ")):
+            return True, "Blocked trailing dot/space filename trick"
+    target = resolved or resolve_path(raw_s)
+    try:
+        canon_str = str(target.resolve())
+    except OSError:
+        canon_str = str(target)
+    canon_str = _get_long_win_path(canon_str)
+    canon = Path(canon_str)
+    name_l = canon.name.strip().rstrip(". ").lower()
+    raw_name_l = target.name.strip().rstrip(". ").lower()
+    for nm in (name_l, raw_name_l):
+        if nm in _BLOCKED_SENSITIVE_FILES:
+            return True, "Blocked sensitive config/secret file (use agy_state or connectors_read for masked summaries)"
+        if block_browser_db and nm in _BROWSER_SQLITE_BLOCKED:
+            return True, "Blocked sensitive browser database"
+        suf = Path(nm).suffix.lower()
+        if suf in _BLOCKED_SENSITIVE_EXTS:
+            return True, "Blocked sensitive key/certificate file"
+    return False, ""
+
+
 def resolve_path(raw_path: str) -> Path:
     """Resolve user-friendly shorthands or any absolute/expanded path on disk."""
     p_str = str(raw_path or "").strip()
     if not p_str:
         return Path.home()
-    low = p_str.lower().replace("\\", "/").strip("/")
-    home = Path.home()
-    shorthands = {
-        "home": home,
-        "appdata": home / "AppData",
-        "appdata/local": home / "AppData" / "Local",
-        "appdata/roaming": home / "AppData" / "Roaming",
-        "appdata/locallow": home / "AppData" / "LocalLow",
-        "desktop": home / "Desktop",
-        "downloads": home / "Downloads",
-        "documents": home / "Documents",
-        "pictures": home / "Pictures",
-        "music": home / "Music",
-        "videos": home / "Videos",
-        "temp": Path(os.environ.get("TEMP") or (home / "AppData" / "Local" / "Temp")),
-        "projectagy": PROJECT_ROOT,
-        "project-agy": PROJECT_ROOT,
-        "project_agy": PROJECT_ROOT,
-    }
-    if low in shorthands:
-        return shorthands[low]
-    for prefix, base in shorthands.items():
-        if low.startswith(prefix + "/"):
-            rel = p_str.replace("\\", "/").strip("/")[len(prefix) + 1 :]
-            return base / rel
+    # Never rewrite absolute POSIX/UNC paths starting with '/' or '\\' as shorthands.
+    if not p_str.startswith(("/", "\\")):
+        low = p_str.lower().replace("\\", "/").strip("/")
+        home = Path.home()
+        shorthands = {
+            "home": home,
+            "appdata": home / "AppData",
+            "appdata/local": home / "AppData" / "Local",
+            "appdata/roaming": home / "AppData" / "Roaming",
+            "appdata/locallow": home / "AppData" / "LocalLow",
+            "desktop": home / "Desktop",
+            "downloads": home / "Downloads",
+            "documents": home / "Documents",
+            "pictures": home / "Pictures",
+            "music": home / "Music",
+            "videos": home / "Videos",
+            "temp": Path(os.environ.get("TEMP") or (home / "AppData" / "Local" / "Temp")),
+            "projectagy": PROJECT_ROOT,
+            "project-agy": PROJECT_ROOT,
+            "project_agy": PROJECT_ROOT,
+        }
+        if low in shorthands:
+            return shorthands[low]
+        for prefix, base in shorthands.items():
+            if low.startswith(prefix + "/"):
+                rel = p_str.replace("\\", "/").strip("/")[len(prefix) + 1 :]
+                return base / rel
     return Path(os.path.expandvars(p_str)).expanduser()
 
 
@@ -240,7 +325,12 @@ def _mb(n: int) -> float:
 
 
 def _decode_bytes(raw: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-8", "utf-16", "cp1251"):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    for enc in ("utf-8-sig", "utf-8", "cp1251"):
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
@@ -262,24 +352,31 @@ def _parse_reg_path(raw: str) -> tuple[Any, str, str] | None:
 
 
 class _HTMLTextExtractor(HTMLParser):
+    _SKIP_TAGS = ("script", "style", "noscript", "svg", "head", "template")
+
     def __init__(self) -> None:
         super().__init__()
         self._skip = 0
         self.parts: List[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("script", "style", "noscript", "svg"):
+        if tag in self._SKIP_TAGS:
             self._skip += 1
         elif tag in ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article"):
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style", "noscript", "svg") and self._skip > 0:
+        if tag in self._SKIP_TAGS and self._skip > 0:
             self._skip -= 1
 
     def handle_data(self, data: str) -> None:
-        if self._skip == 0 and data.strip():
-            self.parts.append(data.strip() + " ")
+        if self._skip == 0 and data:
+            txt = data.strip()
+            if not txt:
+                return
+            if self.parts and self.parts[-1] != "\n" and txt[0] not in ",.;:!?)%]":
+                self.parts.append(" ")
+            self.parts.append(txt)
 
     def get_text(self) -> str:
         raw = html.unescape("".join(self.parts))
@@ -287,18 +384,41 @@ class _HTMLTextExtractor(HTMLParser):
         return "\n".join(ln for ln in lines if ln)
 
 
-def _is_public_url(url: str) -> tuple[bool, str]:
+def _resolve_public_ips(url: str, *, dns_timeout_s: float = 4.0) -> tuple[bool, str, List[str]]:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False, "Only public http/https URLs are allowed"
+        return False, "Only public http/https URLs are allowed", []
     host = parsed.hostname.strip().lower()
     if host in ("localhost", "ip6-localhost") or host.endswith(".local"):
-        return False, "Localhost/private URLs blocked for web_read"
+        return False, "Localhost/private URLs blocked for web_read", []
+    # Check literal IPs synchronously (no thread needed).
     try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError as exc:
-        return False, f"DNS lookup failed: {exc}"
-    for info in infos:
+        lit = ipaddress.ip_address(host.strip("[]"))
+        mapped = getattr(lit, "ipv4_mapped", None)
+        if mapped is not None:
+            lit = mapped
+        if not lit.is_global:
+            return False, f"Blocked non-public address ({lit})", []
+        return True, "", [str(lit)]
+    except ValueError:
+        pass
+    box: Dict[str, Any] = {}
+
+    def _lookup() -> None:
+        try:
+            box["infos"] = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        except OSError as exc:
+            box["err"] = exc
+
+    t = threading.Thread(target=_lookup, daemon=True, name="scout-dns")
+    t.start()
+    t.join(timeout=dns_timeout_s)
+    if t.is_alive():
+        return False, f"DNS lookup timed out ({host})", []
+    if "err" in box:
+        return False, f"DNS lookup failed: {box['err']}", []
+    ips: List[str] = []
+    for info in box.get("infos") or []:
         ip_str = info[4][0]
         try:
             ip = ipaddress.ip_address(ip_str)
@@ -309,8 +429,89 @@ def _is_public_url(url: str) -> tuple[bool, str]:
             ip = mapped
         # Block loopback, RFC1918, link-local, CGNAT/Tailscale (100.64.0.0/10), reserved, multicast.
         if not ip.is_global:
-            return False, f"Blocked non-public address ({ip_str})"
-    return True, ""
+            return False, f"Blocked non-public address ({ip_str})", []
+        if ip_str not in ips:
+            ips.append(ip_str)
+    if not ips:
+        return False, "DNS returned no usable public address", []
+    return True, "", ips
+
+
+def _is_public_url(url: str) -> tuple[bool, str]:
+    ok, why, _ips = _resolve_public_ips(url)
+    return ok, why
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host: str, port: Optional[int] = None, timeout: float = 12.0, **kwargs: Any) -> None:
+        self._pinned_ips: List[str] = kwargs.pop("pinned_ips", [])
+        super().__init__(host, port=port, timeout=timeout, **kwargs)
+
+    def connect(self) -> None:
+        if not self._pinned_ips:
+            ok, why, ips = _resolve_public_ips(f"http://{self.host}:{self.port or 80}/")
+            if not ok:
+                raise urllib.error.URLError(why)
+            self._pinned_ips = ips
+        last_err: Optional[OSError] = None
+        for ip_addr in self._pinned_ips:
+            try:
+                self.sock = socket.create_connection((ip_addr, self.port), self.timeout, self.source_address)
+                return
+            except OSError as exc:
+                last_err = exc
+        raise last_err or OSError("Failed to connect to pinned public IP")
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: Optional[int] = None, timeout: float = 12.0, context: Optional[ssl.SSLContext] = None, **kwargs: Any) -> None:
+        self._pinned_ips: List[str] = kwargs.pop("pinned_ips", [])
+        super().__init__(host, port=port, timeout=timeout, context=context, **kwargs)
+
+    def connect(self) -> None:
+        if not self._pinned_ips:
+            ok, why, ips = _resolve_public_ips(f"https://{self.host}:{self.port or 443}/")
+            if not ok:
+                raise urllib.error.URLError(why)
+            self._pinned_ips = ips
+        last_err: Optional[OSError] = None
+        raw_sock: Optional[socket.socket] = None
+        for ip_addr in self._pinned_ips:
+            try:
+                raw_sock = socket.create_connection((ip_addr, self.port), self.timeout, self.source_address)
+                break
+            except OSError as exc:
+                last_err = exc
+        if raw_sock is None:
+            raise last_err or OSError("Failed to connect to pinned public IP")
+        try:
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+        except Exception:
+            raw_sock.close()
+            raise
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req: urllib.request.Request) -> Any:
+        ok, why, ips = _resolve_public_ips(req.full_url)
+        if not ok:
+            raise urllib.error.URLError(why)
+        return self.do_open(lambda host, **kw: _PinnedHTTPConnection(host, pinned_ips=ips, **kw), req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context: Optional[ssl.SSLContext] = None) -> None:
+        super().__init__(context=context)
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        ok, why, ips = _resolve_public_ips(req.full_url)
+        if not ok:
+            raise urllib.error.URLError(why)
+        return self.do_open(
+            lambda host, **kw: _PinnedHTTPSConnection(host, pinned_ips=ips, **kw),
+            req,
+            context=self._context,
+        )
 
 
 class _SafePublicRedirect(urllib.request.HTTPRedirectHandler):
@@ -327,6 +528,16 @@ class _SafePublicRedirect(urllib.request.HTTPRedirectHandler):
         if not ok:
             raise urllib.error.URLError(f"Blocked redirect: {why}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_public_url(req: urllib.request.Request, *, timeout: float = 12.0, max_hops: int = 5) -> Any:
+    """Open an HTTP(S) request pinned to validated public IPs across all redirect hops."""
+    opener = urllib.request.build_opener(
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(context=get_ssl_context()),
+        _SafePublicRedirect(max_hops=max_hops),
+    )
+    return opener.open(req, timeout=timeout)
 
 
 def _fs_drives() -> Dict[str, Any]:
@@ -433,6 +644,7 @@ def _fs_search(req: Dict[str, Any]) -> Dict[str, Any]:
     if not root.exists() or not root.is_dir():
         return {"ok": False, "path": str(root), "error": "Directory not found"}
     pat = str(req.get("pattern") or "").strip().lower()
+    pat_re = re.compile(re.escape(pat).replace(r"\*", ".*").replace(r"\?", ".") + r"\Z", re.I) if pat else None
     min_mb = float(req.get("minSizeMb") or 0.0)
     max_age_days = float(req.get("maxAgeDays") or 0.0)
     lim = max(1, min(80, int(req.get("limit") or 30)))
@@ -455,13 +667,13 @@ def _fs_search(req: Dict[str, Any]) -> Dict[str, Any]:
                         truncated = True
                         break
                     try:
-                        if e.is_symlink():
+                        if scanners.is_reparse_or_symlink(e):
                             continue
                         name_l = e.name.lower()
                         is_dir = e.is_dir(follow_symlinks=False)
                         if is_dir and depth < 6:
                             stack.append((Path(e.path), depth + 1))
-                        if pat and pat not in name_l and not re.match(re.escape(pat).replace(r"\*", ".*").replace(r"\?", "."), name_l):
+                        if pat_re is not None and pat not in name_l and not pat_re.match(name_l):
                             continue
                         st = e.stat(follow_symlinks=False)
                         if min_mb > 0 and (is_dir or st.st_size < min_mb * 1024 * 1024):
@@ -486,21 +698,28 @@ def _fs_search(req: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _fs_read(req: Dict[str, Any]) -> Dict[str, Any]:
-    target = resolve_path(str(req.get("path") or ""))
+    raw_p = str(req.get("path") or "")
+    target = resolve_path(raw_p)
     if not target.exists() or not target.is_file():
         return {"ok": False, "path": str(target), "error": "File not found"}
-    if target.name.lower() in _BLOCKED_SENSITIVE_FILES:
-        return {"ok": False, "path": str(target), "error": "Blocked sensitive config/secret file (use agy_state or connectors_read for masked summaries)"}
+    blocked, why = _is_blocked_sensitive_path(raw_p, target)
+    if blocked:
+        return {"ok": False, "path": str(target), "error": why}
     st = target.stat()
     max_chars = max(200, min(MAX_TEXT_BYTES, int(req.get("maxChars") or 10_000)))
     try:
         with open(target, "rb") as fh:
-            head = fh.read(min(st.st_size, 512_000))
+            probe = fh.read(min(st.st_size, 4096))
     except OSError as exc:
         return {"ok": False, "path": str(target), "error": type(exc).__name__}
-    is_binary = b"\x00" in head[:4096]
+    is_binary = b"\x00" in probe
     mime, _ = mimetypes.guess_type(target.name)
     if is_binary:
+        try:
+            with open(target, "rb") as fh:
+                head = fh.read(min(st.st_size, 512_000))
+        except OSError as exc:
+            return {"ok": False, "path": str(target), "error": type(exc).__name__}
         sha = hashlib.sha256(head).hexdigest()
         return {
             "ok": True,
@@ -511,25 +730,55 @@ def _fs_read(req: Dict[str, Any]) -> Dict[str, Any]:
             "headSha256": sha[:32],
             "note": "Binary file — returned metadata & hash instead of raw bytes.",
         }
-    text = redact_text(_decode_bytes(head), limit=0)
-    lines = text.splitlines()
     start = max(1, int(req.get("startLine") or 1))
-    if not lines or start > len(lines):
+    req_end = int(req.get("endLine")) if req.get("endLine") else (start + 199)
+    req_end = max(start, min(start + 1000, req_end))
+    # Read sequentially so files >512 KB work for arbitrary startLine/endLine; keep small context for redaction.
+    ctx_pad = 12
+    ctx_start = max(1, start - ctx_pad)
+    ctx_end = req_end + ctx_pad
+    buf_lines: List[tuple[int, str]] = []
+    total_lines = 0
+    enc = "utf-16" if probe.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    if enc == "utf-8-sig":
+        try:
+            probe.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            enc = "cp1251"
+    partial_read = False
+    try:
+        with open(target, "r", encoding=enc, errors="replace") as fh:
+            for idx, ln in enumerate(fh, 1):
+                total_lines = idx
+                if ctx_start <= idx <= ctx_end:
+                    buf_lines.append((idx, ln.rstrip("\r\n")))
+                if idx > ctx_end and idx >= 200_000:
+                    partial_read = True
+                    break
+    except OSError as exc:
+        return {"ok": False, "path": str(target), "error": type(exc).__name__}
+    if not buf_lines or start > total_lines:
         sliced = ""
         end = start
     else:
-        end = int(req.get("endLine") or min(len(lines), start + 199))
-        end = max(start, min(len(lines), end))
-        sliced = "\n".join(f"{i}: {lines[i - 1]}" for i in range(start, end + 1))
+        combined = "\n".join(text for _, text in buf_lines)
+        redacted_lines = redact_text(combined, limit=0).splitlines()
+        rel_start = start - buf_lines[0][0]
+        rel_end = min(len(redacted_lines), req_end - buf_lines[0][0] + 1)
+        end = min(total_lines, req_end)
+        sliced = "\n".join(
+            f"{buf_lines[0][0] + i}: {redacted_lines[i]}"
+            for i in range(max(0, rel_start), max(0, rel_end))
+        )
     return {
         "ok": True,
         "path": str(target),
         "binary": False,
         "sizeBytes": st.st_size,
-        "totalLines": len(lines),
+        "totalLines": total_lines,
         "startLine": start,
         "endLine": end,
-        "partialRead": st.st_size > len(head),
+        "partialRead": partial_read,
         "content": sliced[:max_chars] + (f"\n... [truncated {len(sliced) - max_chars} chars]" if len(sliced) > max_chars else ""),
     }
 
@@ -590,22 +839,26 @@ def _reg_search(req: Dict[str, Any]) -> Dict[str, Any]:
     hits: List[Dict[str, str]] = []
     stack: List[tuple[str, int]] = [(subkey, 0)]
     visited = 0
+    truncated = False
     while stack and len(hits) < lim and visited < 3000 and time.monotonic() < deadline:
         cur, depth = stack.pop()
         visited += 1
         try:
             with winreg.OpenKey(factory(), cur, 0, winreg.KEY_READ) as k:
-                if query in cur.lower():
+                leaf = cur.rsplit("\\", 1)[-1]
+                if cur.lower() != subkey.lower() and query in leaf.lower():
                     hits.append({"kind": "key", "path": f"{hive_name}\\{cur}"})
                 if len(hits) >= lim:
+                    truncated = True
                     break
                 vi = 0
                 while vi < 60 and len(hits) < lim:
                     try:
-                        vn, vd, _ = winreg.EnumValue(k, vi)
+                        vn, _, _ = winreg.EnumValue(k, vi)
                         vi += 1
                         if query in (vn or "").lower():
-                            hits.append({"kind": "value", "path": f"{hive_name}\\{cur}", "name": vn})
+                            masked_name = "[REDACTED]" if _SENSITIVE_KEY_NAME_RE.search(vn or "") else vn
+                            hits.append({"kind": "value", "path": f"{hive_name}\\{cur}", "name": masked_name})
                     except OSError:
                         break
                 if depth < 4:
@@ -617,9 +870,13 @@ def _reg_search(req: Dict[str, Any]) -> Dict[str, Any]:
                             stack.append((f"{cur}\\{child}" if cur else child, depth + 1))
                         except OSError:
                             break
+                    if ki >= 120:
+                        truncated = True
         except OSError:
             continue
-    return {"ok": True, "visited": visited, "count": len(hits), "hits": hits}
+    if stack or visited >= 3000 or time.monotonic() >= deadline:
+        truncated = True
+    return {"ok": True, "visited": visited, "count": len(hits), "truncated": truncated, "hits": hits}
 
 
 def _installed_apps(req: Dict[str, Any]) -> Dict[str, Any]:
@@ -627,50 +884,25 @@ def _installed_apps(req: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "error": "Registry unavailable"}
     q = str(req.get("query") or "").strip().lower()
     lim = max(1, min(150, int(req.get("limit") or 60)))
-    roots = [
-        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU"),
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM"),
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM32"),
-    ]
+    include_system = bool(req.get("includeSystem", False))
     rows: List[Dict[str, str]] = []
     seen: set[str] = set()
-    for hive, subkey, scope in roots:
-        try:
-            with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as rk:
-                i = 0
-                while i < 1500:
-                    try:
-                        cname = winreg.EnumKey(rk, i)
-                        i += 1
-                    except OSError:
-                        break
-                    try:
-                        with winreg.OpenKey(rk, cname, 0, winreg.KEY_READ) as ak:
-                            def _gs(nm: str) -> str:
-                                try:
-                                    return str(winreg.QueryValueEx(ak, nm)[0] or "").strip()
-                                except OSError:
-                                    return ""
-                            name = _gs("DisplayName")
-                            if not name:
-                                continue
-                            if q and q not in name.lower() and q not in _gs("Publisher").lower():
-                                continue
-                            sig = f"{scope}:{name.lower()}"
-                            if sig in seen:
-                                continue
-                            seen.add(sig)
-                            rows.append({
-                                "scope": scope,
-                                "name": name[:80],
-                                "version": _gs("DisplayVersion")[:28],
-                                "publisher": _gs("Publisher")[:48],
-                                "installLocation": _gs("InstallLocation")[:120],
-                            })
-                    except OSError:
-                        continue
-        except OSError:
+    for app in scanners.iter_uninstall_apps(include_system=include_system):
+        name = app["name"]
+        publisher = app["publisher"]
+        if q and q not in name.lower() and q not in publisher.lower():
             continue
+        sig = f"{app['scope']}:{name.lower()}"
+        if sig in seen:
+            continue
+        seen.add(sig)
+        rows.append({
+            "scope": app["scope"],
+            "name": name[:80],
+            "version": app["version"][:28],
+            "publisher": publisher[:48],
+            "installLocation": app["installLocation"][:120],
+        })
     rows.sort(key=lambda r: r["name"].lower())
     return {"ok": True, "count": len(rows), "apps": rows[:lim]}
 
@@ -722,11 +954,26 @@ def _windows_list(req: Dict[str, Any]) -> Dict[str, Any]:
     import ctypes
     from ctypes import wintypes
 
-    user32 = ctypes.windll.user32
-    fg = int(user32.GetForegroundWindow())
+    user32 = ctypes.WinDLL("user32")
+    WNDENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.EnumWindows.argtypes = [WNDENUM, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+
+    fg = int(user32.GetForegroundWindow() or 0)
     q = str(req.get("query") or "").strip().lower()
     rows: List[Dict[str, Any]] = []
-    WNDENUM = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
     def _cb(hwnd, _lp):
         if not user32.IsWindowVisible(hwnd):
@@ -780,7 +1027,7 @@ def _git_read(req: Dict[str, Any]) -> Dict[str, Any]:
     if sub not in _GIT_ALLOWED_SUBCOMMANDS:
         return {"ok": False, "error": f"Read-only git_read allows only: {sorted(_GIT_ALLOWED_SUBCOMMANDS)}"}
     lim = max(1, min(50, int(req.get("limit") or 15)))
-    safe_cfg = ["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat"]
+    safe_cfg = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat"]
     if sub == "status":
         args = ["git", *safe_cfg, "status", "-sb"]
     elif sub == "log":
@@ -799,9 +1046,10 @@ def _git_read(req: Dict[str, Any]) -> Dict[str, Any]:
     else:
         args = ["git", *safe_cfg, "remote", "-v"]
     try:
+        git_env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
         p = subprocess.run(
             args, cwd=str(repo_dir), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=10, creationflags=_NO_WIN,
+            encoding="utf-8", errors="replace", timeout=10, creationflags=_NO_WIN, env=git_env,
         )
     except Exception as exc:
         return {"ok": False, "error": f"git failed: {exc}"}
@@ -867,12 +1115,24 @@ def _github_read(req: Dict[str, Any], default_repo: str = "", default_token: str
                     for r in rows
                 ],
             }
+        def _safe_gh_path(raw_path: str) -> Optional[str]:
+            p = str(raw_path or "").strip("/")
+            if not p:
+                return ""
+            if "\\" in p or any(ord(ch) < 32 for ch in p):
+                return None
+            if any(seg in ("", ".", "..") for seg in p.split("/")):
+                return None
+            return p
+
         if endpoint == "tree":
             ref = str(req.get("ref") or "HEAD").strip()
-            path = str(req.get("path") or "").strip("/")
-            api = f"contents/{urllib.parse.quote(path)}" if path else "contents"
+            path = _safe_gh_path(str(req.get("path") or ""))
+            if path is None:
+                return {"ok": False, "error": "Invalid repository path"}
+            api = f"contents/{urllib.parse.quote(path, safe='/')}" if path else "contents"
             if ref:
-                api += f"?ref={urllib.parse.quote(ref)}"
+                api += f"?ref={urllib.parse.quote(ref, safe='')}"
             rows = _get_json(api)
             if isinstance(rows, dict):
                 return {"ok": True, "repo": slug, "entry": {"name": rows.get("name"), "type": rows.get("type"), "size": rows.get("size")}}
@@ -882,11 +1142,11 @@ def _github_read(req: Dict[str, Any], default_repo: str = "", default_token: str
                 "entries": [{"name": r.get("name"), "type": r.get("type"), "size": r.get("size")} for r in rows[:80]],
             }
         if endpoint == "file":
-            path = str(req.get("path") or "").strip("/")
-            if not path:
-                return {"ok": False, "error": "path is required for endpoint='file'"}
+            path = _safe_gh_path(str(req.get("path") or ""))
+            if path is None or not path:
+                return {"ok": False, "error": "Valid path is required for endpoint='file'"}
             ref = str(req.get("ref") or "").strip()
-            api = f"contents/{urllib.parse.quote(path)}" + (f"?ref={urllib.parse.quote(ref)}" if ref else "")
+            api = f"contents/{urllib.parse.quote(path, safe='/')}" + (f"?ref={urllib.parse.quote(ref, safe='')}" if ref else "")
             obj = _get_json(api)
             if obj.get("encoding") == "base64":
                 raw = base64.b64decode(obj.get("content") or "")
@@ -906,12 +1166,9 @@ def _web_read(req: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "url": url, "error": why}
     max_chars = max(200, min(MAX_TEXT_BYTES, int(req.get("maxChars") or 8000)))
     try:
-        r = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-ScoutReader/2.4.4"})
-        opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=get_ssl_context()),
-            _SafePublicRedirect(max_hops=5),
-        )
-        with opener.open(r, timeout=12) as res:
+        r = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-ScoutReader/2.4.5"})
+        with open_public_url(r, timeout=12, max_hops=5) as res:
+            final_url = str(res.geturl() or url)
             ctype = str(res.headers.get("Content-Type") or "").lower()
             raw = res.read(MAX_WEB_BYTES)
         text = _decode_bytes(raw)
@@ -919,15 +1176,23 @@ def _web_read(req: Dict[str, Any]) -> Dict[str, Any]:
             parser = _HTMLTextExtractor()
             parser.feed(text)
             text = parser.get_text()
-        return {"ok": True, "url": url, "contentType": ctype[:80], "content": redact_text(text, limit=max_chars)}
+        return {"ok": True, "url": final_url, "contentType": ctype[:80], "content": redact_text(text, limit=max_chars)}
     except Exception as exc:
         return {"ok": False, "url": url, "error": f"{type(exc).__name__}: {str(exc)[:140]}"}
 
 
+def _strip_sql_literals(sql: str) -> str:
+    return re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "''", sql)
+
+
 def _sqlite_read(req: Dict[str, Any]) -> Dict[str, Any]:
-    db_path = resolve_path(str(req.get("path") or ""))
+    raw_p = str(req.get("path") or "")
+    db_path = resolve_path(raw_p)
     if not db_path.exists() or not db_path.is_file():
         return {"ok": False, "path": str(db_path), "error": "SQLite file not found"}
+    blocked, why = _is_blocked_sensitive_path(raw_p, db_path, block_browser_db=True)
+    if blocked:
+        return {"ok": False, "path": str(db_path), "error": why}
     lim = max(1, min(50, int(req.get("limit") or 20)))
     uri = f"file:{urllib.parse.quote(str(db_path.resolve()).replace(chr(92), '/'))}?mode=ro"
     try:
@@ -939,10 +1204,12 @@ def _sqlite_read(req: Dict[str, Any]) -> Dict[str, Any]:
             sql = str(req.get("sql") or "").strip()
             table = str(req.get("table") or "").strip()
             if sql:
-                if ";" in sql.rstrip(";"):
+                stripped = _strip_sql_literals(sql.rstrip(";"))
+                if ";" in stripped:
                     return {"ok": False, "error": "Multiple SQL statements blocked"}
                 norm = sql.rstrip(";").strip()
-                if not re.match(r"(?i)^(?:select|with|pragma\s+table_info)\b", norm) or _SQL_FORBIDDEN_RE.search(norm):
+                norm_stripped = stripped.strip()
+                if not re.match(r"(?i)^(?:select|with|pragma\s+table_info)\b", norm_stripped) or _SQL_FORBIDDEN_RE.search(norm_stripped):
                     return {"ok": False, "error": "Only read-only SELECT/PRAGMA table_info allowed"}
                 cur.execute(norm)
                 cols = [d[0] for d in (cur.description or [])]
@@ -977,10 +1244,13 @@ def _foreground_window_title() -> str:
     try:
         import ctypes
         from ctypes import wintypes
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.argtypes = []
         user32.GetForegroundWindow.restype = wintypes.HWND
         user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
         user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return ""
@@ -992,6 +1262,69 @@ def _foreground_window_title() -> str:
         return str(buf.value or "").strip()
     except Exception:
         return ""
+
+
+def _ocr_pil_image(img: Any, *, language: str = "auto") -> str:
+    """Run Windows WinRT OCR directly on an already-captured PIL Image (avoids double screen grab)."""
+    if os.name != "nt":
+        return ""
+    from core.power_tools import _ps_lit, _run_ps_json
+
+    fd, tmp_raw = tempfile.mkstemp(prefix="agy_scout_ocr_", suffix=".png")
+    os.close(fd)
+    tmp_path = Path(tmp_raw)
+    try:
+        img.save(str(tmp_path), "PNG")
+        p_lit = _ps_lit(str(tmp_path))
+        lang_lit = _ps_lit((language or "auto").strip())
+        script = f"""
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[void][Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+[void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType=WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+}})[0]
+function Await($op, $type) {{
+    $t = $asTaskGeneric.MakeGenericMethod($type).Invoke($null, @($op))
+    $t.Wait() | Out-Null
+    return $t.Result
+}}
+$stream = $null
+$decoder = $null
+try {{
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync({p_lit})) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $langReq = {lang_lit}
+    $engine = $null
+    if ($langReq -and $langReq -ne 'auto') {{
+        [void][Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($langReq))
+    }}
+    if (-not $engine) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }}
+    if (-not $engine) {{
+        $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+        if ($langs.Count -gt 0) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }}
+    }}
+    if (-not $engine) {{ @{{ ok=$false; text='' }} | ConvertTo-Json -Compress; exit 0 }}
+    $res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+    @{{ ok=$true; text=[string]$res.Text }} | ConvertTo-Json -Compress
+}} finally {{
+    if ($stream) {{ $stream.Dispose() }}
+}}
+"""
+        raw = _run_ps_json(script, timeout=15.0)
+        return str(raw.get("text") or "") if isinstance(raw, dict) and raw.get("ok") else ""
+    except Exception:
+        return ""
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def capture_screen_observation(
@@ -1054,15 +1387,19 @@ def capture_screen_observation(
                 "ts": int(time.time() * 1000),
             }, prev_thumb
 
-    # Run free local Windows OCR (zero tokens)
-    ocr_text = ""
-    try:
-        from core.power_tools import pc_ocr
-        ocr_res = pc_ocr(language=language)
-        if isinstance(ocr_res, dict) and ocr_res.get("ok"):
-            ocr_text = str(ocr_res.get("text") or "")
-    except Exception:
-        ocr_text = ""
+    # Run free local Windows OCR directly on the captured frame (zero tokens, no second grab)
+    ocr_text = _ocr_pil_image(img, language=language)
+
+    # Final TOCTOU check before storing or returning any OCR/screenshot data
+    final_title = _foreground_window_title()
+    if final_title and _SENSITIVE_WINDOW_RE.search(final_title):
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "sensitive_window",
+            "window": "[redacted sensitive window]",
+            "ts": int(time.time() * 1000),
+        }, prev_thumb
 
     clean_ocr = redact_text(ocr_text, limit=1800)
     err_lines: List[str] = []
@@ -1085,10 +1422,16 @@ def capture_screen_observation(
                 frame = img.convert("RGB").resize((1280, nh), Image.BILINEAR)
             else:
                 frame = img.convert("RGB")
-            frame.save(str(out_path), format="JPEG", quality=72, optimize=True)
+            frame.save(str(out_path), format="JPEG", quality=72)
             image_file = out_path.name
-            existing = sorted(screens_dir.glob("screen_*.jpg"), key=lambda p: p.stat().st_mtime)
-            for old in existing[:-max(1, max_saved)]:
+            dated: List[tuple[float, Path]] = []
+            for p in screens_dir.glob("screen_*.jpg"):
+                try:
+                    dated.append((p.stat().st_mtime, p))
+                except OSError:
+                    continue
+            dated.sort(key=lambda item: item[0])
+            for _mt, old in dated[:-max(1, max_saved)]:
                 try:
                     old.unlink()
                 except OSError:
@@ -1141,28 +1484,48 @@ def execute_read_request(
         elif act == "fs_read":
             res = _fs_read(req)
         elif act == "archive_list":
-            from core.extra_tools import archive_helper
-            res = archive_helper("list", archive_path=str(resolve_path(str(req.get("path") or ""))))
+            raw_p = str(req.get("path") or "")
+            target = resolve_path(raw_p)
+            blocked, why = _is_blocked_sensitive_path(raw_p, target)
+            if blocked:
+                res = {"ok": False, "path": str(target), "error": why}
+            else:
+                from core.extra_tools import archive_helper
+                res = _redact_obj(archive_helper("list", archive_path=str(target)))
         elif act == "diff_preview":
-            from core.extra_tools import diff_preview
-            res = diff_preview(
-                str(resolve_path(str(req.get("pathA") or req.get("path_a") or ""))),
-                str(resolve_path(str(req.get("pathB") or req.get("path_b") or ""))),
-                max_lines=int(req.get("maxLines") or 120),
-            )
+            raw_a = str(req.get("pathA") or req.get("path_a") or "")
+            raw_b = str(req.get("pathB") or req.get("path_b") or "")
+            target_a, target_b = resolve_path(raw_a), resolve_path(raw_b)
+            ba, wa = _is_blocked_sensitive_path(raw_a, target_a)
+            bb, wb = _is_blocked_sensitive_path(raw_b, target_b)
+            if ba or bb:
+                res = {"ok": False, "error": wa if ba else wb}
+            else:
+                from core.extra_tools import diff_preview
+                res = _redact_obj(
+                    diff_preview(
+                        str(target_a),
+                        str(target_b),
+                        max_lines=max(10, min(300, int(req.get("maxLines") or 120))),
+                    ),
+                    str_limit=MAX_TEXT_BYTES,
+                )
         elif act == "log_tail":
-            from core.power_tools import log_watch
-            res = log_watch(
-                str(resolve_path(str(req.get("path") or ""))),
-                pattern=str(req.get("filter") or req.get("pattern") or ""),
-                tail_lines=max(5, min(200, int(req.get("lines") or req.get("tailLines") or 60))),
-            )
-            if isinstance(res, dict):
-                for list_k in ("tail", "matches", "lines"):
-                    if isinstance(res.get(list_k), list):
-                        res[list_k] = [redact_text(ln, 400) for ln in res[list_k]]
-                if isinstance(res.get("matchLine"), str):
-                    res["matchLine"] = redact_text(res["matchLine"], 400)
+            raw_p = str(req.get("path") or "")
+            target = resolve_path(raw_p)
+            blocked, why = _is_blocked_sensitive_path(raw_p, target)
+            if blocked:
+                res = {"ok": False, "path": str(target), "error": why}
+            else:
+                from core.power_tools import log_watch
+                res = _redact_obj(
+                    log_watch(
+                        str(target),
+                        pattern=str(req.get("filter") or req.get("pattern") or ""),
+                        tail_lines=max(5, min(200, int(req.get("lines") or req.get("tailLines") or 60))),
+                    ),
+                    str_limit=400,
+                )
         elif act == "reg_read":
             res = _reg_read(req)
         elif act == "reg_search":
@@ -1312,5 +1675,7 @@ def execute_read_request(
 
     if isinstance(res, dict):
         res.setdefault("action", act)
+        if act in ("services", "scheduled_tasks", "win_events", "adb_read", "memory_read", "agy_state"):
+            res = _redact_obj(res, str_limit=4000)
         return res
-    return {"ok": True, "action": act, "result": res}
+    return {"ok": True, "action": act, "result": _redact_obj(res, str_limit=4000)}

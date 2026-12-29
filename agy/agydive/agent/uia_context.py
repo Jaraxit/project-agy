@@ -26,553 +26,56 @@ DEFAULT_QUERY_TIMEOUT_S = 0.35
 DEFAULT_FIRST_QUERY_TIMEOUT_S = 3.0
 DEFAULT_COOLDOWN_S = 6.0
 
-_PS_WORKER = r'''
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-
-$win32Def = @"
-using System;
-using System.Runtime.InteropServices;
-public static class AgyUiaWake {
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessageTimeout(
-        IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam,
-        uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetForegroundWindow();
-}
-"@
-Add-Type -TypeDefinition $win32Def -Language CSharp | Out-Null
-
-$wokenHwnds = @{}
-$mixedVal = [System.Windows.Automation.TextPattern]::MixedAttributeValue
-$epStart  = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
-$epEnd    = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
-$unitChar = [System.Windows.Automation.Text.TextUnit]::Character
-
-function NormRect($rect, [double]$sw, [double]$sh) {
-    if ($rect.IsEmpty -or $sw -le 0 -or $sh -le 0) { return $null }
-    $cx = [int][Math]::Round((($rect.Left + $rect.Width / 2.0) / $sw) * 1000.0)
-    $cy = [int][Math]::Round((($rect.Top  + $rect.Height / 2.0) / $sh) * 1000.0)
-    if ($cx -lt 0 -or $cx -gt 1000 -or $cy -lt 0 -or $cy -gt 1000) { return $null }
-    return @($cx, $cy)
-}
-
-function ColorHex($val) {
-    if ($null -eq $val -or $val -eq $mixedVal) { return $null }
-    try {
-        $c = [int]$val
-        $r = ($c -band 0xFF)
-        $g = (($c -shr 8) -band 0xFF)
-        $b = (($c -shr 16) -band 0xFF)
-        return ("#{0:x2}{1:x2}{2:x2}" -f $r, $g, $b)
-    } catch {
-        return $null
-    }
-}
-
-function CleanText([string]$s, [int]$limit) {
-    if ([string]::IsNullOrEmpty($s)) { return "" }
-    $c = $s -replace "\r\n|\r|\n", "↵"
-    if ($c.Length -gt $limit) { return $c.Substring(0, $limit) }
-    return $c
-}
-
-function Read-Snapshot($req) {
-    $sw = [double]$req.w
-    $sh = [double]$req.h
-    $maxText = [int]$req.maxText
-    $maxRuns = [int]$req.maxRuns
-    $maxToggles = [int]$req.maxToggles
-    $isMinimal = [bool]$req.minimal
-
-    $fg = [AgyUiaWake]::GetForegroundWindow()
-    if ($fg -ne [IntPtr]::Zero -and -not $wokenHwnds.ContainsKey($fg.ToInt64())) {
-        # Polite one-time WM_GETOBJECT wake for Chromium/Electron lazy accessibility
-        $wokenHwnds[$fg.ToInt64()] = $true
-        $dummy = [IntPtr]::Zero
-        [AgyUiaWake]::SendMessageTimeout($fg, 0x003D, [IntPtr]::Zero, [IntPtr](-4), 2, 120, [ref]$dummy) | Out-Null
-    }
-
-    $el = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($null -eq $el) {
-        return @{ ok = $false; reason = "no_focus" }
-    }
-
-    $ctName = $el.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
-    $isPwd = [bool]$el.Current.IsPassword
-    $out = [ordered]@{
-        ok = $true
-        controlType = $ctName
-        name = CleanText ([string]$el.Current.Name) 64
-        automationId = CleanText ([string]$el.Current.AutomationId) 40
-        isPassword = $isPwd
-        rect = NormRect $el.Current.BoundingRectangle $sw $sh
-    }
-
-    $tgObj = $null
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tgObj)) {
-        $out.toggle = ([System.Windows.Automation.TogglePattern]$tgObj).Current.ToggleState.ToString()
-    }
-
-    if (-not $isPwd) {
-        $tpObj = $null
-        if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tpObj)) {
-            $tp = [System.Windows.Automation.TextPattern]$tpObj
-            $doc = $tp.DocumentRange
-            $isReadOnly = $false
-            $roAttr = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
-            if ($roAttr -ne $mixedVal -and $null -ne $roAttr) { $isReadOnly = [bool]$roAttr }
-            $out.readOnly = $isReadOnly
-            # Fast bail on read-only Chromium/Electron Document nodes to prevent huge DOM IPC stalls.
-            if ($ctName -eq "Document" -and $isReadOnly) {
-                return $out
-            }
-            if ($isMinimal) {
-                $docText = [string]$doc.GetText($maxText + 1)
-                if ($docText.Length -gt $maxText) { $docText = $docText.Substring(0, $maxText) }
-                $out.text = $docText
-                return $out
-            }
-            $docText = [string]$doc.GetText($maxText + 1)
-            $truncated = $docText.Length -gt $maxText
-            if ($truncated) { $docText = $docText.Substring(0, $maxText) }
-            $out.text = $docText
-            $out.textTruncated = $truncated
-            $out.textLen = $docText.Length
-
-            # Selection / caret details & formatting attributes (bounded to avoid IPC stalls)
-            $selArr = $tp.GetSelection()
-            if ($selArr -and $selArr.Length -gt 0) {
-                $sel = $selArr[0]
-                $pre = $doc.Clone()
-                $pre.MoveEndpointByRange($epEnd, $sel, $epStart)
-                $selStart = ([string]$pre.GetText($maxText + 1)).Length
-                $selTxt = [string]$sel.GetText(64)
-                $selEnd = $selStart + $selTxt.Length
-
-                $fw = $sel.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
-                $it = $sel.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
-                $fn = $sel.GetAttributeValue([System.Windows.Automation.TextPattern]::FontNameAttribute)
-                $fs = $sel.GetAttributeValue([System.Windows.Automation.TextPattern]::FontSizeAttribute)
-                $fc = ColorHex ($sel.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute))
-
-                $selInfo = [ordered]@{
-                    start = $selStart
-                    end = $selEnd
-                    text = CleanText $selTxt 32
-                }
-                if ($fw -ne $mixedVal -and $null -ne $fw) {
-                    $selInfo.bold = ([int]$fw -ge 600)
-                    $selInfo.weight = [int]$fw
-                } elseif ($fw -eq $mixedVal) {
-                    $selInfo.bold = "mixed"
-                }
-                if ($it -ne $mixedVal -and $null -ne $it) {
-                    $selInfo.italic = [bool]$it
-                } elseif ($it -eq $mixedVal) {
-                    $selInfo.italic = "mixed"
-                }
-                if ($fn -ne $mixedVal -and $null -ne $fn -and [string]$fn -ne "") {
-                    $selInfo.font = CleanText ([string]$fn) 32
-                }
-                if ($fs -ne $mixedVal -and $null -ne $fs) {
-                    try { $selInfo.size = [Math]::Round([double]$fs, 1) } catch {}
-                }
-                if ($null -ne $fc) {
-                    $selInfo.color = $fc
-                }
-                $out.selection = $selInfo
-            }
-
-            # Detect mixed bold/italic across document; step runs only when needed!
-            $docFw = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
-            $docIt = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
-            $docFn = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::FontNameAttribute)
-            $docFs = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::FontSizeAttribute)
-
-            if ($docFw -ne $mixedVal -and $null -ne $docFw) { $out.docBold = ([int]$docFw -ge 600) }
-            if ($docIt -ne $mixedVal -and $null -ne $docIt) { $out.docItalic = [bool]$docIt }
-            if ($docFn -ne $mixedVal -and $null -ne $docFn -and [string]$docFn -ne "") { $out.docFont = CleanText ([string]$docFn) 32 }
-            if ($docFs -ne $mixedVal -and $null -ne $docFs) { try { $out.docSize = [Math]::Round([double]$docFs, 1) } catch {} }
-
-            $shouldWalkRuns = ((-not $isReadOnly) -or $ctName -eq "Edit") -and ($docFw -eq $mixedVal -or $docIt -eq $mixedVal)
-            $walkLimit = [Math]::Min($maxRuns, $docText.Length)
-            if ($shouldWalkRuns -and $walkLimit -gt 0) {
-                $r = $doc.Clone()
-                $r.MoveEndpointByRange($epEnd, $r, $epStart)
-                $runs = @()
-                $curB = $null
-                $curI = $null
-                $curBuf = ""
-                $pos = 0
-                $chunkSize = 8
-                while ($pos -lt $walkLimit) {
-                    $step = [Math]::Min($chunkSize, $walkLimit - $pos)
-                    $chunkRange = $r.Clone()
-                    $moved = $chunkRange.MoveEndpointByUnit($epEnd, $unitChar, $step)
-                    if ($moved -eq 0) { break }
-                    if ($chunkRange.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) {
-                        $chunkRange.MoveEndpointByRange($epEnd, $doc, $epEnd)
-                    }
-                    $cw = $chunkRange.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
-                    $ci = $chunkRange.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
-                    if ($cw -ne $mixedVal -and $ci -ne $mixedVal) {
-                        $seg = [string]$chunkRange.GetText($step + 2)
-                        if ([string]::IsNullOrEmpty($seg)) { break }
-                        $b = $false; if ($null -ne $cw) { $b = ([int]$cw -ge 600) }
-                        $itFlag = $false; if ($null -ne $ci) { $itFlag = [bool]$ci }
-                        if ($null -eq $curB) {
-                            $curB = $b; $curI = $itFlag; $curBuf = $seg
-                        } elseif ($b -eq $curB -and $itFlag -eq $curI) {
-                            $curBuf += $seg
-                        } else {
-                            $runs += @{ t = $curBuf; b = $curB; i = $curI }
-                            $curB = $b; $curI = $itFlag; $curBuf = $seg
-                        }
-                        $pos += $moved
-                        $r.MoveEndpointByRange($epStart, $chunkRange, $epEnd)
-                        $r.MoveEndpointByRange($epEnd, $r, $epStart)
-                        continue
-                    }
-                    # Mixed chunk: subdivide cleanly one character at a time inside this window
-                    $subCount = $step
-                    for ($j = 0; $j -lt $subCount -and $pos -lt $walkLimit; $j++) {
-                        $moved1 = $r.MoveEndpointByUnit($epEnd, $unitChar, 1)
-                        if ($moved1 -eq 0) { $pos = $walkLimit; break }
-                        if ($r.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) { $pos = $walkLimit; break }
-                        $ch = [string]$r.GetText(1)
-                        if ([string]::IsNullOrEmpty($ch)) { $pos = $walkLimit; break }
-                        $cw1 = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
-                        $ci1 = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
-                        $b1 = $false; if ($cw1 -ne $mixedVal -and $null -ne $cw1) { $b1 = ([int]$cw1 -ge 600) }
-                        $it1 = $false; if ($ci1 -ne $mixedVal -and $null -ne $ci1) { $it1 = [bool]$ci1 }
-                        if ($null -eq $curB) {
-                            $curB = $b1; $curI = $it1; $curBuf = $ch
-                        } elseif ($b1 -eq $curB -and $it1 -eq $curI) {
-                            $curBuf += $ch
-                        } else {
-                            $runs += @{ t = $curBuf; b = $curB; i = $curI }
-                            $curB = $b1; $curI = $it1; $curBuf = $ch
-                        }
-                        $pos += 1
-                        $r.MoveEndpointByRange($epStart, $r, $epEnd)
-                    }
-                }
-                if ($curBuf.Length -gt 0) {
-                    $runs += @{ t = $curBuf; b = $curB; i = $curI }
-                }
-                $out.runs = $runs
-            }
-        } else {
-            $vpObj = $null
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpObj)) {
-                $val = [string]([System.Windows.Automation.ValuePattern]$vpObj).Current.Value
-                $out.value = CleanText $val $maxText
-            }
-            if ($isMinimal) { return $out }
-        }
-    }
-
-    if ($isMinimal) { return $out }
-    # Walk up to 2 ancestor containers for nearby toolbar TogglePattern / Checkbox controls
-    if ($maxToggles -gt 0) {
-        $toggles = @()
-        $seen = @{}
-        $tgCond = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true
-        )
-        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-        $node = $el
-        for ($lvl = 0; $lvl -lt 3; $lvl++) {
-            $parent = $walker.GetParent($node)
-            if ($null -eq $parent) { break }
-            # Skip desktop root
-            if ($parent.Current.ClassName -eq '#32769') { break }
-            $found = $parent.FindAll([System.Windows.Automation.TreeScope]::Children, $tgCond)
-            foreach ($f in $found) {
-                $key = ($f.GetRuntimeId() -join '.')
-                if ($seen.ContainsKey($key)) { continue }
-                $seen[$key] = $true
-                $tp2 = $null
-                if ($f.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp2)) {
-                    $st = ([System.Windows.Automation.TogglePattern]$tp2).Current.ToggleState.ToString()
-                    $nm = CleanText ([string]$f.Current.Name) 28
-                    $pos = NormRect $f.Current.BoundingRectangle $sw $sh
-                    if ($nm -ne "" -and $null -ne $pos) {
-                        $toggles += @{ name = $nm; state = $st; x = $pos[0]; y = $pos[1] }
-                        if ($toggles.Count -ge $maxToggles) { break }
-                    }
-                }
-            }
-            if ($toggles.Count -ge $maxToggles) { break }
-            # Also peek one level inside immediate sibling toolbars (e.g. editor wrap -> toolbar -> B/I buttons)
-            $sibs = $parent.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
-            $sibChecked = 0
-            foreach ($sib in $sibs) {
-                if ($sibChecked -ge 6 -or $toggles.Count -ge $maxToggles) { break }
-                $sct = $sib.Current.ControlType.ProgrammaticName
-                if ($sct -eq 'ControlType.ToolBar' -or $sct -eq 'ControlType.Group' -or $sct -eq 'ControlType.Pane') {
-                    $sibChecked++
-                    $inner = $sib.FindAll([System.Windows.Automation.TreeScope]::Children, $tgCond)
-                    foreach ($f in $inner) {
-                        $key = ($f.GetRuntimeId() -join '.')
-                        if ($seen.ContainsKey($key)) { continue }
-                        $seen[$key] = $true
-                        $tp2 = $null
-                        if ($f.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp2)) {
-                            $st = ([System.Windows.Automation.TogglePattern]$tp2).Current.ToggleState.ToString()
-                            $nm = CleanText ([string]$f.Current.Name) 28
-                            $pos = NormRect $f.Current.BoundingRectangle $sw $sh
-                            if ($nm -ne "" -and $null -ne $pos) {
-                                $toggles += @{ name = $nm; state = $st; x = $pos[0]; y = $pos[1] }
-                                if ($toggles.Count -ge $maxToggles) { break }
-                            }
-                        }
-                    }
-                }
-            }
-            if ($toggles.Count -ge $maxToggles) { break }
-            $node = $parent
-        }
-        if ($toggles.Count -gt 0) { $out.toggles = $toggles }
-    }
-
-    # Collect up to 5 compact nearby interactive controls ONLY outside text editors (keeps prompt lean).
-    if ($ctName -ne "Group" -and $ctName -ne "Edit" -and $ctName -ne "Document") {
-        $maxControls = 5
-        $swTimer = [System.Diagnostics.Stopwatch]::StartNew()
-        $controls = @()
-        $seenCtl = @{}
-        $wantTypes = @{
-            "Button" = $true; "Edit" = $true; "ComboBox" = $true;
-            "CheckBox" = $true; "RadioButton" = $true; "TabItem" = $true;
-            "MenuItem" = $true; "Hyperlink" = $true
-        }
-        $walker2 = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-        $rootNode = $null
-        if ($fg -ne [IntPtr]::Zero) {
-            try { $rootNode = [System.Windows.Automation.AutomationElement]::FromHandle($fg) } catch {}
-        }
-        if ($null -eq $rootNode) { $rootNode = $el }
-        $queueCtl = New-Object System.Collections.Generic.Queue[object]
-        $queueCtl.Enqueue($rootNode)
-        $visited = 0
-        while ($queueCtl.Count -gt 0 -and $visited -lt 32 -and $controls.Count -lt $maxControls -and $swTimer.ElapsedMilliseconds -lt 35) {
-            $cur = $queueCtl.Dequeue()
-            $visited++
-            try {
-                if ($cur.Current.IsOffscreen) { continue }
-                $cct = $cur.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
-                if ($wantTypes.ContainsKey($cct)) {
-                    $cname = CleanText ([string]$cur.Current.Name) 22
-                    if ($cname -ne "") {
-                        $cpos = NormRect $cur.Current.BoundingRectangle $sw $sh
-                        if ($null -ne $cpos) {
-                            $ckey = "$cct|$cname|$($cpos[0])|$($cpos[1])"
-                            if (-not $seenCtl.ContainsKey($ckey)) {
-                                $seenCtl[$ckey] = $true
-                                $controls += @{ type = $cct; name = $cname; x = $cpos[0]; y = $cpos[1] }
-                            }
-                        }
-                    }
-                }
-                if ($cct -eq "Document") { continue }
-                $child = $walker2.GetFirstChild($cur)
-                $cadded = 0
-                while ($null -ne $child -and $cadded -lt 10 -and $swTimer.ElapsedMilliseconds -lt 35) {
-                    $queueCtl.Enqueue($child)
-                    $child = $walker2.GetNextSibling($child)
-                    $cadded++
-                }
-            } catch {}
-        }
-        if ($controls.Count -gt 0) { $out.controls = $controls }
-    }
-    return $out
-}
-
-function Find-ElementByText($req) {
-    $q = ([string]$req.query).Trim().ToLowerInvariant()
-    if ($q -eq "") { return @{ ok = $false; found = $false; reason = "empty_query" } }
-    $sw = [double]$req.w
-    $sh = [double]$req.h
-    $fg = [AgyUiaWake]::GetForegroundWindow()
-    if ($fg -ne [IntPtr]::Zero -and -not $wokenHwnds.ContainsKey($fg.ToInt64())) {
-        $wokenHwnds[$fg.ToInt64()] = $true
-        $dummy = [IntPtr]::Zero
-        [AgyUiaWake]::SendMessageTimeout($fg, 0x003D, [IntPtr]::Zero, [IntPtr](-4), 2, 120, [ref]$dummy) | Out-Null
-    }
-    $root = $null
-    if ($fg -ne [IntPtr]::Zero) {
-        try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($fg) } catch {}
-    }
-    if ($null -eq $root) { $root = [System.Windows.Automation.AutomationElement]::FocusedElement }
-    if ($null -eq $root) { return @{ ok = $true; found = $false } }
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $queue = New-Object System.Collections.Generic.Queue[object]
-    $queue.Enqueue($root)
-    $swTimer = [System.Diagnostics.Stopwatch]::StartNew()
-    $visited = 0
-    $best = $null
-    while ($queue.Count -gt 0 -and $visited -lt 140 -and $swTimer.ElapsedMilliseconds -lt 180) {
-        $cur = $queue.Dequeue()
-        $visited++
-        try {
-            if ($cur.Current.IsOffscreen -or $cur.Current.IsPassword) { continue }
-            $nm = [string]$cur.Current.Name
-            if ($nm -ne "" -and $nm.ToLowerInvariant().Contains($q)) {
-                $rect = $cur.Current.BoundingRectangle
-                if (-not $rect.IsEmpty -and $rect.Width -gt 2 -and $rect.Height -gt 2) {
-                    $cx = [int][Math]::Round($rect.Left + $rect.Width / 2.0)
-                    $cy = [int][Math]::Round($rect.Top + $rect.Height / 2.0)
-                    $cct = $cur.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
-                    $isInteractive = @("Button","Hyperlink","MenuItem","TabItem","ListItem","CheckBox","RadioButton","Edit","ComboBox") -contains $cct
-                    $hit = @{ ok = $true; found = $true; source = "uia"; name = (CleanText $nm 48); controlType = $cct; px = $cx; py = $cy; nx = [int][Math]::Round($cx * 1000.0 / [Math]::Max(1.0, $sw)); ny = [int][Math]::Round($cy * 1000.0 / [Math]::Max(1.0, $sh)) }
-                    if ($isInteractive -or $nm.Trim().ToLowerInvariant() -eq $q) { return $hit }
-                    if ($null -eq $best) { $best = $hit }
-                }
-            }
-            $child = $walker.GetFirstChild($cur)
-            $cadded = 0
-            while ($null -ne $child -and $cadded -lt 25 -and $swTimer.ElapsedMilliseconds -lt 180) {
-                $queue.Enqueue($child)
-                $child = $walker.GetNextSibling($child)
-                $cadded++
-            }
-        } catch {}
-    }
-    if ($null -ne $best) { return $best }
-    return @{ ok = $true; found = $false; visited = $visited }
-}
-
-$script:ocrEngine = $null
-$script:ocrAsTask = $null
-function Ensure-Ocr {
-    if ($null -ne $script:ocrEngine) { return $true }
-    try {
-        Add-Type -AssemblyName System.Runtime.WindowsRuntime
-        [void][Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
-        [void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-        [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType=WindowsRuntime]
-        $script:ocrAsTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-        })[0]
-        $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-        if (-not $eng) {
-            $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
-            if ($langs.Count -gt 0) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }
-        }
-        $script:ocrEngine = $eng
-        return ($null -ne $script:ocrEngine)
-    } catch { return $false }
-}
-function Await-Ocr($op, $type) {
-    $t = $script:ocrAsTask.MakeGenericMethod($type).Invoke($null, @($op))
-    $t.Wait() | Out-Null
-    return $t.Result
-}
-function Ocr-FindText($req) {
-    $q = ([string]$req.query).Trim().ToLowerInvariant()
-    $path = [string]$req.path
-    $ox = [int]$req.ox
-    $oy = [int]$req.oy
-    $sw = [double]$req.w
-    $sh = [double]$req.h
-    if ($q -eq "" -or $path -eq "") { return @{ ok = $false; found = $false; error = "bad_args" } }
-    if (-not (Ensure-Ocr)) { return @{ ok = $false; found = $false; error = "ocr_unavailable" } }
-    $stream = $null
-    try {
-        $file = Await-Ocr ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
-        $stream = Await-Ocr ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-        $decoder = Await-Ocr ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-        $bmp = Await-Ocr ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-        $res = Await-Ocr ($script:ocrEngine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-        $qWords = @($q -split '\s+' | Where-Object { $_ -ne "" })
-        foreach ($ln in $res.Lines) {
-            $lt = [string]$ln.Text
-            $ll = $lt.ToLowerInvariant()
-            if ($ll.Contains($q)) {
-                $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
-                $words = @($ln.Words)
-                # Narrow bounding box to matching word slice when line has extra text.
-                $matchedWords = @()
-                if ($words.Count -gt 0 -and $qWords.Count -gt 0) {
-                    for ($i = 0; $i -le ($words.Count - $qWords.Count); $i++) {
-                        $sliceText = (($words[$i..($i + $qWords.Count - 1)] | ForEach-Object { $_.Text }) -join ' ').ToLowerInvariant()
-                        if ($sliceText.Contains($q)) {
-                            $matchedWords = $words[$i..($i + $qWords.Count - 1)]
-                            break
-                        }
-                    }
-                }
-                $useWords = if ($matchedWords.Count -gt 0) { $matchedWords } else { $words }
-                foreach ($w in $useWords) {
-                    $b = $w.BoundingRect
-                    if ($b.X -lt $minX) { $minX = $b.X }
-                    if ($b.Y -lt $minY) { $minY = $b.Y }
-                    if (($b.X + $b.Width) -gt $maxX) { $maxX = $b.X + $b.Width }
-                    if (($b.Y + $b.Height) -gt $maxY) { $maxY = $b.Y + $b.Height }
-                }
-                if ($maxX -gt $minX -and $maxY -gt $minY) {
-                    $cx = [int][Math]::Round((($minX + $maxX) / 2.0) + $ox)
-                    $cy = [int][Math]::Round((($minY + $maxY) / 2.0) + $oy)
-                    return @{ ok = $true; found = $true; source = "ocr"; name = (CleanText $lt 48); px = $cx; py = $cy; nx = [int][Math]::Round($cx * 1000.0 / [Math]::Max(1.0, $sw)); ny = [int][Math]::Round($cy * 1000.0 / [Math]::Max(1.0, $sh)) }
-                }
-            }
-        }
-        return @{ ok = $true; found = $false; source = "ocr" }
-    } catch {
-        return @{ ok = $false; found = $false; error = ($_.Exception.Message -replace "\r|\n", " ") }
-    } finally {
-        if ($stream) { $stream.Dispose() }
-    }
-}
-
-[Console]::Out.WriteLine('{"ready":true}')
-[Console]::Out.Flush()
-
-while ($null -ne ($line = [Console]::In.ReadLine())) {
-    $line = $line.Trim()
-    if ($line -eq "") { continue }
-    $reqId = $null
-    try {
-        $req = $line | ConvertFrom-Json
-        $reqId = $req.id
-        if ($req.cmd -eq "quit") { break }
-        if ($req.cmd -eq "find_element") {
-            $res = Find-ElementByText $req
-        } elseif ($req.cmd -eq "ocr_find") {
-            $res = Ocr-FindText $req
-        } else {
-            $res = Read-Snapshot $req
-        }
-        if ($null -ne $reqId) { $res.id = $reqId }
-        [Console]::Out.WriteLine(($res | ConvertTo-Json -Compress -Depth 6))
-    } catch {
-        $msg = ($_.Exception.Message -replace "\r|\n", " ")
-        $err = @{ ok = $false; error = $msg }
-        if ($null -ne $reqId) { $err.id = $reqId }
-        [Console]::Out.WriteLine(($err | ConvertTo-Json -Compress))
-    }
-    [Console]::Out.Flush()
-}
-'''
+_WORKER_SCRIPT_PATH = Path(__file__).resolve().parent / "_uia_worker.ps1"
 
 
-def _collapse_runs(runs: list[dict[str, Any]], *, max_chars: int = 300) -> str:
-    """Format UIA bold/italic character runs into compact annotated markup."""
+def _collapse_runs(
+    runs: list[dict[str, Any]],
+    *,
+    max_chars: int = 300,
+    sel_start: int | None = None,
+    sel_end: int | None = None,
+) -> str:
+    """Format UIA bold/italic character runs into compact annotated markup with optional caret/selection."""
     parts: list[str] = []
     total = 0
+    u16_pos = 0
+    has_sel = isinstance(sel_start, int) and isinstance(sel_end, int) and sel_start >= 0 and sel_end >= sel_start
+
+    def _inject_markers(raw_seg: str, start_u16: int) -> str:
+        if not has_sel or not raw_seg:
+            return raw_seg.replace("\r", "").replace("\n", "↵")
+        assert sel_start is not None and sel_end is not None
+        seg_u16 = len(raw_seg.encode("utf-16-le", errors="surrogatepass")) // 2
+        end_u16 = start_u16 + seg_u16
+        out_chars: list[str] = []
+        cur = start_u16
+        for ch in raw_seg:
+            ch_u16 = len(ch.encode("utf-16-le", errors="surrogatepass")) // 2
+            if sel_start == sel_end:
+                if cur == sel_start:
+                    out_chars.append("⎸")
+            else:
+                if cur == sel_start:
+                    out_chars.append("«")
+                if cur == sel_end:
+                    out_chars.append("»")
+            if ch != "\r":
+                out_chars.append("↵" if ch == "\n" else ch)
+            cur += ch_u16
+        if sel_start < sel_end and end_u16 == sel_end:
+            out_chars.append("»")
+        return "".join(out_chars)
+
     for run in runs:
         raw = str(run.get("t") or "")
         if not raw:
             continue
         is_b = bool(run.get("b"))
         is_i = bool(run.get("i"))
-        safe = raw.replace("\r", "").replace("\n", "↵")
+        seg_u16 = len(raw.encode("utf-16-le", errors="surrogatepass")) // 2
+        safe = _inject_markers(raw, u16_pos)
+        u16_pos += seg_u16
         if is_b and is_i:
             chunk = f"[BI]{safe}[/BI]"
         elif is_b:
@@ -588,6 +91,8 @@ def _collapse_runs(runs: list[dict[str, Any]], *, max_chars: int = 300) -> str:
             break
         parts.append(chunk)
         total += len(chunk)
+    if has_sel and sel_start == sel_end and sel_start == u16_pos and total < max_chars:
+        parts.append("⎸")
     return "".join(parts)
 
 
@@ -611,8 +116,15 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
         lines.append("[UIA] " + " | ".join(head_bits))
 
     if not snap.get("isPassword"):
+        sel_obj = snap.get("selection")
+        sel_s = sel_obj.get("start") if (isinstance(sel_obj, dict) and isinstance(sel_obj.get("start"), int)) else None
+        sel_e = sel_obj.get("end") if (isinstance(sel_obj, dict) and isinstance(sel_obj.get("end"), int)) else None
         runs = snap.get("runs")
-        markup = _collapse_runs(runs, max_chars=360) if (isinstance(runs, list) and runs) else ""
+        markup = (
+            _collapse_runs(runs, max_chars=360, sel_start=sel_s, sel_end=sel_e)
+            if (isinstance(runs, list) and runs)
+            else ""
+        )
         if "text" in snap:
             txt = str(snap.get("text") or "").replace("\r", "").replace("\n", "↵")
             suffix = "…" if snap.get("textTruncated") else ""
@@ -625,18 +137,17 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
             if snap.get("docFont"):
                 doc_attrs.append(str(snap["docFont"]))
             if snap.get("docSize") is not None:
-                doc_attrs.append(f"{snap['docSize']}px")
+                doc_attrs.append(f"{snap['docSize']}pt")
             attr_str = f" ({', '.join(doc_attrs)})" if doc_attrs else ""
             if markup:
                 lines.append(f"[UIA] Текст с разметкой({tlen}{suffix}){attr_str}: {markup}")
             else:
-                sel_obj = snap.get("selection")
-                if isinstance(sel_obj, dict) and isinstance(sel_obj.get("start"), int) and isinstance(sel_obj.get("end"), int):
+                if isinstance(sel_obj, dict) and sel_s is not None and sel_e is not None:
                     raw = str(snap.get("text") or "").encode("utf-16-le", errors="surrogatepass")
-                    def offset(n):
-                        return len(raw[:max(0,n)*2].decode("utf-16-le", errors="ignore").replace("\r",""))
-                    s0, s1 = offset(sel_obj["start"]), offset(sel_obj["end"])
-                    if sel_obj["start"]*2 > len(raw):
+                    def offset(n: int) -> int:
+                        return len(raw[:max(0, n) * 2].decode("utf-16-le", errors="ignore").replace("\r", ""))
+                    s0, s1 = offset(sel_s), offset(sel_e)
+                    if sel_s * 2 > len(raw):
                         marked = txt
                     elif s0 == s1:
                         marked = f"{txt[:s0]}⎸{txt[s0:]}"
@@ -737,6 +248,7 @@ class UiaContextReader:
         self._req_seq = 0
         self._timeout_streak = 0
         self._cooldown_until = 0.0
+        self._ocr_tmp_path: Path | None = None
 
     def start(self) -> bool:
         """Start the persistent PowerShell UIA worker if enabled."""
@@ -751,16 +263,29 @@ class UiaContextReader:
 
     def _spawn_locked(self) -> bool:
         self._ready = False
+        self._first_query_done = False
         while not self._out_q.empty():
             try:
                 self._out_q.get_nowait()
             except queue.Empty:
                 break
+        if not _WORKER_SCRIPT_PATH.is_file():
+            return False
         ps_exe = "powershell.exe"
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             self._proc = subprocess.Popen(
-                [ps_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", _PS_WORKER],
+                [
+                    ps_exe,
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-STA",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(_WORKER_SCRIPT_PATH),
+                ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -856,7 +381,6 @@ class UiaContextReader:
                 if not self._first_query_done
                 else (self.query_timeout_s if timeout_s is None else float(timeout_s))
             )
-            self._first_query_done = True
             deadline = time.monotonic() + eff_timeout
             while True:
                 remain = deadline - time.monotonic()
@@ -889,17 +413,28 @@ class UiaContextReader:
                 resp_id = data.get("id")
                 if resp_id is not None and resp_id != req_id:
                     continue
+                self._first_query_done = True
                 self._timeout_streak = 0
                 self._cooldown_until = 0.0
                 return data
 
-    def snapshot(self, screen_width: int, screen_height: int, *, minimal: bool = False) -> dict[str, Any] | None:
+    def snapshot(
+        self,
+        screen_width: int,
+        screen_height: int,
+        *,
+        minimal: bool = False,
+        origin_left: int = 0,
+        origin_top: int = 0,
+    ) -> dict[str, Any] | None:
         """Query focused element text, formatting runs, toggle states, and nearby controls."""
         return self._send_cmd(
             {
                 "cmd": "snap",
                 "w": int(max(1, screen_width)),
                 "h": int(max(1, screen_height)),
+                "ox": int(origin_left),
+                "oy": int(origin_top),
                 "maxText": self.max_text_chars,
                 "maxRuns": 0 if minimal else self.max_runs_chars,
                 "maxToggles": 0 if minimal else self.max_toggles,
@@ -912,6 +447,9 @@ class UiaContextReader:
         query: str,
         screen_width: int,
         screen_height: int,
+        *,
+        origin_left: int = 0,
+        origin_top: int = 0,
     ) -> dict[str, Any] | None:
         """Locate a visible UI element matching `query` via warm bounded UIA scan."""
         q = (query or "").strip()
@@ -923,11 +461,22 @@ class UiaContextReader:
                 "query": q,
                 "w": int(max(1, screen_width)),
                 "h": int(max(1, screen_height)),
+                "ox": int(origin_left),
+                "oy": int(origin_top),
             },
             timeout_s=0.45,
             bypass_cooldown=True,
         )
         return res if (isinstance(res, dict) and res.get("ok") and res.get("found")) else None
+
+    def _get_ocr_tmp_path(self) -> Path:
+        import tempfile
+
+        if self._ocr_tmp_path is None:
+            fd, tmp_raw = tempfile.mkstemp(prefix="agydive_ocr_", suffix=".png")
+            os.close(fd)
+            self._ocr_tmp_path = Path(tmp_raw)
+        return self._ocr_tmp_path
 
     def ocr_find_text(
         self,
@@ -936,28 +485,29 @@ class UiaContextReader:
         screen_height: int,
         *,
         region: tuple[int, int, int, int] | None = None,
+        origin_left: int = 0,
+        origin_top: int = 0,
     ) -> dict[str, Any] | None:
         """Locate visible screen text via warm cached Windows WinRT OCR (zero LLM tokens)."""
         q = (query or "").strip()
         if not q or not self.enabled or self._stopped:
             return None
-        import tempfile
         try:
             from PIL import ImageGrab
         except Exception:
             return None
-        bbox = None
-        ox, oy = 0, 0
         if region is not None and len(region) == 4:
             x0, y0, x1, y1 = [int(v) for v in region]
-            if x1 > x0 and y1 > y0:
-                bbox = (x0, y0, x1, y1)
-                ox, oy = x0, y0
-        fd, tmp_raw = tempfile.mkstemp(prefix="agydive_ocr_", suffix=".png")
-        os.close(fd)
-        tmp_path = Path(tmp_raw)
+            if x1 <= x0 or y1 <= y0:
+                return None
+            bbox = (x0, y0, x1, y1)
+            ox, oy = x0, y0
+        else:
+            bbox = (int(origin_left), int(origin_top), int(origin_left) + int(max(1, screen_width)), int(origin_top) + int(max(1, screen_height)))
+            ox, oy = int(origin_left), int(origin_top)
         try:
-            ImageGrab.grab(bbox=bbox, all_screens=False).save(str(tmp_path), "PNG")
+            tmp_path = self._get_ocr_tmp_path()
+            ImageGrab.grab(bbox=bbox, all_screens=True).save(str(tmp_path), "PNG")
             res = self._send_cmd(
                 {
                     "cmd": "ocr_find",
@@ -965,6 +515,8 @@ class UiaContextReader:
                     "path": str(tmp_path),
                     "ox": ox,
                     "oy": oy,
+                    "scrLeft": int(origin_left),
+                    "scrTop": int(origin_top),
                     "w": int(max(1, screen_width)),
                     "h": int(max(1, screen_height)),
                 },
@@ -974,11 +526,6 @@ class UiaContextReader:
             return res if (isinstance(res, dict) and res.get("ok") and res.get("found")) else None
         except Exception:
             return None
-        finally:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except Exception:
-                pass
 
     def find_text_target(
         self,
@@ -987,20 +534,37 @@ class UiaContextReader:
         screen_height: int,
         *,
         region: tuple[int, int, int, int] | None = None,
+        origin_left: int = 0,
+        origin_top: int = 0,
     ) -> dict[str, Any] | None:
         """Find text on screen via fast UIA first, falling back to warm WinRT OCR (optionally cropped)."""
-        hit = self.find_element_center(query, screen_width, screen_height)
+        hit = self.find_element_center(
+            query, screen_width, screen_height, origin_left=origin_left, origin_top=origin_top
+        )
         if hit is not None:
             return hit
-        return self.ocr_find_text(query, screen_width, screen_height, region=region)
+        return self.ocr_find_text(
+            query, screen_width, screen_height, region=region, origin_left=origin_left, origin_top=origin_top
+        )
 
-    def snapshot_text(self, screen_width: int, screen_height: int) -> str:
+    def snapshot_text(
+        self,
+        screen_width: int,
+        screen_height: int,
+        *,
+        origin_left: int = 0,
+        origin_top: int = 0,
+    ) -> str:
         """Return compact formatted `[UIA]` prompt block, or '' if unavailable."""
-        return format_uia_snapshot(self.snapshot(screen_width, screen_height))
+        return format_uia_snapshot(
+            self.snapshot(screen_width, screen_height, origin_left=origin_left, origin_top=origin_top)
+        )
 
     def _kill_locked(self) -> None:
         proc = self._proc
+        reader = self._reader_thread
         self._proc = None
+        self._reader_thread = None
         self._ready = False
         if proc is not None:
             try:
@@ -1009,6 +573,15 @@ class UiaContextReader:
                     proc.wait(timeout=1.0)
             except Exception:
                 pass
+            for s_name in ("stdin", "stdout", "stderr"):
+                stream = getattr(proc, s_name, None)
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+        if reader is not None and reader is not threading.current_thread() and reader.is_alive():
+            reader.join(timeout=0.5)
 
     def stop(self) -> None:
         """Terminate the background PowerShell UIA worker cleanly."""
@@ -1023,3 +596,10 @@ class UiaContextReader:
                 except Exception:
                     pass
             self._kill_locked()
+            tmp = self._ocr_tmp_path
+            self._ocr_tmp_path = None
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass

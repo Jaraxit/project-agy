@@ -9,11 +9,15 @@ on:
 jobs:
   python-check:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - name: Compile-check unified Project AGY sources
         run: |
           python -m compileall -q agy
@@ -22,6 +26,11 @@ jobs:
         run: |
           $env:PYTHONPATH = "agy"
           python -c "from core.config import ProjectAgyConfig; c = ProjectAgyConfig(); c.apply_edition_profile('agystorm'); assert c.edition == 'agystorm'; assert c.disableXhigh is True; assert c.fallbackModel == ''; assert c.lowSpec is True; assert c.cpuOnly is True; assert c.sttEngine == 'gigaam'; assert c.ttsProvider == 'local_piper'; assert c.voiceName == 'ru_RU-irina-medium'; print('OK: agystorm edition profile verified')"
+      - name: Run stdlib-only Python unit test suites
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "agy"
+          python -m unittest agydive.agent.test_agent nevada.test_nevada
       - name: Secret hygiene check
         shell: pwsh
         run: |
@@ -32,7 +41,55 @@ jobs:
               exit 1
             }
           }
-          Write-Host "OK: no forbidden files present"
+          python -c "
+          import re, subprocess, sys
+          pats = [
+              re.compile(r'AIza[0-9A-Za-z_\-]{35}'),
+              re.compile(r'ghp_[0-9A-Za-z]{36}'),
+              re.compile(r'github_pat_[0-9A-Za-z_]{22,}'),
+              re.compile(r'sk-[0-9A-Za-z]{20,}'),
+              re.compile(r'AKIA[0-9A-Z]{16}'),
+          ]
+          files = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
+          hits = []
+          for f in files:
+              if f == '.github/workflows/ci.yml' or f.endswith(('.png', '.jpg', '.jpeg', '.gif', '.ico', '.wav', '.mp3', '.woff2', '.webp')):
+                  continue
+              try:
+                  txt = open(f, 'r', encoding='utf-8', errors='ignore').read()
+              except OSError:
+                  continue
+              for p in pats:
+                  if p.search(txt):
+                      hits.append((f, p.pattern))
+          if hits:
+              print('Potential secrets found:', hits, file=sys.stderr)
+              sys.exit(1)
+          print('OK: no forbidden files or secret patterns found')
+          "
+
+  js-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax-check JS and MJS sources
+        run: |
+          set -e
+          for dir in agy-console agy/bridge/public agy/integrations/gemini-web/plugins/tailscale-bridge/bin; do
+            find "$dir" -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n1 node --check
+          done
+          echo "OK: all JS/MJS files passed node --check"
+
+  rust-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cargo check Gemini Web daemon
+        working-directory: agy/integrations/gemini-web
+        run: cargo check --locked
 
   android-build:
     runs-on: ubuntu-latest

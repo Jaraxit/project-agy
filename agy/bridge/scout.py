@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import logging
 import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -24,12 +26,11 @@ from .scout_reader import (
     READ_ACTIONS_PROMPT_SPEC,
     capture_screen_observation,
     execute_read_request,
+    redact_text,
 )
 from .storage import _atomic_write_json, _read_json, make_id
 
 LOG = logging.getLogger(__name__)
-SCAN_SECONDS = 300
-SUGGEST_SECONDS = 1800
 MAX_AUDIT_LOG = 300
 MAX_PENDING_DELEGATIONS = 5
 MAX_DELEGATIONS_HISTORY = 30
@@ -90,13 +91,29 @@ def normalize_level(raw, default="medium") -> str:
     return val if val in ("low", "medium", "high") else default
 
 
+_EXCERPT_SECRET_RE = re.compile(
+    r"(?i)парол|секрет|токен|\b(?:token|secret|password|passwd|api[_ -]?key|bearer|private[_ ]?key)\b"
+    r"|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-|ant-)?)[A-Za-z0-9_-]{12,}"
+)
+
+
 def excerpt(value, limit=180):
     text = " ".join(str(value).split())
-    if re.search(r"(?i)парол|секрет|токен|\b(?:token|secret|password|api[_ -]?key|bearer|private key)\b|[A-Za-z0-9_=-]{32,}", text):
+    if _EXCERPT_SECRET_RE.search(text):
         return "[redacted]"
-    text = re.sub(r"(?i)\b(?:gh[pousr]_|github_pat_|sk-)[\w-]+|(?:bearer|password|token|api[_-]?key)\s*[:= ]\s*\S+",
-                  "[redacted]", text)
-    return text[:limit]
+    return redact_text(text, limit=limit)
+
+
+def _extract_json_object(raw: str) -> str:
+    text = str(raw or "").strip()
+    m = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", text, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        return text[start : end + 1]
+    return text
 
 
 def _issue_summary(row):
@@ -120,13 +137,27 @@ def github_snapshot(repo, token, watched=()):
         else:
             result["issuesAndPRs"] = [_issue_summary(row) for row in rows]
     known = {row[1] for row in result["issuesAndPRs"]}
-    for number in sorted(set(watched) - known)[:8]:
-        req = urllib.request.Request(f"https://api.github.com/repos/{slug}/issues/{int(number)}", headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=8, context=ssl_ctx) as res:
-                result["issuesAndPRs"].append(_issue_summary(json.loads(res.read(2_000_000))))
-        except (OSError, ValueError):
-            result.setdefault("unavailable", []).append(number)
+    missing = sorted(set(watched) - known)[:8]
+    if missing:
+        deadline = time.monotonic() + 12.0
+
+        def _fetch_one(num: int):
+            remaining = max(1.0, min(6.0, deadline - time.monotonic()))
+            if time.monotonic() >= deadline:
+                return num, None
+            req = urllib.request.Request(f"https://api.github.com/repos/{slug}/issues/{int(num)}", headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=remaining, context=ssl_ctx) as res:
+                    return num, _issue_summary(json.loads(res.read(2_000_000)))
+            except (OSError, ValueError):
+                return num, None
+
+        with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+            for num, summary in pool.map(_fetch_one, missing):
+                if summary is not None:
+                    result["issuesAndPRs"].append(summary)
+                else:
+                    result.setdefault("unavailable", []).append(num)
     return result
 
 
@@ -145,6 +176,7 @@ class AgyScout:
         agy_state_fn=None,
         clipboard_get_fn=None,
         clipboard_history_store=None,
+        memory_store=None,
     ):
         self.path = data_dir / "scout.json"
         self.config, self.activity = config, activity
@@ -188,9 +220,10 @@ class AgyScout:
         if not isinstance(self.connector_digest, list):
             self.connector_digest = self.state["connectorDigest"] = []
         self.connectors = ConnectorStore(data_dir / "scout_connectors.json")
-        self.memory = SharedMemoryStore(data_dir / "shared_memory.json")
+        self.memory = memory_store if memory_store is not None else SharedMemoryStore(data_dir / "shared_memory.json")
         self._delegate_tasks: set[asyncio.Task] = set()
         self._step_lock = asyncio.Lock()
+        self._save_lock = threading.Lock()
         self.wake = asyncio.Event()
         self.worker = self.job = None
         self.current = self.model = ""
@@ -254,12 +287,26 @@ class AgyScout:
                     except Exception:
                         LOG.debug("AgyScout on_message_update failed", exc_info=True)
 
-    def save(self):
+    def _prepare_save_state(self):
         self.state["lastScan"] = self.last_scan
         self.state["lastPcScan"] = self.last_pc_scan
         self.state["lastNewsScan"] = self.last_news_scan
         self.state["lastScreenScan"] = self.last_screen_scan
-        _atomic_write_json(self.path, self.state)
+        return self.state
+
+    def save(self):
+        with self._save_lock:
+            snap = json.loads(json.dumps(self._prepare_save_state(), ensure_ascii=False))
+            _atomic_write_json(self.path, snap, compact=True)
+
+    async def _save_async(self):
+        snap = json.loads(json.dumps(self._prepare_save_state(), ensure_ascii=False))
+
+        def _write() -> None:
+            with self._save_lock:
+                _atomic_write_json(self.path, snap, compact=True)
+
+        await asyncio.to_thread(_write)
 
     def _safe_text(self, value, limit=240):
         return excerpt(value, limit)
@@ -280,7 +327,7 @@ class AgyScout:
         if len(self.audit_log) > MAX_AUDIT_LOG:
             del self.audit_log[:-MAX_AUDIT_LOG]
         if persist:
-            self.save()
+            await self._save_async()
         if self.on_log is not None:
             try:
                 res = self.on_log(entry)
@@ -333,6 +380,8 @@ class AgyScout:
         self.next_pc_scan = 0
         self.next_news_scan = 0
         self.next_conn_scan = 0
+        if self.config().get("screenshotsEnabled", False):
+            self.next_screen_scan = 0
         self.wake.set()
 
     def _activity_level(self) -> str:
@@ -438,23 +487,25 @@ class AgyScout:
                 t.cancel()
             await asyncio.gather(*self._delegate_tasks, return_exceptions=True)
             self._delegate_tasks.clear()
-        self.history.clear()
-        self.queue.clear()
-        self.tasks.clear()
-        self.audit_log.clear()
-        self.delegations.clear()
-        self.topics.clear()
-        self.news_digest.clear()
-        self.connector_digest.clear()
-        self.pc_snapshot.clear()
-        self.inspections.clear()
-        self._wipe_screens()
-        for stale_k in ("digest", "suggestion", "suggestedAt", "analyzedAt", "highAt", "lastTopicProposalAt", "dismissedTopicNames"):
-            self.state.pop(stale_k, None)
-        self.github.clear()
-        self.last_scan = self.last_pc_scan = self.last_news_scan = self.last_screen_scan = 0
-        self.next_scan = self.next_pc_scan = self.next_news_scan = self.next_conn_scan = self.next_screen_scan = 0
-        self.save()
+        async with self._step_lock:
+            self.history.clear()
+            self.queue.clear()
+            self.tasks.clear()
+            self.audit_log.clear()
+            self.delegations.clear()
+            self.topics.clear()
+            self.news_digest.clear()
+            self.connector_digest.clear()
+            self.pc_snapshot.clear()
+            self.inspections.clear()
+            self._wipe_screens()
+            for stale_k in ("digest", "suggestion", "suggestedAt", "analyzedAt", "highAt", "lastTopicProposalAt", "dismissedTopicNames"):
+                self.state.pop(stale_k, None)
+            self.github.clear()
+            self.github_status = "…"
+            self.last_scan = self.last_pc_scan = self.last_news_scan = self.last_screen_scan = 0
+            self.next_scan = self.next_pc_scan = self.next_news_scan = self.next_conn_scan = self.next_screen_scan = 0
+            await self._save_async()
         await self.publish(self.status())
 
     async def message(self, text, *, user=False, voice=False, urgent=False, action=None, notify=True):
@@ -514,11 +565,12 @@ class AgyScout:
                 f"Polled {len(digest)} connectors ({elapsed_ms} ms): {new_total} new items",
                 detail=summary[:360],
                 status="warn" if any(g["status"] != "ok" for g in digest) else "ok",
+                persist=False,
             )
         except Exception as exc:
-            await self.record_log("error", f"Connector poll failed: {type(exc).__name__}", detail=str(exc)[:180], status="error")
+            await self.record_log("error", f"Connector poll failed: {type(exc).__name__}", detail=str(exc)[:180], status="error", persist=False)
         self.next_conn_scan = int(time.time()) + interval
-        self.save()
+        await self._save_async()
         await self.publish(self.status())
 
     async def propose_delegation(self, title: str, prompt: str, *, reason: str = "", source: str = "scout") -> dict | None:
@@ -560,14 +612,15 @@ class AgyScout:
         if len(self.delegations) > MAX_DELEGATIONS_HISTORY:
             pending = [d for d in self.delegations if d.get("status") in ("pending", "running")]
             resolved = [d for d in self.delegations if d.get("status") not in ("pending", "running")]
-            self.delegations[:] = pending + resolved[-(MAX_DELEGATIONS_HISTORY - len(pending)):]
-        self.save()
+            keep = max(0, MAX_DELEGATIONS_HISTORY - len(pending))
+            self.delegations[:] = pending + (resolved[-keep:] if keep else [])
         await self.record_log(
             "delegate",
             f"Proposed Antigravity task (awaiting approval): {clean_title}",
             detail=clean_reason or clean_prompt[:240],
             target=rec["id"],
             status="pending",
+            persist=False,
         )
         notice = (
             f"Permission required to delegate to Antigravity [{rec['id']}]: {clean_title}"
@@ -617,6 +670,7 @@ class AgyScout:
             detail=rec["prompt"][:240],
             target=rec["id"],
             status="running",
+            persist=False,
         )
         await self.publish(self.status())
 
@@ -642,7 +696,15 @@ class AgyScout:
             rec["status"] = "done" if ok else "error"
             rec["updatedAt"] = int(time.time() * 1000)
             rec["result"] = self._safe_text(res_text, 600)
-            self.save()
+            rec["resultDelivered"] = False
+            rec["lastResultPayload"] = {
+                "delegationId": rec["id"],
+                "title": rec["title"],
+                "originalTask": rec["prompt"][:1200],
+                "ok": ok,
+                "antigravityResponse": res_text[:3500],
+            }
+            await self._save_async()
             await self._update_action_messages("delegation", rec["id"], rec["status"])
             await self.record_log(
                 "delegate",
@@ -650,20 +712,15 @@ class AgyScout:
                 detail=res_text[:320],
                 target=rec["id"],
                 status="ok" if ok else "error",
+                persist=False,
             )
             await self.publish(self.status())
             # Route Antigravity's response back to AgyScout so Scout decides what to do next
-            await self.step(
-                rec["id"],
-                "delegation_result",
-                {
-                    "delegationId": rec["id"],
-                    "title": rec["title"],
-                    "originalTask": rec["prompt"][:1200],
-                    "ok": ok,
-                    "antigravityResponse": res_text[:3500],
-                },
-            )
+            payload = rec.get("lastResultPayload")
+            await self.step(rec["id"], "delegation_result", payload)
+            rec["resultDelivered"] = True
+            rec.pop("lastResultPayload", None)
+            await self._save_async()
 
         task = asyncio.create_task(_exec(), name=f"scout-delegate-{rec['id']}")
         self._delegate_tasks.add(task)
@@ -709,6 +766,7 @@ class AgyScout:
                 "skip",
                 f"Skipped topic proposal (cooldown/limit): {clean_name}",
                 status="info",
+                persist=False,
             )
             return None
         now_ms = int(time.time() * 1000)
@@ -733,6 +791,7 @@ class AgyScout:
             detail=clean_reason or clean_query,
             target=rec["id"],
             status="pending",
+            persist=False,
         )
         en = self.config()["lang"] == "en"
         notice = (
@@ -761,8 +820,12 @@ class AgyScout:
         if not clean_name or clean_name == "[redacted]":
             return None
         norm = clean_name.lower()
+        qnorm = clean_query.lower()
+        dismissed = self.state.get("dismissedTopicNames")
+        if isinstance(dismissed, list):
+            self.state["dismissedTopicNames"] = [x for x in dismissed if str(x).lower() not in (norm, qnorm)]
         for t in self.topics:
-            if str(t.get("name") or "").lower() == norm:
+            if str(t.get("name") or "").lower() == norm or str(t.get("query") or "").lower() == qnorm:
                 return (await self.set_topic_status(t["id"], "approved", by="user")).get("topic")
         if len(self.topics) >= MAX_TOPICS:
             return None
@@ -781,8 +844,8 @@ class AgyScout:
         }
         self.topics.append(rec)
         self.next_news_scan = 0
-        self.save()
-        await self.record_log("news", f"User subscribed to topic: {clean_name}", target=rec["id"], status="ok")
+        await self._save_async()
+        await self.record_log("news", f"User subscribed to topic: {clean_name}", target=rec["id"], status="ok", persist=False)
         self.wake.set()
         await self.publish(self.status())
         return rec
@@ -852,6 +915,7 @@ class AgyScout:
             f"Rejected by {rec['decidedBy']}: {rec['title']}",
             target=rec["id"],
             status="info",
+            persist=False,
         )
         await self.publish(self.status())
         return {"ok": True, "status": "rejected", "delegation": dict(rec)}
@@ -980,9 +1044,8 @@ class AgyScout:
 
         watched = []
         for task in self.tasks.values():
-            number = re.search(r"#(\d{1,10})\b", task["goal"])
-            if number:
-                watched.append(int(number[1]))
+            for num_str in re.findall(r"#(\d{1,10})\b", task["goal"]):
+                watched.append(int(num_str))
         t0 = time.monotonic()
         try:
             self.github = await asyncio.to_thread(github_snapshot, repo, cfg["token"], watched)
@@ -1003,6 +1066,7 @@ class AgyScout:
                 detail=detail,
                 target=repo,
                 status="ok",
+                persist=False,
             )
         except urllib.error.HTTPError as error:
             self.github_status = f"HTTP {error.code}"
@@ -1017,6 +1081,7 @@ class AgyScout:
                 detail=hint,
                 target=repo,
                 status="error",
+                persist=False,
             )
         except Exception as error:
             self.github_status = type(error).__name__
@@ -1026,6 +1091,7 @@ class AgyScout:
                 detail=str(error)[:200],
                 target=repo,
                 status="error",
+                persist=False,
             )
         self.last_scan = int(time.time())
         if cfg["repo"] != self.config()["repo"]:
@@ -1033,7 +1099,7 @@ class AgyScout:
             self.next_scan = 0
         else:
             self.next_scan = self.last_scan + scan_interval
-        self.save()
+        await self._save_async()
         await self.publish(self.status())
 
     async def scan_pc(self):
@@ -1066,6 +1132,7 @@ class AgyScout:
                 f"PC health scan ({elapsed_ms} ms): CPU {sys_h.get('cpuPercent', '?')}%, RAM {sys_h.get('ramPercent', '?')}%",
                 detail=(disk_str + (" | Alerts: " + "; ".join(alerts) if alerts else "")),
                 status="warn" if alerts else "ok",
+                persist=False,
             )
             hotspots = stor.get("hotspots") or []
             large = stor.get("largeFiles") or []
@@ -1079,6 +1146,7 @@ class AgyScout:
                     f"Storage scan: ~{reclaim_mb} MB cache/temp candidates, {len(large)} large files",
                     detail=top_str,
                     status="warn" if reclaim_mb >= 2048 or len(large) >= 3 else "ok",
+                    persist=False,
                 )
             orphans = reg.get("orphanedUninstall") or []
             broken = reg.get("brokenStartup") or []
@@ -1093,12 +1161,13 @@ class AgyScout:
                     f"Registry & startup audit (read-only): {len(orphans)} orphaned entries, {len(broken)} broken startup",
                     detail=" | ".join(det_parts),
                     status="warn" if (orphans or broken) else "ok",
+                    persist=False,
                 )
         except Exception as exc:
             self.last_pc_scan = int(time.time())
             self.next_pc_scan = self.last_pc_scan + self._monitoring_profile()["pcScanSeconds"]
-            await self.record_log("error", f"PC scan failed: {type(exc).__name__}", detail=str(exc)[:180], status="error")
-        self.save()
+            await self.record_log("error", f"PC scan failed: {type(exc).__name__}", detail=str(exc)[:180], status="error", persist=False)
+        await self._save_async()
         await self.publish(self.status())
 
     async def scan_news(self):
@@ -1122,12 +1191,13 @@ class AgyScout:
             for group in feeds:
                 tid = group.get("topicId")
                 rec = self._find_topic(tid)
-                seen = set((rec or {}).get("lastSeenIds") or [])
+                seen_list = list((rec or {}).get("lastSeenIds") or [])
+                seen = set(seen_list)
                 items = group.get("items") or []
                 new_items = [it for it in items if it["id"] not in seen]
                 if rec is not None:
                     rec["lastCheckedAt"] = int(time.time() * 1000)
-                    rec["lastSeenIds"] = (list(seen) + [it["id"] for it in new_items])[-60:]
+                    rec["lastSeenIds"] = (seen_list + [it["id"] for it in new_items])[-60:]
                 new_total += len(new_items)
                 if new_items or items:
                     fresh_digest.append({
@@ -1148,12 +1218,13 @@ class AgyScout:
                 f"Checked {len(approved)} approved topics ({elapsed_ms} ms): {new_total} new headlines",
                 detail=titles[:360],
                 status="ok",
+                persist=False,
             )
         except Exception as exc:
-            await self.record_log("error", f"Topic feed scan failed: {type(exc).__name__}", detail=str(exc)[:180], status="error")
+            await self.record_log("error", f"Topic feed scan failed: {type(exc).__name__}", detail=str(exc)[:180], status="error", persist=False)
         self.last_news_scan = int(time.time())
         self.next_news_scan = self.last_news_scan + interval
-        self.save()
+        await self._save_async()
         await self.publish(self.status())
 
     def context(self):
@@ -1289,6 +1360,7 @@ class AgyScout:
             target=str(cfg.get("repo") or ""),
             model=primary,
             status="info",
+            persist=False,
         )
         for model in (primary, deep):
             self.model = model
@@ -1317,7 +1389,7 @@ class AgyScout:
                     status="error",
                 )
                 raise RuntimeError("Model did not finish")
-            raw = result.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+            raw = _extract_json_object(result.text)
             try:
                 answer = json.loads(raw)
             except ValueError:
@@ -1344,6 +1416,7 @@ class AgyScout:
                 detail=f"hasMessage={bool(answer.get('message'))} done={answer.get('done')} delegate={bool(answer.get('delegateProposal'))}",
                 model=model,
                 status="ok",
+                persist=False,
             )
             return answer
 
@@ -1423,22 +1496,24 @@ class AgyScout:
                     self.inspections[target_hint.lower()] = res
                     if len(self.inspections) > 10:
                         self.inspections.pop(next(iter(self.inspections)), None)
-                detail_hint = f"{elapsed_ms} ms"
+                detail_parts = [f"{elapsed_ms} ms"]
                 if isinstance(res, dict):
                     if not ok and res.get("error"):
-                        detail_hint += f" | {res['error']}"
+                        detail_parts.append(str(res["error"]))
                     elif isinstance(res.get("subfolders"), list):
-                        detail_hint += " | " + ", ".join(f"{s['name']} {s['sizeGb']}GB" for s in res["subfolders"][:4])
+                        detail_parts.append(", ".join(f"{s['name']} {s['sizeGb']}GB" for s in res["subfolders"][:4]))
                     elif "count" in res:
-                        detail_hint += f" | count={res['count']}"
+                        detail_parts.append(f"count={res['count']}")
                     elif "totalLines" in res:
-                        detail_hint += f" | lines {res.get('startLine')}-{res.get('endLine')}/{res['totalLines']}"
+                        detail_parts.append(f"lines {res.get('startLine')}-{res.get('endLine')}/{res['totalLines']}")
+                detail_hint = " | ".join(detail_parts)
                 await self.record_log(
                     "read",
                     f"Read {act_name}" + (f": {target_hint}" if target_hint else ""),
                     detail=detail_hint[:320],
                     target=target_hint[:120],
                     status="ok" if ok else "warn",
+                    persist=False,
                 )
                 read_results.append(res)
             if read_results and rev == self.revision:
@@ -1507,6 +1582,7 @@ class AgyScout:
                     detail=task["progress"][:200],
                     target=key,
                     status="ok",
+                    persist=False,
                 )
                 if text == task.get("last"):
                     text = ""
@@ -1535,10 +1611,10 @@ class AgyScout:
                 await self.record_log("skip", "Scan produced no new suggestion", status="info")
                 text = ""
         if text:
-            await self.record_log("reply", f"Sent {eff_mode} message to user", detail=text[:200], target=key, status="ok")
+            await self.record_log("reply", f"Sent {eff_mode} message to user", detail=text[:200], target=key, status="ok", persist=False)
             await self.message(text)
         else:
-            self.save()
+            await self._save_async()
 
         # Check optional permission-gated delegation proposal (NEVER auto-executed!)
         prop = (answer or {}).get("delegateProposal")
@@ -1631,13 +1707,14 @@ class AgyScout:
                     detail=(f"errors={err_cnt}: " + "; ".join(obs["errorLines"][:2]) if err_cnt else f"diff={obs.get('diff')} ocr={len(obs.get('ocr',''))}ch file={obs.get('imageFile')}"),
                     target=obs.get("imageFile", ""),
                     status="warn" if err_cnt else "ok",
+                    persist=False,
                 )
             else:
-                await self.record_log("error", f"Screenshot failed: {obs.get('error','unknown')}", status="error")
+                await self.record_log("error", f"Screenshot failed: {obs.get('error','unknown')}", status="error", persist=False)
         except Exception as exc:
-            await self.record_log("error", f"Screenshot loop error: {type(exc).__name__}", status="error")
+            await self.record_log("error", f"Screenshot loop error: {type(exc).__name__}", status="error", persist=False)
         self.next_screen_scan = int(time.time()) + interval
-        self.save()
+        await self._save_async()
         await self.publish(self.status())
 
     async def run(self):
@@ -1669,7 +1746,16 @@ class AgyScout:
                         return
                 now = time.time()
                 due = sorted((t["due"], k) for k, t in self.tasks.items())
-                if self.queue:
+                undelivered = next(
+                    (d for d in self.delegations if d.get("resultDelivered") is False and isinstance(d.get("lastResultPayload"), dict)),
+                    None,
+                )
+                if undelivered is not None:
+                    await self.step(undelivered["id"], "delegation_result", undelivered["lastResultPayload"])
+                    undelivered["resultDelivered"] = True
+                    undelivered.pop("lastResultPayload", None)
+                    await self._save_async()
+                elif self.queue:
                     await self.step("chat", "chat", self.queue[0])
                 elif due and due[0][0] <= now:
                     key = due[0][1]
@@ -1681,10 +1767,36 @@ class AgyScout:
                         ctx["activity"] or ctx["github"] or self.pc_snapshot
                         or ctx["recentNewsUpdates"] or ctx["connectors"] or ctx["screenObservations"]
                     )
-                    digest = hashlib.sha256(json.dumps(ctx, sort_keys=True, ensure_ascii=False).encode("utf-8", errors="ignore")).hexdigest()
+                    # Hash only semantically stable fields — exclude volatile cpu/ram telemetry and timestamps.
+                    stable_ctx = {
+                        "activity": ctx["activity"],
+                        "github": ctx["github"],
+                        "githubStatus": ctx["githubStatus"],
+                        "screenErrors": [
+                            {"window": o.get("window", ""), "hasError": bool(o.get("hasError")), "errorLines": o.get("errorLines") or []}
+                            for o in (ctx.get("screenObservations") or [])
+                            if o.get("hasError")
+                        ],
+                        "connectors": [
+                            {"type": c.get("type"), "name": c.get("name"), "status": c.get("status"), "items": c.get("items")}
+                            for c in (ctx.get("connectors") or [])
+                        ],
+                        "recentNewsUpdates": [
+                            {"topic": g.get("topic"), "items": g.get("items")}
+                            for g in (ctx.get("recentNewsUpdates") or [])
+                        ],
+                        "topics": ctx.get("topics"),
+                        "diskAlerts": (ctx.get("system") or {}).get("alerts") or [],
+                        "orphanedRegistryCount": len((ctx.get("registry") or {}).get("orphanedUninstall") or []),
+                        "brokenStartupCount": len((ctx.get("registry") or {}).get("brokenStartup") or []),
+                    }
+                    digest = hashlib.sha256(json.dumps(stable_ctx, sort_keys=True, ensure_ascii=False).encode("utf-8", errors="ignore")).hexdigest()
                     if has_signal and digest != self.state.get("digest"):
+                        prev_rev = self.revision
                         self.state["digest"] = digest
                         await self.step("scan", "scan", "Scout the user's active projects, GitHub activity, AGY work, screenObservations (if enabled), connectors, approved news, and real errors for genuinely useful insights or things worth catching early. Stay silent if nothing meaningful changed, and do NOT act like a disk cleaner or stats monitor (ignore routine temp/cache/Downloads/RAM/CPU/registry clutter unless critically broken or explicitly asked).")
+                        if prev_rev != self.revision:
+                            self.state.pop("digest", None)
                     else:
                         await self.idle(due)
                 else:
@@ -1698,7 +1810,7 @@ class AgyScout:
         deadlines = [self.next_scan, self.next_pc_scan, self.next_news_scan, self.next_conn_scan, self.next_screen_scan]
         if due:
             deadlines.append(due[0][0])
-        deadline = min(d for d in deadlines if d)
+        deadline = min((d for d in deadlines if d), default=time.time() + 10.0)
         try:
             await asyncio.wait_for(self.wake.wait(), timeout=max(0.1, deadline - time.time()))
         except asyncio.TimeoutError:

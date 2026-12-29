@@ -1,31 +1,55 @@
 @echo off
 chcp 65001 >nul
-setlocal
+setlocal EnableDelayedExpansion
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
 
 set "PYEXE="
 for %%V in (Python315 Python314 Python313 Python312) do (
-    if exist "%LOCALAPPDATA%\Programs\Python\%%V\python.exe" (
-        set "PYEXE=%LOCALAPPDATA%\Programs\Python\%%V\python.exe"
-        goto :found
+    if not defined PYEXE if exist "%LOCALAPPDATA%\Programs\Python\%%V\python.exe" set "PYEXE=%LOCALAPPDATA%\Programs\Python\%%V\python.exe"
+    if not defined PYEXE if exist "%ProgramFiles%\%%V\python.exe" set "PYEXE=%ProgramFiles%\%%V\python.exe"
+)
+if not defined PYEXE (
+    for /f "delims=" %%I in ('where python 2^>nul') do (
+        echo %%I | findstr /i "WindowsApps" >nul
+        if errorlevel 1 if not defined PYEXE set "PYEXE=%%I"
     )
 )
-for /f "delims=" %%I in ('where python 2^>nul') do (
-    set "PYEXE=%%I"
-    goto :found
+if not defined PYEXE (
+    for /f "delims=" %%I in ('where py 2^>nul') do (
+        if not defined PYEXE set "PYEXE=%%I"
+    )
 )
-:found
+if not defined PYEXE exit /b 1
 if not exist "%PYEXE%" exit /b 1
 
+set /a "CRASHES=0"
+set /a "DELAY=5"
+set /a "MAX_CRASHES=10"
+set "LOGFILE=data\logs\watchdog.log"
+
 :loop
-"%PYEXE%" "%~dp0project_agy.py" %*
+if /i "%PYEXE:~-6%"=="py.exe" (
+    "%PYEXE%" -3 "%~dp0project_agy.py" %*
+) else (
+    "%PYEXE%" "%~dp0project_agy.py" %*
+)
 set "RC=%ERRORLEVEL%"
 rem Exit cleanly on code 0 (normal shutdown or mutex already running)
 if "%RC%"=="0" exit /b 0
-rem Brief backoff before restarting after unexpected crash
+set /a "CRASHES+=1"
 if not exist "data\logs" mkdir "data\logs"
-echo [%date% %time%] Project AGY crashed (code %RC%), restarting in 5s...>>"data\logs\watchdog.log"
-timeout /t 5 /nobreak >nul
+rem Rotate watchdog.log once it exceeds ~1 MB
+if exist "%LOGFILE%" (
+    for %%F in ("%LOGFILE%") do if %%~zF GTR 1048576 move /y "%LOGFILE%" "%LOGFILE%.old" >nul 2>&1
+)
+if !CRASHES! GEQ !MAX_CRASHES! (
+    echo [%date% %time%] Project AGY crashed !CRASHES! times ^(last code %RC%^), stopping watchdog.>>"%LOGFILE%"
+    exit /b %RC%
+)
+echo [%date% %time%] Project AGY crashed ^(code %RC%, attempt !CRASHES!/!MAX_CRASHES!^), restarting in !DELAY!s...>>"%LOGFILE%"
+timeout /t !DELAY! /nobreak >nul
+set /a "DELAY=DELAY*2"
+if !DELAY! GTR 60 set /a "DELAY=60"
 goto :loop

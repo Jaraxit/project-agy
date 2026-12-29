@@ -4,6 +4,32 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.5] - 2026-12-29
+
+**Release Date:** 2026-12-29 · **AgyPhone:** `2.4.0` (`versionCode = 27`, R8-minified **`13.67 MB → 1.95 MB`**)
+
+### English
+- Closed **all 12 `CRITICAL` defects** and the majority of **619 audit findings** across Bridge/Scout, Core/MCP/Launchers, AgyDive Agent/Engine/Overlay, Nevada, Voice, Android, AgyConsole, Gemini-Web, and CI (`127` files changed, `+13,191 / −6,542`):
+  - **CRITICAL #1–#4 (`agydive/agent`):** atomic steering queue + `finally` drain, bounded off-reader action worker (`maxsize=64`), guarded `parser.flush()`, `CLICK_TEXT`/`SCROLL_TO` in `SafetyGate.is_risky_context_verb`.
+  - **CRITICAL #5–#6 (`agydive/engine`):** thread-local balanced `CoInitializeEx`, `UserOverrideGuard` `_lifecycle_lock` + `_stop_event`.
+  - **CRITICAL #7–#8 (`core`, `mcp`):** PS 5.1 curly single-quote escaping (`\u2018/\u2019/\u201a/\u201b`) in `_ps_lit()` and UAC `_ps_quote()`.
+  - **CRITICAL #9–#10 (`nevada`):** `dataclasses.replace` on frozen `DelegationResult`, raw-tail `-Command` in `powershell_shim.cs` (recompiled `powershell.exe`, `8704 B`).
+  - **CRITICAL #11–#12 (`voice`):** `register_input_stream_active(+1/-1)` wired in `MicStreamer`, `if co_inited: pythoncom.CoUninitialize()`.
+- **AgyConsole live-load perf & scroll-pin fix:** CSS `order` replacing DOM `insertBefore` reorder, `↓` resume-tail button, `{ passive: true }` + `suppressScrollUntil`, zero forced reflows, one-shot highlighting, burst backlog flush (`60`/`1500`), diffed `#bg-tasks-bar`, GPU `scaleX` spark bar, CSS `contain: layout style paint`, adaptive `300 ms` poll.
+- **Android R8 slimming & hardening:** `isMinifyEnabled = true` + `isShrinkResources = true` (**`13.67 MB → 1.95 MB`**), runtime `CleartextPolicy`, removed silent debug signing fallback, fixed 6 `!!` & 38 empty catches.
+- **AgyDive engine/overlay/timelapse perf:** DXGI secondary-monitor skip & black-frame backoff, `BytesIO` reuse, bucketed `CreateDIBSection`, binary-search text truncation, single-decode streaming timelapse, `high_res_timer(1)` only when animating, `INFINITE` idle wait, `AUDCLNT_S_NO_SINGLE_PROCESS` (`0x0889000D`) `hr < 0` fix, `dsl.py` trailing junk strip preserving `ctrl+,`/`ctrl+;`/`ctrl++`.
+- **Verification:** `212/212` Python tests OK (`43` agent, `37` core, `39` nevada, `23` bridge, `20` scout, `30` engine, `20` overlay), `14/14` `node --check`, `cargo check --locked` OK, Android `BUILD SUCCESSFUL (52/52)`, `SECRET_SCAN_CLEAN`.
+- **Benchmark smoke (`SkydiveBenchmark.html`):** `18/30` (`highestRuleNumber = 26`, `495.93 s`, `0` errors, `17.0 s` MP4); caught `Hist:` echo on `step=13` and Rule 26 `ctrl+b` loop as next optimization target.
+
+### Русский
+- Закрыты **все 12 `CRITICAL`** и основная масса из **619 находок аудита** в 8 подсистемах (`127` файлов, `+13 191 / −6 542`).
+- **AgyConsole:** 7-точечный фикс лагов и залипания прокрутки сверху при 6–12 агентах (`order` вместо `insertBefore`, кнопка `↓`, 0 reflow, одноразовая подсветка, авто-сброс очереди, diffed `#bg-tasks-bar`, GPU `scaleX`, CSS `contain`, адаптивный опрос `300 ms`).
+- **Android:** R8 + shrinkResources (**`13.67 MB → 1.95 MB`**), `CleartextPolicy`, убрана подпись debug-ключом по умолчанию, 0 `!!`, 38 логов вместо пустых `catch`.
+- **AgyDive / Core / Bridge / Nevada / Voice / Gemini-Web:** все 12 CRITICAL, SSRF/XML/DNS, `fsync`/digest, lock-free I/O, `0x0889000D` HRESULT, DXGI/DIB/BytesIO/timelapse оптимизации, `dsl.py` (`ctrl+b}` fix), перекомпилированный `powershell.exe`.
+- **Проверки:** `212/212` Python тестов, `14/14` `node --check`, `cargo check --locked` OK, Android `BUILD SUCCESSFUL (52/52)`, `SECRET_SCAN_CLEAN`. Живой smoke `SkydiveBenchmark.html`: `18/30` (`0` ошибок, зафиксировано эхо `Hist:` и цикл `ctrl+b` на `Rule 26`).
+
+---
+
 ## [2.4.4] - 2026-12-29
 
 **Release Date:** 2026-12-29 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)

@@ -58,10 +58,23 @@ def _load_wav_pcm16(path: Path, gain: float = 1.0) -> tuple[bytes, int] | None:
         return None
     try:
         with wave.open(str(path), "rb") as wf:
-            sr = wf.getframerate()
+            sr = int(wf.getframerate() or SAMPLE_RATE)
+            nch = int(wf.getnchannels() or 1)
+            sw = int(wf.getsampwidth() or 2)
             raw = wf.readframes(wf.getnframes())
-        if not raw:
+        if not raw or sw != 2:
             return None
+        if nch > 1:
+            src_mc = array("h")
+            src_mc.frombytes(raw)
+            mono = array(
+                "h",
+                (
+                    int(round(sum(src_mc[i:i + nch]) / nch))
+                    for i in range(0, len(src_mc) - nch + 1, nch)
+                ),
+            )
+            raw = mono.tobytes()
         eff_gain = max(0.0, min(2.0, float(gain)))
         if abs(eff_gain - 1.0) > 1e-3:
             src = array("h")
@@ -153,7 +166,7 @@ class ChimePlayer:
         self._play_fn = play_fn
         self._lock = threading.Lock()
         self._play_lock = threading.Lock()
-        self._cache: dict[str, bytes] = {}
+        self._cache: dict[str, tuple[bytes, int]] = {}
         self._logger = get_logger("chimes")
 
     def set_silent(self, silent: bool) -> None:
@@ -162,14 +175,22 @@ class ChimePlayer:
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
 
-    def get_pcm(self, name: str) -> bytes:
+    def get_pcm_with_rate(self, name: str) -> tuple[bytes, int]:
         key = str(name).strip().lower()
         with self._lock:
-            pcm = self._cache.get(key)
-            if pcm is None:
-                pcm = synthesize_cue_pcm16(key, SAMPLE_RATE, gain=self.gain)
-                self._cache[key] = pcm
-            return pcm
+            cached = self._cache.get(key)
+            if cached is None:
+                if key == "restart":
+                    wav_res = _load_wav_pcm16(_RESTART_WAV_PATH, gain=self.gain)
+                    if wav_res is not None:
+                        cached = wav_res
+                if cached is None:
+                    cached = (synthesize_cue_pcm16(key, SAMPLE_RATE, gain=self.gain), SAMPLE_RATE)
+                self._cache[key] = cached
+            return cached
+
+    def get_pcm(self, name: str) -> bytes:
+        return self.get_pcm_with_rate(name)[0]
 
     def _default_play(self, pcm: bytes, sample_rate: int) -> None:
         try:
@@ -244,12 +265,12 @@ class ChimePlayer:
             self._logger.warning("Unknown chime cue requested: %s", name)
             return False
 
-        pcm = self.get_pcm(key)
+        pcm, sr = self.get_pcm_with_rate(key)
         fn = self._play_fn or self._default_play
 
         def _run() -> None:
             try:
-                fn(pcm, SAMPLE_RATE)
+                fn(pcm, sr)
             except Exception as exc:
                 self._logger.warning("Chime playback error for %s: %s", key, exc)
 

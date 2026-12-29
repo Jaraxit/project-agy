@@ -11,16 +11,26 @@ Fixes from AgyPhone v1 audit:
 from __future__ import annotations
 
 import asyncio
+import codecs
+from collections import deque
 import json
+import logging
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+LOG = logging.getLogger(__name__)
+_AGY_PATH_CACHE: dict[str, tuple[float, str]] = {}
+_AGY_MODELS_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
+_CACHE_TTL_S = 30.0
+_MAX_STDERR_BYTES = 64 * 1024
+_MAX_WINDOWS_PROMPT_CHARS = 28_000
+
 STEP_LABELS_RU: dict[str, str] = {
-    "user_input": "Получил запрос...",
     "planner_response": "Думаю...",
     "agent_response": "Отвечаю...",
     "run_command": "Выполняю команду на ПК...",
@@ -114,22 +124,34 @@ def _kill_process_tree_async(pid: int) -> None:
 
 
 def detect_agy_path(configured: str = "") -> str:
-    if configured and Path(configured).exists():
-        return configured
-    candidate = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
-    if candidate.exists():
-        return str(candidate)
-    import shutil
+    key = str(configured or "")
+    now = time.monotonic()
+    cached = _AGY_PATH_CACHE.get(key)
+    if cached and now - cached[0] < _CACHE_TTL_S:
+        return cached[1]
+    if key and Path(key).exists():
+        resolved = key
+    else:
+        candidate = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+        if candidate.exists():
+            resolved = str(candidate)
+        else:
+            import shutil
 
-    found = shutil.which("agy")
-    if found:
-        return found
-    return configured or "agy"
+            found = shutil.which("agy")
+            resolved = found if found else (key or "agy")
+    _AGY_PATH_CACHE[key] = (now, resolved)
+    return resolved
 
 
 def list_agy_models(configured: str = "") -> list[dict[str, str]]:
-    """Use the installed CLI's exact IDs for both ACP and --model."""
-    result = subprocess.run([detect_agy_path(configured), "models"], capture_output=True,
+    """Use the installed CLI's exact IDs for both ACP and --model (TTL-cached)."""
+    key = str(configured or "")
+    now = time.monotonic()
+    cached = _AGY_MODELS_CACHE.get(key)
+    if cached and now - cached[0] < _CACHE_TTL_S:
+        return [dict(m) for m in cached[1]]
+    result = subprocess.run([detect_agy_path(key), "models"], capture_output=True,
                             timeout=15, encoding="utf-8", errors="replace", check=True,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     models = []
@@ -141,7 +163,8 @@ def list_agy_models(configured: str = "") -> list[dict[str, str]]:
         models.append({"id": ident, "name": re.sub(r"\s*\((none|low|medium|high|xhigh|max)\)$",
                                                   "", label, flags=re.I) if match else label,
                        "effort": match[1] if match else ""})
-    return models
+    _AGY_MODELS_CACHE[key] = (now, models)
+    return [dict(m) for m in models]
 
 
 def build_agy_prompt(
@@ -258,7 +281,13 @@ def run_agy_prompt(
     if conversation_id:
         args.extend(["--conversation", conversation_id])
 
-    args.extend(["--print", build_agy_prompt(prompt, is_voice_call=is_voice_call, system_prompt_prefix=system_prompt_prefix)])
+    full_prompt = build_agy_prompt(prompt, is_voice_call=is_voice_call, system_prompt_prefix=system_prompt_prefix)
+    if os.name == "nt" and len(full_prompt) > _MAX_WINDOWS_PROMPT_CHARS:
+        LOG.warning("Truncating agy --print prompt from %d to %d chars to stay within Windows CreateProcess limit",
+                    len(full_prompt), _MAX_WINDOWS_PROMPT_CHARS)
+        marker = "\n... [prompt truncated for Windows CLI length limit]"
+        full_prompt = full_prompt[: _MAX_WINDOWS_PROMPT_CHARS - len(marker)] + marker
+    args.extend(["--print", full_prompt])
 
     cwd = workspace_dir if workspace_dir and Path(workspace_dir).exists() else os.getcwd()
     state: dict[str, Any] = {"proc": None, "aborted": False}
@@ -268,6 +297,14 @@ def run_agy_prompt(
         proc = state.get("proc")
         if proc is not None and proc.returncode is None:
             _kill_process_tree_async(proc.pid)
+
+    def _safe_cb(cb: Optional[Callable[..., Any]], *cb_args: Any) -> None:
+        if cb is None:
+            return
+        try:
+            cb(*cb_args)
+        except Exception:
+            LOG.debug("run_agy_prompt callback failed", exc_info=True)
 
     async def _runner() -> AgyResult:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -279,98 +316,129 @@ def run_agy_prompt(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 creationflags=creationflags,
-                limit=4 * 1024 * 1024,
             )
         except Exception as exc:
             raise RuntimeError(f"Не удалось запустить agy: {exc}") from exc
 
         state["proc"] = proc
         if state["aborted"]:
-            _abort()
+            await asyncio.to_thread(kill_process_tree, proc.pid)
             raise asyncio.CancelledError
-        stderr_chunks: list[str] = []
+
+        stderr_buf: deque[str] = deque()
+        stderr_len = 0
 
         async def _drain_stderr() -> None:
+            nonlocal stderr_len
             assert proc.stderr is not None
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
             try:
                 while True:
                     chunk = await proc.stderr.read(4096)
                     if not chunk:
+                        tail = decoder.decode(b"", final=True)
+                        if tail:
+                            stderr_buf.append(tail)
+                            stderr_len += len(tail)
                         break
-                    stderr_chunks.append(chunk.decode("utf-8", errors="replace"))
+                    text_chunk = decoder.decode(chunk, final=False)
+                    if text_chunk:
+                        stderr_buf.append(text_chunk)
+                        stderr_len += len(text_chunk)
+                        while stderr_len > _MAX_STDERR_BYTES and stderr_buf:
+                            popped = stderr_buf.popleft()
+                            stderr_len -= len(popped)
             except Exception:
                 pass
 
         stderr_task = asyncio.create_task(_drain_stderr())
 
-        accumulated = ""
+        accumulated_parts: list[str] = []
         final_response = ""
         resolved_conv = conversation_id or ""
         denied_actions: list[dict[str, Any]] = []
 
+        def _process_line(raw_line: str) -> None:
+            nonlocal final_response, resolved_conv, denied_actions
+            line = raw_line.strip()
+            if not line or not line.startswith("{"):
+                return
+            try:
+                evt = json.loads(line)
+            except Exception:
+                return
+
+            cid = evt.get("conversation_id")
+            if cid and cid != resolved_conv:
+                resolved_conv = cid
+                _safe_cb(on_conversation_id, resolved_conv)
+
+            if evt.get("event") == "step_update" and isinstance(evt.get("step_update"), dict):
+                su = evt["step_update"]
+                scid = su.get("conversation_id")
+                if scid and scid != resolved_conv:
+                    resolved_conv = scid
+                    _safe_cb(on_conversation_id, resolved_conv)
+                key = su.get("tool_name") or su.get("step_type") or ""
+                label = human_step_label(str(key))
+                if label:
+                    _safe_cb(on_status, label, str(key))
+                delta = su.get("text_delta")
+                if delta:
+                    accumulated_parts.append(str(delta))
+                    if on_delta is not None:
+                        _safe_cb(on_delta, str(delta), "".join(accumulated_parts))
+
+            elif evt.get("event") == "result" and isinstance(evt.get("result"), dict):
+                res = evt["result"]
+                rcid = res.get("conversation_id")
+                if rcid and rcid != resolved_conv:
+                    resolved_conv = rcid
+                    _safe_cb(on_conversation_id, resolved_conv)
+                if isinstance(res.get("response"), str):
+                    final_response = res["response"].strip()
+                if isinstance(res.get("denied_actions"), list):
+                    denied_actions = res["denied_actions"]
+
         async def _read_stdout() -> None:
-            nonlocal accumulated, final_response, resolved_conv, denied_actions
             assert proc.stdout is not None
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            pending = ""
             while True:
-                raw_line = await proc.stdout.readline()
-                if not raw_line:
+                chunk = await proc.stdout.read(65536)
+                if not chunk:
+                    pending += decoder.decode(b"", final=True)
+                    if pending:
+                        _process_line(pending)
                     break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line or not line.startswith("{"):
-                    continue
-                try:
-                    evt = json.loads(line)
-                except Exception:
-                    continue
-
-                cid = evt.get("conversation_id")
-                if cid and cid != resolved_conv:
-                    resolved_conv = cid
-                    if on_conversation_id:
-                        on_conversation_id(resolved_conv)
-
-                if evt.get("event") == "step_update" and isinstance(evt.get("step_update"), dict):
-                    su = evt["step_update"]
-                    scid = su.get("conversation_id")
-                    if scid and scid != resolved_conv:
-                        resolved_conv = scid
-                        if on_conversation_id:
-                            on_conversation_id(resolved_conv)
-                    key = su.get("tool_name") or su.get("step_type") or ""
-                    label = human_step_label(str(key))
-                    if label and on_status:
-                        on_status(label, str(key))
-                    delta = su.get("text_delta")
-                    if delta:
-                        accumulated += delta
-                        if on_delta:
-                            on_delta(delta, accumulated)
-
-                elif evt.get("event") == "result" and isinstance(evt.get("result"), dict):
-                    res = evt["result"]
-                    rcid = res.get("conversation_id")
-                    if rcid and rcid != resolved_conv:
-                        resolved_conv = rcid
-                        if on_conversation_id:
-                            on_conversation_id(resolved_conv)
-                    if isinstance(res.get("response"), str):
-                        final_response = res["response"].strip()
-                    if isinstance(res.get("denied_actions"), list):
-                        denied_actions = res["denied_actions"]
+                pending += decoder.decode(chunk, final=False)
+                while "\n" in pending:
+                    line, pending = pending.split("\n", 1)
+                    _process_line(line)
 
         try:
             await asyncio.wait_for(_read_stdout(), timeout=timeout_seconds)
             rc = await asyncio.wait_for(proc.wait(), timeout=10.0)
         except asyncio.CancelledError:
-            _abort()
+            state["aborted"] = True
+            if proc.returncode is None:
+                await asyncio.to_thread(kill_process_tree, proc.pid)
             raise
         except asyncio.TimeoutError:
-            _abort()
-            await asyncio.sleep(0.1)
+            state["aborted"] = True
+            if proc.returncode is None:
+                await asyncio.to_thread(kill_process_tree, proc.pid)
             raise TimeoutError(f"Превышен таймаут ожидания agy ({int(timeout_seconds)} сек).")
         finally:
             if proc.returncode is None:
-                _abort()
+                try:
+                    await asyncio.to_thread(kill_process_tree, proc.pid)
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except Exception:
+                    pass
             if not stderr_task.done():
                 stderr_task.cancel()
             try:
@@ -381,7 +449,7 @@ def run_agy_prompt(
         if state["aborted"]:
             raise asyncio.CancelledError("Запрос отменён")
 
-        text = (final_response or accumulated).strip()
+        text = (final_response or "".join(accumulated_parts)).strip()
         if not text:
             if denied_actions:
                 names = ", ".join(str(a.get("display_name") or a.get("action") or "?") for a in denied_actions)
@@ -390,7 +458,7 @@ def run_agy_prompt(
                     "разрешение команд на ПК в панели управления Project AGY."
                 )
             elif rc != 0:
-                err_tail = "".join(stderr_chunks)[:350]
+                err_tail = "".join(stderr_buf)[-350:]
                 raise RuntimeError(f"agy завершился с кодом {rc}: {err_tail}")
             else:
                 text = "Готово."

@@ -101,9 +101,9 @@ def run_selftest(iters: int = 12, move_test: bool = False) -> int:
         print(f"Capture backend: {cap.active_backend} (auto)")
         warm = cap.capture_full()
         assert len(warm.jpeg_bytes) > 1024, "Captured JPEG unexpectedly tiny"
-        img_check = Image.open(io.BytesIO(warm.jpeg_bytes))
-        assert img_check.size == (warm.width, warm.height)
-        arr_mean = float(np.asarray(img_check).mean())
+        with Image.open(io.BytesIO(warm.jpeg_bytes)) as img_check:
+            assert img_check.size == (warm.width, warm.height)
+            arr_mean = float(np.asarray(img_check).mean())
         print(
             f"Warm frame     : {warm.orig_width}x{warm.orig_height} -> {warm.width}x{warm.height} "
             f"JPEG={warm.size_bytes/1024:.1f}KB mean_luma={arr_mean:.1f} backend={warm.backend}"

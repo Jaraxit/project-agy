@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import threading
 from typing import Iterable
 
 from .audio_utils import repair_mixed_cyrillic_latin
@@ -42,7 +43,7 @@ DEFAULT_ACTOR_TRIGGERS: dict[str, tuple[str, ...]] = {
         "эджидайв", "эджи дайв", "эйджидайв", "эйджи дайв",
         "эйджидайф", "эйджи дайф", "эй джи дайв", "эгидайв", "эги дайв",
         "айджи дайв", "айги дайв", "айдидайв", "агидаев", "аггидайв",
-        "агидай", "эгидай", "агидайф", "эр джидаев", "р джидаев",
+        "агидай", "эгидай", "эр джидаев", "р джидаев",
         "эрджидаев", "рджидаев", "эрджидайв", "рджидайв", "эр джидайв",
         "rgdive", "rg dive", "argydive", "argy dive", "ergedive",
         "agy dive", "ayr g-dive", "ayr g dive",
@@ -83,23 +84,21 @@ _NEVADA_SKELETON = "навада"  # exact vowel-collapsed skeleton of 'нева
 
 
 def _nevada_phonetic_match(norm_tok: str) -> bool:
-    """Bounded phonetic match for Russian ASR corruptions of 'невада' ('небадо', 'нивата', 'невана').
+    """Bounded exact-skeleton phonetic match for Russian ASR corruptions of 'невада' ('небадо', 'нивата').
 
-    Strictly rejects homophones ('невода', 'ливана', 'левада', 'навага', 'награда', 'недавно', 'недавай').
+    Strictly rejects homophones and common Russian words ('невода', 'ливана', 'левада',
+    'навага', 'награда', 'недавно', 'недавай', 'невера', 'неверю', 'неволя', 'невида', 'невидим').
     """
     if len(norm_tok) < 5 or len(norm_tok) > 7:
         return False
     if norm_tok in BLOCKED_SINGLE_TOKENS:
         return False
-    if any(bad in norm_tok for bad in ("вод", "лив", "лев", "дав", "наг", "над", "нед", "нар", "нав")):
+    if any(bad in norm_tok for bad in ("вод", "лив", "лев", "дав", "наг", "над", "нед", "нар", "нав", "вид", "вол", "вер")):
         return False
-    if not norm_tok.startswith(("н", "е")):
+    if not norm_tok.startswith("н"):
         return False
     skel = norm_tok.translate(_NEVADA_PHONETIC_TRANS)
-    if skel == _NEVADA_SKELETON:
-        return True
-    # Also allow single-vowel/consonant slip like 'евада', 'невадо', 'невана'
-    return _levenshtein(skel, _NEVADA_SKELETON, max_dist=1) <= 1 and norm_tok.startswith("нев")
+    return skel == _NEVADA_SKELETON
 
 # Attention prefixes permitted directly before a wake word
 EXPLICIT_PREFIXES: frozenset[str] = frozenset({
@@ -240,76 +239,83 @@ class WakeWordDetector:
         self._fuzzy_nevada_targets: tuple[str, ...] = _FUZZY_TARGETS["nevada"]
         self._vocab_rev: int = -1
         self._triggers: list[tuple[tuple[str, ...], str, str]] = []
+        self._lock = threading.RLock()
         self._rebuild_triggers()
 
     @property
     def assistant_name(self) -> str:
-        return self._assistant_name
+        with self._lock:
+            return self._assistant_name
 
     def is_default_assistant_name(self) -> bool:
-        return self._use_default_nevada
+        with self._lock:
+            return self._use_default_nevada
 
     def set_assistant_name(self, name: str | None) -> str:
         """Hot-swap the assistant wake name (keeps actor ID ``'nevada'``)."""
         cleaned = " ".join(str(name or "").strip().split())[:32] or "Nevada"
-        if cleaned == self._assistant_name:
+        with self._lock:
+            if cleaned == self._assistant_name:
+                return self._assistant_name
+            self._assistant_name = cleaned
+            self._use_default_nevada = is_default_assistant_name(cleaned)
+            self._rebuild_triggers()
             return self._assistant_name
-        self._assistant_name = cleaned
-        self._use_default_nevada = is_default_assistant_name(cleaned)
-        self._rebuild_triggers()
-        return self._assistant_name
 
     def _rebuild_triggers(self) -> None:
-        source_map: dict[str, list[str]] = {}
-        for actor, words in DEFAULT_ACTOR_TRIGGERS.items():
-            if actor not in self.enabled_actors:
-                continue
-            if actor == "nevada" and not self._use_default_nevada:
-                source_map["nevada"] = build_name_variants(self._assistant_name)
-                base_norm = tuple(_norm_token(m.group(0)) for m in _TOKEN_RE.finditer(self._assistant_name))
-                if len(base_norm) == 1 and len(base_norm[0]) >= 5:
-                    self._fuzzy_nevada_targets = (base_norm[0],)
+        with self._lock:
+            source_map: dict[str, list[str]] = {}
+            fuzzy_targets = self._fuzzy_nevada_targets
+            for actor, words in DEFAULT_ACTOR_TRIGGERS.items():
+                if actor not in self.enabled_actors:
+                    continue
+                if actor == "nevada" and not self._use_default_nevada:
+                    source_map["nevada"] = build_name_variants(self._assistant_name)
+                    base_norm = tuple(_norm_token(m.group(0)) for m in _TOKEN_RE.finditer(self._assistant_name))
+                    if len(base_norm) == 1 and len(base_norm[0]) >= 5:
+                        fuzzy_targets = (base_norm[0],)
+                    else:
+                        fuzzy_targets = ()
                 else:
-                    self._fuzzy_nevada_targets = ()
-            else:
-                source_map[actor] = list(words)
-                if actor == "nevada":
-                    self._fuzzy_nevada_targets = _FUZZY_TARGETS["nevada"]
-        if self._extra_wake_words:
-            for actor, words in self._extra_wake_words.items():
-                key = actor.lower().strip()
-                if key not in source_map:
-                    source_map[key] = []
-                    self.enabled_actors.add(key)
-                source_map[key].extend(words)
+                    source_map[actor] = list(words)
+                    if actor == "nevada":
+                        fuzzy_targets = _FUZZY_TARGETS["nevada"]
+            if self._extra_wake_words:
+                for actor, words in self._extra_wake_words.items():
+                    key = actor.lower().strip()
+                    if key not in source_map:
+                        source_map[key] = []
+                        self.enabled_actors.add(key)
+                    source_map[key].extend(words)
 
-        if self._personal_vocab is not None and "nevada" in self.enabled_actors:
-            try:
-                vdata = self._personal_vocab.list_vocab()  # type: ignore[attr-defined]
-                aliases = vdata.get("wake_aliases", []) if isinstance(vdata, dict) else []
-                if aliases:
-                    source_map.setdefault("nevada", []).extend(aliases)
-                self._vocab_rev = int(vdata.get("revision", -1)) if isinstance(vdata, dict) else -1
-            except Exception:
-                pass
+            if self._personal_vocab is not None and "nevada" in self.enabled_actors:
+                try:
+                    vdata = self._personal_vocab.list_vocab()  # type: ignore[attr-defined]
+                    aliases = vdata.get("wake_aliases", []) if isinstance(vdata, dict) else []
+                    if aliases:
+                        source_map.setdefault("nevada", []).extend(aliases)
+                    self._vocab_rev = int(vdata.get("revision", -1)) if isinstance(vdata, dict) else -1
+                except Exception:
+                    pass
 
-        triggers: list[tuple[tuple[str, ...], str, str]] = []
-        seen: set[tuple[str, ...]] = set()
-        for actor, words in source_map.items():
-            for w in words:
-                norm_toks = tuple(_norm_token(m.group(0)) for m in _TOKEN_RE.finditer(w))
-                if not norm_toks or norm_toks in seen:
-                    continue
-                if len(norm_toks) == 2 and norm_toks in BLOCKED_BIGRAMS:
-                    continue
-                if len(norm_toks) == 1 and norm_toks[0] in BLOCKED_SINGLE_TOKENS:
-                    continue
-                seen.add(norm_toks)
-                triggers.append((norm_toks, actor, w))
+            triggers: list[tuple[tuple[str, ...], str, str]] = []
+            seen: set[tuple[str, ...]] = set()
+            for actor, words in source_map.items():
+                for w in words:
+                    norm_toks = tuple(_norm_token(m.group(0)) for m in _TOKEN_RE.finditer(w))
+                    if not norm_toks or norm_toks in seen:
+                        continue
+                    if len(norm_toks) == 2 and norm_toks in BLOCKED_BIGRAMS:
+                        continue
+                    if len(norm_toks) == 1 and norm_toks[0] in BLOCKED_SINGLE_TOKENS:
+                        continue
+                    seen.add(norm_toks)
+                    triggers.append((norm_toks, actor, w))
 
-        # Prefer longer multi-word triggers first
-        triggers.sort(key=lambda item: len(item[0]), reverse=True)
-        self._triggers = triggers
+            # Prefer longer multi-word triggers first
+            triggers.sort(key=lambda item: len(item[0]), reverse=True)
+            self._fuzzy_nevada_targets = fuzzy_targets
+            self._triggers = triggers
 
     def _sync_personal_vocab(self) -> None:
         if self._personal_vocab is None:
@@ -318,8 +324,19 @@ class WakeWordDetector:
             rev = int(self._personal_vocab.revision)  # type: ignore[attr-defined]
         except Exception:
             return
-        if rev != self._vocab_rev:
-            self._rebuild_triggers()
+        with self._lock:
+            if rev != self._vocab_rev:
+                self._rebuild_triggers()
+
+    def _snapshot_state(self) -> tuple[list[tuple[tuple[str, ...], str, str]], bool, tuple[str, ...], set[str]]:
+        self._sync_personal_vocab()
+        with self._lock:
+            return (
+                list(self._triggers),
+                self._use_default_nevada,
+                self._fuzzy_nevada_targets,
+                set(self.enabled_actors),
+            )
 
     @staticmethod
     def _tokenize_with_clauses(text: str) -> list[_Token]:
@@ -352,6 +369,10 @@ class WakeWordDetector:
     def _find_match_in_tokens(
         self,
         tokens: list[_Token],
+        triggers: list[tuple[tuple[str, ...], str, str]],
+        use_default_nevada: bool,
+        fuzzy_nevada_targets: tuple[str, ...],
+        enabled_actors: set[str],
     ) -> list[tuple[int, int, str, str, float]]:
         """Return candidate matches as (start_idx, end_idx, actor, wake_word, score)."""
         n = len(tokens)
@@ -359,7 +380,7 @@ class WakeWordDetector:
         consumed: set[int] = set()
 
         # Pass 1: exact trigger phrases (longest first)
-        for trig_toks, actor, label in self._triggers:
+        for trig_toks, actor, label in triggers:
             tlen = len(trig_toks)
             if tlen > n:
                 continue
@@ -387,22 +408,22 @@ class WakeWordDetector:
                     # "не вадо", "не вода", "ни вада", etc.
                     continue
                 best: tuple[int, str, str] | None = None
-                for actor in sorted(self.enabled_actors):
-                    targets = self._fuzzy_nevada_targets if actor == "nevada" else _FUZZY_TARGETS.get(actor, ())
+                for actor in sorted(enabled_actors):
+                    targets = fuzzy_nevada_targets if actor == "nevada" else _FUZZY_TARGETS.get(actor, ())
                     for target in targets:
                         if abs(len(tok.norm) - len(target)) > 1:
                             continue
                         dist = _levenshtein(tok.norm, target, max_dist=1)
                         if dist == 1:
                             # Guard against accidental homophones sharing stem with 'невод'/'вода'
-                            if actor == "nevada" and self._use_default_nevada and ("вод" in tok.norm or "лив" in tok.norm or "лев" in tok.norm):
+                            if actor == "nevada" and use_default_nevada and ("вод" in tok.norm or "лив" in tok.norm or "лев" in tok.norm):
                                 continue
                             # Guard short ASCII token 'rgdive' against unrelated words
                             if target == "rgdive" and len(tok.norm) < 6:
                                 continue
                             if best is None or dist < best[0]:
                                 best = (dist, actor, tok.raw)
-                if best is None and "nevada" in self.enabled_actors and self._use_default_nevada and _nevada_phonetic_match(tok.norm):
+                if best is None and "nevada" in enabled_actors and use_default_nevada and _nevada_phonetic_match(tok.norm):
                     best = (1, "nevada", tok.raw)
                 if best is not None:
                     candidates.append((i, i + 1, best[1], best[2], 0.85))
@@ -446,7 +467,7 @@ class WakeWordDetector:
         """Evaluate whether `text` contains a valid wake trigger and extract any command."""
         if not text or not text.strip():
             return WakeResult(matched=False, raw_text=text or "", reason="empty")
-        self._sync_personal_vocab()
+        triggers, use_default_nevada, fuzzy_targets, enabled_actors = self._snapshot_state()
 
         repaired = repair_mixed_cyrillic_latin(text.strip())
         tokens = self._tokenize_with_clauses(repaired)
@@ -455,7 +476,7 @@ class WakeWordDetector:
 
         # Fast-reject explicit multi-word false-positive phrases when no real wake word appears
         quote_ranges = self._quoted_ranges(repaired)
-        candidates = self._find_match_in_tokens(tokens)
+        candidates = self._find_match_in_tokens(tokens, triggers, use_default_nevada, fuzzy_targets, enabled_actors)
         if not candidates:
             # Diagnose if a blocked bigram was present (helpful for telemetry/testing)
             for i in range(len(tokens) - 1):
@@ -556,13 +577,59 @@ class WakeWordDetector:
 
         return WakeResult(matched=False, raw_text=repaired, reason=last_reject)
 
-    def strip_wake(self, text: str) -> str:
-        """Convenience helper: return command text after stripping wake word, or original if unmatched."""
-        res = self.detect(text)
-        return res.command if res.matched else text.strip()
-
-
+_DETECTOR_CACHE_LOCK = threading.Lock()
+_DETECTOR_CACHE: dict[tuple[str, tuple[str, ...]], WakeWordDetector] = {}
 _DEFAULT_NEVADA_DETECTOR: WakeWordDetector | None = None
+
+
+def _get_nevada_detector(
+    *,
+    extra_aliases: Iterable[str] | None = None,
+    personal_vocab: object | None = None,
+    assistant_name: str = "Nevada",
+) -> WakeWordDetector:
+    global _DEFAULT_NEVADA_DETECTOR
+    use_default = is_default_assistant_name(assistant_name)
+    norm_aliases = tuple(sorted({_norm_token(str(a)) for a in (extra_aliases or ()) if str(a).strip()}))
+    if personal_vocab is not None:
+        extra_map = {"nevada": list(extra_aliases)} if extra_aliases is not None else None
+        return WakeWordDetector(
+            enabled_actors=("nevada",),
+            extra_wake_words=extra_map,
+            personal_vocab=personal_vocab,
+            assistant_name=assistant_name,
+        )
+    with _DETECTOR_CACHE_LOCK:
+        if use_default and not norm_aliases:
+            if _DEFAULT_NEVADA_DETECTOR is None:
+                try:
+                    from .personal_vocab import get_personal_vocab
+
+                    vocab = get_personal_vocab()
+                except Exception:
+                    vocab = None
+                _DEFAULT_NEVADA_DETECTOR = WakeWordDetector(enabled_actors=("nevada",), personal_vocab=vocab)
+            return _DEFAULT_NEVADA_DETECTOR
+        cache_key = (" ".join(str(assistant_name or "Nevada").strip().split())[:32].lower() or "nevada", norm_aliases)
+        det = _DETECTOR_CACHE.get(cache_key)
+        if det is None:
+            try:
+                from .personal_vocab import get_personal_vocab
+
+                vocab = get_personal_vocab()
+            except Exception:
+                vocab = None
+            extra_map = {"nevada": list(extra_aliases)} if extra_aliases is not None else None
+            det = WakeWordDetector(
+                enabled_actors=("nevada",),
+                extra_wake_words=extra_map,
+                personal_vocab=vocab,
+                assistant_name=assistant_name,
+            )
+            if len(_DETECTOR_CACHE) >= 32:
+                _DETECTOR_CACHE.pop(next(iter(_DETECTOR_CACHE)), None)
+            _DETECTOR_CACHE[cache_key] = det
+        return det
 
 
 def match_nevada_interrupt(
@@ -575,34 +642,11 @@ def match_nevada_interrupt(
     """Check whether `text` addresses the assistant (bare or with trailing command) for AgyDive interrupt."""
     if not text or not text.strip():
         return False, ""
-    use_default = is_default_assistant_name(assistant_name)
-    if extra_aliases is not None or personal_vocab is not None or not use_default:
-        eff_vocab = personal_vocab
-        if eff_vocab is None:
-            try:
-                from .personal_vocab import get_personal_vocab
-
-                eff_vocab = get_personal_vocab()
-            except Exception:
-                eff_vocab = None
-        extra_map = {"nevada": list(extra_aliases)} if extra_aliases is not None else None
-        det = WakeWordDetector(
-            enabled_actors=("nevada",),
-            extra_wake_words=extra_map,
-            personal_vocab=eff_vocab,
-            assistant_name=assistant_name,
-        )
-    else:
-        global _DEFAULT_NEVADA_DETECTOR
-        if _DEFAULT_NEVADA_DETECTOR is None:
-            try:
-                from .personal_vocab import get_personal_vocab
-
-                vocab = get_personal_vocab()
-            except Exception:
-                vocab = None
-            _DEFAULT_NEVADA_DETECTOR = WakeWordDetector(enabled_actors=("nevada",), personal_vocab=vocab)
-        det = _DEFAULT_NEVADA_DETECTOR
+    det = _get_nevada_detector(
+        extra_aliases=extra_aliases,
+        personal_vocab=personal_vocab,
+        assistant_name=assistant_name,
+    )
     res = det.detect(text)
     if not res.matched or res.actor != "nevada":
         return False, ""
@@ -624,42 +668,19 @@ def count_nevada_repetitions(
     """Count consecutive assistant wake calls when the ENTIRE utterance contains only wake calls."""
     if not text or not text.strip():
         return 0
-    use_default = is_default_assistant_name(assistant_name)
-    if extra_aliases is not None or personal_vocab is not None or not use_default:
-        eff_vocab = personal_vocab
-        if eff_vocab is None:
-            try:
-                from .personal_vocab import get_personal_vocab
-
-                eff_vocab = get_personal_vocab()
-            except Exception:
-                eff_vocab = None
-        extra_map = {"nevada": list(extra_aliases)} if extra_aliases is not None else None
-        det = WakeWordDetector(
-            enabled_actors=("nevada",),
-            extra_wake_words=extra_map,
-            personal_vocab=eff_vocab,
-            assistant_name=assistant_name,
-        )
-    else:
-        global _DEFAULT_NEVADA_DETECTOR
-        if _DEFAULT_NEVADA_DETECTOR is None:
-            try:
-                from .personal_vocab import get_personal_vocab
-
-                vocab = get_personal_vocab()
-            except Exception:
-                vocab = None
-            _DEFAULT_NEVADA_DETECTOR = WakeWordDetector(enabled_actors=("nevada",), personal_vocab=vocab)
-        det = _DEFAULT_NEVADA_DETECTOR
-    det._sync_personal_vocab()
+    det = _get_nevada_detector(
+        extra_aliases=extra_aliases,
+        personal_vocab=personal_vocab,
+        assistant_name=assistant_name,
+    )
+    triggers, use_default_nevada, fuzzy_targets, _ = det._snapshot_state()
 
     repaired = repair_mixed_cyrillic_latin(text.strip())
     tokens = det._tokenize_with_clauses(repaired)
     if not tokens:
         return 0
 
-    nevada_phrases = [trig for trig, actor, _ in det._triggers if actor == "nevada"]
+    nevada_phrases = [trig for trig, actor, _ in triggers if actor == "nevada"]
     i = 0
     count = 0
     n = len(tokens)
@@ -693,10 +714,10 @@ def count_nevada_repetitions(
         # 4) Bounded fuzzy / phonetic match for assistant ASR corruptions
         if (
             len(tok_norm) >= 5
-            and (not det._use_default_nevada or not any(bad in tok_norm for bad in ("вод", "лив", "лев")))
+            and (not use_default_nevada or not any(bad in tok_norm for bad in ("вод", "лив", "лев")))
             and (
-                any(_levenshtein(tok_norm, t, max_dist=1) <= 1 for t in det._fuzzy_nevada_targets)
-                or (det._use_default_nevada and _nevada_phonetic_match(tok_norm))
+                any(_levenshtein(tok_norm, t, max_dist=1) <= 1 for t in fuzzy_targets)
+                or (use_default_nevada and _nevada_phonetic_match(tok_norm))
             )
         ):
             count += 1

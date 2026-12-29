@@ -231,7 +231,7 @@ fn normalize_user_media_file_name(url_or_name: &str) -> String {
 fn cached_file_md5(path: &Path, size: u64, mtime: u64, cache: &Md5Cache) -> Result<String> {
     let key = path.to_string_lossy().into_owned();
     {
-        let guard = cache.lock().unwrap();
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((sz, mt, hash)) = guard.get(&key) {
             if *sz == size && *mt == mtime {
                 return Ok(hash.clone());
@@ -240,7 +240,7 @@ fn cached_file_md5(path: &Path, size: u64, mtime: u64, cache: &Md5Cache) -> Resu
     }
     let hash = md5_file_streaming(path)?;
     {
-        let mut guard = cache.lock().unwrap();
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() > 500 {
             guard.clear();
         }
@@ -677,7 +677,7 @@ fn handle_upload(
     fs::rename(&tmp_path, &dest_path)?;
     if let Ok(meta) = fs::metadata(&dest_path) {
         let mtime = modified_ms(&meta);
-        let mut guard = md5_cache.lock().unwrap();
+        let mut guard = md5_cache.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert(dest_path.to_string_lossy().into_owned(), (meta.len(), mtime, upload_md5));
     }
     trim_working_set();

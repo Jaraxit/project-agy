@@ -5,9 +5,9 @@ from __future__ import annotations
 import base64
 from dataclasses import asdict, dataclass, field
 import io
+import logging
 import threading
-import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from PIL import Image
 
@@ -15,7 +15,7 @@ from .agent.config import AppConfig, find_default_agy_path, default_runtime_dir
 from .agent.events import AgentStateEvent, DslAction, EventBus as LocalEventBus, SafetyPromptEvent
 from .agent.orchestrator import AgyDiveApp
 from .engine import DesktopEngine
-from .overlay import OverlayConfig, OverlayController, OverlayMode
+from .overlay import OverlayController
 from .timelapse import (
     TimelapseRecorder,
     extract_action_badge,
@@ -23,6 +23,8 @@ from .timelapse import (
     is_click_action_badge,
     render_timelapse,
 )
+
+_log = logging.getLogger("project_agy.agydive.facade")
 
 
 def _resize_jpeg(jpeg_bytes: bytes, max_edge: int = 960, quality: int = 65) -> bytes:
@@ -214,18 +216,15 @@ class AgyDiveController:
             self.config = config
             app_cfg = config.to_app_config(overlay_enabled_override=overlay_enabled)
         elif isinstance(config, AppConfig):
-            self.config = DiveConfig(
-                model=config.model,
-                fallback_model=config.fallback_model,
-                escalation_model=config.escalation_model,
-                mode=config.mode,
-                max_steps=config.max_steps,
-                overlay_enabled=bool(overlay_enabled is not False and config.overlay_enabled),
-                silent=bool(config.silent),
-                tts_enabled=bool(config.tts_enabled),
-            )
+            dc_fields = {
+                name: getattr(config, name)
+                for name in DiveConfig.__dataclass_fields__
+                if hasattr(config, name)
+            }
+            dc_fields["overlay_enabled"] = bool(overlay_enabled is not False and config.overlay_enabled)
+            self.config = DiveConfig(**dc_fields)
             app_cfg = config
-            app_cfg.overlay_enabled = bool(overlay_enabled is not False and config.overlay_enabled)
+            app_cfg.overlay_enabled = dc_fields["overlay_enabled"]
             app_cfg.voice_enabled = False
         elif isinstance(config, dict):
             valid = {f for f in DiveConfig.__dataclass_fields__}
@@ -296,6 +295,7 @@ class AgyDiveController:
         self._hide_timer: threading.Timer | None = None
         self._hide_delay_s = 1.5
         self._last_jpeg: bytes | None = None
+        self._last_compact_jpeg: tuple[int, int, bytes] | None = None
         self._last_timelapse: dict[str, Any] | None = None
         self._timelapse_recorder: TimelapseRecorder | None = None
         self._last_error: str | None = None
@@ -339,27 +339,33 @@ class AgyDiveController:
     def _wire_local_bus(self) -> None:
         def _on_local(evt: Any) -> None:
             name = getattr(evt, "event", "")
+            with self._lock:
+                parent = self._active_parent
+                silent = self._active_silent
             if name == "safety.confirm_needed" and isinstance(evt, SafetyPromptEvent):
                 payload = {
                     "reason": evt.reason,
                     "risk": evt.risk,
                     "verb": evt.action.verb,
                     "actor": "agydive",
-                    "parent": self._active_parent,
-                    "silent": self._active_silent,
+                    "parent": parent,
+                    "silent": silent,
                 }
                 self._emit_event("agydive.ask", payload)
             elif name == "agent.action" and isinstance(evt, DslAction) and evt.verb == "SAY":
                 payload = {
                     "text": evt.text,
                     "actor": "agydive",
-                    "parent": self._active_parent,
-                    "silent": self._active_silent,
+                    "parent": parent,
+                    "silent": silent,
                 }
                 self._emit_event("agydive.say", payload)
             elif name == "agent.state" and isinstance(evt, AgentStateEvent):
-                if evt.state == "error":
-                    self._last_error = evt.status_text
+                with self._lock:
+                    if evt.state == "error":
+                        self._last_error = evt.status_text
+                    elif evt.state == "idle":
+                        self._last_error = None
 
         self._local_bus.subscribe("*", _on_local)
 
@@ -373,36 +379,44 @@ class AgyDiveController:
             try:
                 self.event_bus.subscribe(self._on_identity_event)
                 self._identity_sub_active = True
-            except Exception:
-                pass
-        except Exception:
-            pass
+            except Exception as exc:
+                _log.debug("Failed to subscribe identity event: %s", exc)
+        except Exception as exc:
+            _log.debug("Failed to subscribe identity event: %s", exc)
 
     def _on_identity_event(self, topic: str, payload: dict[str, Any]) -> None:
         if topic == "identity.changed" and isinstance(payload, dict):
             self.update_identity(payload)
 
     def _emit_event(self, topic: str, payload: dict[str, Any], *, owner=None) -> None:
-        callback = owner if topic == "agydive.timelapse" else self._active_on_event
+        if topic == "agydive.timelapse":
+            callback = owner
+        else:
+            with self._lock:
+                callback = self._active_on_event
         if callback is not None:
             try:
                 callback(topic, payload)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("AgyDive event callback failed for %s: %s", topic, exc)
         if self.event_bus is not None and hasattr(self.event_bus, "emit"):
             try:
                 self.event_bus.emit(topic, payload)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("EventBus emit failed for %s: %s", topic, exc)
 
     def _handle_step_callback(self, info: dict[str, Any]) -> None:
+        with self._lock:
+            parent = self._active_parent
+            silent = self._active_silent
+            rec = self._timelapse_recorder
         frame_jpeg = info.get("frame_jpeg")
-        b64: str | None = None
         if isinstance(frame_jpeg, (bytes, bytearray)) and frame_jpeg:
             raw = bytes(frame_jpeg)
+            compact = _resize_jpeg(raw, max_edge=960, quality=62)
             with self._lock:
                 self._last_jpeg = raw
-            compact = _resize_jpeg(raw, max_edge=960, quality=62)
+                self._last_compact_jpeg = (960, 62, compact)
             b64 = base64.b64encode(compact).decode("ascii")
             self._emit_event(
                 "agydive.screenshot",
@@ -410,15 +424,14 @@ class AgyDiveController:
                     "step": int(info.get("step", 0)),
                     "screenshot_b64": b64,
                     "actor": "agydive",
-                    "parent": self._active_parent,
-                    "silent": self._active_silent,
+                    "parent": parent,
+                    "silent": silent,
                 },
             )
 
         step_num = int(info.get("step", 0))
         total = int(info.get("total_steps", self.config.max_steps))
         action_str = str(info.get("action", ""))
-        rec = self._timelapse_recorder
         if rec is not None and isinstance(frame_jpeg, (bytes, bytearray)) and frame_jpeg:
             raw_badge = str(info.get("action_badge") or "") or extract_action_badge(action_str)
             t_norm = info.get("target_norm")
@@ -434,6 +447,7 @@ class AgyDiveController:
                 target_norm=t_norm,
                 is_click=bool(info.get("is_click", is_click_action_badge(raw_badge))),
             )
+        # Drop duplicate screenshot_b64 from agydive.step (already emitted in agydive.screenshot).
         step_payload = {
             "step": step_num,
             "total_steps": total,
@@ -443,9 +457,8 @@ class AgyDiveController:
             "latency_ms": float(info.get("latency_ms", 0.0)),
             "done": bool(info.get("done", False)),
             "actor": "agydive",
-            "parent": self._active_parent,
-            "silent": self._active_silent,
-            "screenshot_b64": b64,
+            "parent": parent,
+            "silent": silent,
         }
         if self.identity is not None and hasattr(self.identity, "update"):
             try:
@@ -483,9 +496,14 @@ class AgyDiveController:
         self._cancel_hide_timer()
         if self._identity_sub_active and self.event_bus is not None and hasattr(self.event_bus, "unsubscribe"):
             try:
-                self.event_bus.unsubscribe(self._on_identity_event)
-            except Exception:
-                pass
+                self.event_bus.unsubscribe(self._on_identity_event, topic="identity.changed")
+            except TypeError:
+                try:
+                    self.event_bus.unsubscribe(self._on_identity_event)
+                except Exception as exc:
+                    _log.debug("Failed to unsubscribe identity event: %s", exc)
+            except Exception as exc:
+                _log.debug("Failed to unsubscribe identity event: %s", exc)
             self._identity_sub_active = False
         self._hide_overlay_now()
         self.app.stop()
@@ -546,12 +564,7 @@ class AgyDiveController:
             self._active_source = str(source or "nevada")
 
         # Ensure AgyDive worker loop is live for direct submit()/voice steering.
-        if self.app._worker_thread is None or not self.app._worker_thread.is_alive():
-            self.app._shutdown_event.clear()
-            self.app._worker_thread = threading.Thread(
-                target=self.app._worker_loop, name="agydive-turn-worker", daemon=True
-            )
-            self.app._worker_thread.start()
+        self.app.ensure_worker()
 
         self.app.set_silent(bool(silent))
         self.app.set_mode(eff_mode)  # type: ignore[arg-type]
@@ -604,6 +617,7 @@ class AgyDiveController:
         """Leave full AgyDive mode, cancel active work, hide overlay, and restore prior actor."""
         with self._lock:
             was_active = self._session_active
+            is_busy_now = self._busy
             pre_snap = self._pre_session_identity
             self._session_active = False
             self._pinned_visible = False
@@ -611,7 +625,8 @@ class AgyDiveController:
         self.app.cancel_active(reason, pause_ui=False)
         self.app.set_silent(self._silent)
         self._hide_overlay_now()
-        if self.identity is not None:
+        # If run_task() is currently unwinding, let its finally: restore identity cleanly to avoid double-pop.
+        if self.identity is not None and not is_busy_now:
             try:
                 if (
                     str(reason or "").startswith("tester")
@@ -630,8 +645,8 @@ class AgyDiveController:
                         step=0,
                         total_steps=0,
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("exit_session identity restore failed: %s", exc)
         if self._on_session_exit is not None:
             try:
                 self._on_session_exit(reason)
@@ -688,11 +703,17 @@ class AgyDiveController:
         }
 
     def get_last_screenshot_jpeg(self, max_edge: int = 960, quality: int = 65) -> bytes | None:
-        """Return the latest captured JPEG (or grab a fresh frame if none cached)."""
+        """Return the latest captured JPEG (reusing cached resized bytes when available)."""
         with self._lock:
+            cached_compact = self._last_compact_jpeg
             cached = self._last_jpeg
+        if cached_compact is not None and cached_compact[0] == max_edge and abs(cached_compact[1] - quality) <= 5:
+            return cached_compact[2]
         if cached:
-            return _resize_jpeg(cached, max_edge=max_edge, quality=quality)
+            resized = _resize_jpeg(cached, max_edge=max_edge, quality=quality)
+            with self._lock:
+                self._last_compact_jpeg = (max_edge, quality, resized)
+            return resized
         eng = self.app.engine
         if eng is None:
             return None
@@ -700,6 +721,7 @@ class AgyDiveController:
             frame = eng.capture.capture_full(max_edge=max_edge, jpeg_quality=quality)
             with self._lock:
                 self._last_jpeg = frame.jpeg_bytes
+                self._last_compact_jpeg = (max_edge, quality, frame.jpeg_bytes)
             return frame.jpeg_bytes
         except Exception:
             return None
@@ -751,6 +773,7 @@ class AgyDiveController:
             self._busy = True
             self._last_error = None
             self._last_jpeg = None
+            self._last_compact_jpeg = None
             self._active_on_event = on_event
             self._active_parent = parent
             self._active_silent = bool(silent)
@@ -768,8 +791,9 @@ class AgyDiveController:
 
             # Track step count & Director Mode frames locally for exact return value
             step_counter = {"n": 0}
-            recorder = TimelapseRecorder(max_frames=120)
-            self._timelapse_recorder = recorder
+            recorder = TimelapseRecorder(max_frames=36)
+            with self._lock:
+                self._timelapse_recorder = recorder
             orig_cb = self.app._on_step_callback
 
             def _counting_cb(info: dict[str, Any]) -> None:
@@ -824,10 +848,13 @@ class AgyDiveController:
                 metrics = self.app.run_turn(clean_goal, mode=eff_mode, continuous=continuous)  # type: ignore[arg-type]
                 steps_count = step_counter["n"] if step_counter["n"] > 0 else (1 if metrics is not None else 0)
                 summary = self.app.last_say or ("Готово." if metrics is not None else "")
+                confirm_res = getattr(self.app, "last_confirm_result", None)
 
-                if self._last_error:
+                with self._lock:
+                    last_err = self._last_error
+                if last_err:
                     ok = False
-                    stopped_reason = f"error: {self._last_error}"
+                    stopped_reason = f"error: {last_err}"
                     summary = stopped_reason
                 elif self.app._pending_confirm is not None:
                     ok = True
@@ -838,9 +865,9 @@ class AgyDiveController:
                     stopped_reason = "cancelled"
                     if not summary:
                         summary = "Остановлено."
-                elif metrics is None and summary in ("Отменено.", "Подтверждённое действие выполнено."):
-                    ok = True
-                    stopped_reason = "confirmation_handled"
+                elif metrics is None and confirm_res is not None:
+                    ok = bool(confirm_res)
+                    stopped_reason = "confirmation_handled" if ok else "confirmation_failed"
                 elif metrics is None and not summary:
                     ok = False
                     stopped_reason = "no_result"
@@ -851,17 +878,22 @@ class AgyDiveController:
                 ok = False
                 stopped_reason = f"exception: {exc}"
                 summary = f"Ошибка AgyDive: {exc}"
-                self._last_error = str(exc)
+                with self._lock:
+                    self._last_error = str(exc)
             finally:
                 self.app._on_step_callback = orig_cb
-                self._timelapse_recorder = None
+                with self._lock:
+                    self._timelapse_recorder = None
                 try:
                     self.app.set_silent(prev_silent)
                 except Exception:
                     pass
                 try:
-                    if self.app.safety.mode == "pause" and stopped_reason == "completed":
+                    if stopped_reason == "completed" and self.app.safety.mode != prev_mode:
                         restore_mode = prev_mode if prev_mode != "pause" else (self.config.mode if self.config.mode != "pause" else "auto")
+                        self.app.set_mode(restore_mode)
+                    elif stopped_reason == "completed" and self.app.safety.mode == "pause":
+                        restore_mode = self.config.mode if self.config.mode != "pause" else "auto"
                         self.app.set_mode(restore_mode)
                 except Exception:
                     pass
@@ -1075,15 +1107,16 @@ class AgyDiveController:
                     cfg.model = clean_primary
                 cfg.fallback_model = cfg.escalation_model = clean_deep
             backend = self.app.backend
-            if clean_primary and hasattr(backend, "model"):
-                backend.model = clean_primary
-            if clean_primary and hasattr(backend, "set_model"):
-                try:
-                    backend.set_model(clean_primary)
-                except Exception:
-                    pass
-            if hasattr(backend, "fallback_model"):
-                backend.fallback_model = clean_deep
+        # Invoke backend RPC outside self._lock so status()/is_busy() never stall.
+        if clean_primary and hasattr(backend, "model"):
+            backend.model = clean_primary
+        if hasattr(backend, "fallback_model"):
+            backend.fallback_model = clean_deep
+        if clean_primary and hasattr(backend, "set_model"):
+            try:
+                backend.set_model(clean_primary)
+            except Exception as exc:
+                _log.debug("set_models backend.set_model failed: %s", exc)
 
     def set_silent(self, silent: bool) -> None:
         self._silent = bool(silent)

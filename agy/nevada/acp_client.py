@@ -16,11 +16,12 @@ from __future__ import annotations
 
 from collections import deque
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import subprocess
@@ -106,6 +107,10 @@ class AcpTurnResult:
     error: str | None = None
 
 
+_MAX_PENDING_RESPONSES = 64
+_MAX_OUTBOUND_REPLIES = 64
+
+
 class NevadaAcpClient:
     """Persistent warm JSON-RPC 2.0 client over `agy acp --stdio`."""
 
@@ -137,12 +142,15 @@ class NevadaAcpClient:
         self._command = list(command) if command else None
 
         self._lock = threading.RLock()
+        self._ask_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
 
         self._proc: Any = None
         self._reader_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
+        self._writer_thread: threading.Thread | None = None
+        self._reply_queue: queue.Queue[dict[str, Any] | None] | None = None
         self._stderr_tail: deque[str] = deque(maxlen=24)
 
         self._next_id = 1
@@ -152,7 +160,6 @@ class NevadaAcpClient:
 
         self._session_id: str | None = None
         self._current_model: str | None = None
-        self._available_models: list[str] = []
         self._turns_in_session = 0
         self._supports_image: bool | None = None
         self.needs_system_prompt = True
@@ -173,8 +180,10 @@ class NevadaAcpClient:
 
     @property
     def is_alive(self) -> bool:
-        proc = self._proc
-        return proc is not None and proc.poll() is None and not self._eof
+        with self._lock:
+            proc = self._proc
+            eof = self._eof
+        return proc is not None and not eof and proc.poll() is None
 
     @property
     def session_id(self) -> str | None:
@@ -194,15 +203,23 @@ class NevadaAcpClient:
     def start(self) -> None:
         """Spawn ACP subprocess, initialize JSON-RPC, open session, and select primary model."""
         with self._lock:
-            if self.is_alive and self._session_id:
+            if self._closing:
+                raise RuntimeError("ACP client is closing")
+            proc = self._proc
+            if proc is not None and not self._eof and proc.poll() is None and self._session_id:
                 return
-            self._closing = False
+            old_proc, old_q = self._detach_proc_locked()
+        self._kill_proc(old_proc, old_q)
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("ACP client is closing")
             self._spawn_locked()
         try:
             self._handshake()
         except Exception:
             with self._lock:
-                self._terminate_locked()
+                bad_proc, bad_q = self._detach_proc_locked()
+            self._kill_proc(bad_proc, bad_q)
             raise
 
     def _ensure_cwd(self) -> str:
@@ -211,7 +228,6 @@ class NevadaAcpClient:
         return str(p)
 
     def _spawn_locked(self) -> None:
-        self._terminate_locked()
         work_cwd = self._ensure_cwd()
         self._responses.clear()
         self._eof = False
@@ -240,14 +256,20 @@ class NevadaAcpClient:
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         proc = self._proc
+        reply_q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=_MAX_OUTBOUND_REPLIES)
+        self._reply_queue = reply_q
         self._reader_thread = threading.Thread(
             target=self._reader_loop, args=(proc,), name="nevada-acp-stdout", daemon=True
         )
         self._stderr_thread = threading.Thread(
             target=self._stderr_loop, args=(proc,), name="nevada-acp-stderr", daemon=True
         )
+        self._writer_thread = threading.Thread(
+            target=self._writer_loop, args=(proc, reply_q), name="nevada-acp-writer", daemon=True
+        )
         self._reader_thread.start()
         self._stderr_thread.start()
+        self._writer_thread.start()
 
     def _handshake(self) -> None:
         init_res = self._rpc_call(
@@ -272,13 +294,6 @@ class NevadaAcpClient:
         sid = res.get("sessionId")
         if not sid:
             raise RuntimeError("ACP session/new returned no sessionId")
-        models_block = res.get("models", {})
-        if isinstance(models_block, dict):
-            avail = models_block.get("availableModels", [])
-            if isinstance(avail, list):
-                ids = [m.get("modelId") for m in avail if isinstance(m, dict) and isinstance(m.get("modelId"), str)]
-                with self._lock:
-                    self._available_models = ids
         with self._lock:
             self._session_id = str(sid)
             self._current_model = None
@@ -358,7 +373,6 @@ class NevadaAcpClient:
                 self._send_json(
                     {
                         "jsonrpc": "2.0",
-                        "id": self._alloc_id(),
                         "method": "session/close",
                         "params": {"sessionId": sid},
                     }
@@ -366,13 +380,37 @@ class NevadaAcpClient:
             except Exception:
                 pass
         with self._lock:
-            self._terminate_locked()
+            proc, reply_q = self._detach_proc_locked()
+        self._kill_proc(proc, reply_q)
 
-    def _terminate_locked(self) -> None:
+    def _detach_proc_locked(self) -> tuple[Any, queue.Queue[dict[str, Any] | None] | None]:
         proc = self._proc
+        reply_q = self._reply_queue
         self._proc = None
+        self._reply_queue = None
         self._eof = True
+        self._responses.clear()
         self._cond.notify_all()
+        return proc, reply_q
+
+    @staticmethod
+    def _stop_reply_queue(reply_q: queue.Queue[dict[str, Any] | None] | None) -> None:
+        if reply_q is None:
+            return
+        try:
+            reply_q.put_nowait(None)
+        except queue.Full:
+            try:
+                reply_q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                reply_q.put_nowait(None)
+            except queue.Full:
+                pass
+
+    def _kill_proc(self, proc: Any, reply_q: queue.Queue[dict[str, Any] | None] | None = None) -> None:
+        self._stop_reply_queue(reply_q)
         if proc is None:
             return
         try:
@@ -412,6 +450,44 @@ class NevadaAcpClient:
         allow_rotate: bool = True,
     ) -> AcpTurnResult:
         """Send one prompt with EOF/self-update retry, timeout, rotation, and model restore."""
+        while not self._ask_lock.acquire(timeout=0.1):
+            if abort_event is not None and abort_event.is_set():
+                return AcpTurnResult(
+                    text="",
+                    ttft_ms=0.0,
+                    total_ms=0.0,
+                    model=model or self.model,
+                    ok=False,
+                    cancelled=True,
+                )
+        try:
+            return self._ask_serialized(
+                prompt_text,
+                system_prompt=system_prompt,
+                model=model,
+                image_bytes=image_bytes,
+                image_mime=image_mime,
+                on_chunk=on_chunk,
+                abort_event=abort_event,
+                timeout_s=timeout_s,
+                allow_rotate=allow_rotate,
+            )
+        finally:
+            self._ask_lock.release()
+
+    def _ask_serialized(
+        self,
+        prompt_text: str,
+        *,
+        system_prompt: str = "",
+        model: str | None = None,
+        image_bytes: bytes | None = None,
+        image_mime: str = "image/jpeg",
+        on_chunk: Callable[[str], None] | None = None,
+        abort_event: threading.Event | None = None,
+        timeout_s: float | None = None,
+        allow_rotate: bool = True,
+    ) -> AcpTurnResult:
         timeout = self.default_timeout_s if timeout_s is None else float(timeout_s)
         restarted = False
         rotated = False
@@ -428,15 +504,18 @@ class NevadaAcpClient:
 
         try:
             with self._lock:
+                self._closing = False
                 force_rotate = bool(self._rotate_pending)
-            if not self.is_alive or not self._session_id:
+                has_session = bool(self._session_id)
+                turns = self._turns_in_session
+            if not self.is_alive or not has_session:
                 if self.on_status:
                     self.on_status("Подключаюсь к модели…")
                 self.start()
                 restarted = True
                 with self._lock:
                     self._rotate_pending = False
-            elif force_rotate or (allow_rotate and self._turns_in_session >= self.rotate_every_turns):
+            elif force_rotate or (allow_rotate and turns >= self.rotate_every_turns):
                 self.rotate_session(select_model=model or self.model)
                 rotated = True
         except Exception as exc:
@@ -452,7 +531,9 @@ class NevadaAcpClient:
             )
 
         def _with_system() -> tuple[str, bool]:
-            if not self.needs_system_prompt or not system_prompt.strip():
+            with self._lock:
+                need_sys = self.needs_system_prompt
+            if not need_sys or not system_prompt.strip():
                 return (prompt_text, False)
             return (f"{system_prompt.strip()}\n\n{prompt_text}", True)
 
@@ -478,10 +559,15 @@ class NevadaAcpClient:
                 )
 
             try:
-                if not self.is_alive or not self._session_id:
+                with self._lock:
+                    has_session = bool(self._session_id)
+                    cur_model = self._current_model
+                if not self.is_alive or not has_session:
                     self.start()
                     restarted = True
-                if self._current_model != use_model:
+                    with self._lock:
+                        cur_model = self._current_model
+                if cur_model != use_model:
                     self.set_model(use_model)
 
                 eff_prompt, sent_sys = _with_system()
@@ -516,12 +602,13 @@ class NevadaAcpClient:
                     return turn_res
                 finally:
                     restore_model = self.model if (model is not None and model != self.model) else target_model
-                    if (
-                        (attempt_idx > 0 or (model is not None and model != self.model))
-                        and self.is_alive
-                        and self._session_id
-                        and self._current_model != restore_model
-                    ):
+                    with self._lock:
+                        need_restore = bool(
+                            (attempt_idx > 0 or (model is not None and model != self.model))
+                            and self._session_id
+                            and self._current_model != restore_model
+                        )
+                    if need_restore and self.is_alive:
                         try:
                             self.set_model(restore_model)
                         except Exception:
@@ -565,10 +652,12 @@ class NevadaAcpClient:
                         self.start()
                         self._apply_model_with_fallback(use_model)
                         eff_prompt, sent_sys = _with_system()
+                        with self._lock:
+                            retry_model = self._current_model or use_model
                         try:
                             return self._run_single_prompt(
                                 eff_prompt,
-                                use_model=self._current_model or use_model,
+                                use_model=retry_model,
                                 image_bytes=image_bytes,
                                 image_mime=image_mime,
                                 on_chunk=on_chunk,
@@ -580,12 +669,13 @@ class NevadaAcpClient:
                             )
                         finally:
                             restore_model = self.model if (model is not None and model != self.model) else target_model
-                            if (
-                                (attempt_idx > 0 or (model is not None and model != self.model))
-                                and self.is_alive
-                                and self._session_id
-                                and self._current_model != restore_model
-                            ):
+                            with self._lock:
+                                need_restore = bool(
+                                    (attempt_idx > 0 or (model is not None and model != self.model))
+                                    and self._session_id
+                                    and self._current_model != restore_model
+                                )
+                            if need_restore and self.is_alive:
                                 try:
                                     self.set_model(restore_model)
                                 except Exception:
@@ -596,7 +686,8 @@ class NevadaAcpClient:
                         if isinstance(retry_exc, TimeoutError):
                             # Don't leave a wedged process around before trying fallback model.
                             with self._lock:
-                                self._terminate_locked()
+                                bad_proc, bad_q = self._detach_proc_locked()
+                            self._kill_proc(bad_proc, bad_q)
 
         return AcpTurnResult(
             text="",
@@ -650,6 +741,7 @@ class NevadaAcpClient:
 
         t0 = time.perf_counter()
         cancelled_sent = False
+        send_cancel_rpc = False
         try:
             self._send_json(
                 {
@@ -672,17 +764,23 @@ class NevadaAcpClient:
                     if self._eof:
                         tail = " | ".join(self._stderr_tail)
                         raise EOFError(f"ACP EOF during prompt ({sanitize_log_text(tail)})")
+                    if self._active_cancelled and not cancelled_sent:
+                        cancelled_sent = True
+                        break
                     if abort_event is not None and abort_event.is_set() and not cancelled_sent:
                         cancelled_sent = True
+                        send_cancel_rpc = True
                         self._active_cancelled = True
                         break
                     rem = deadline - time.perf_counter()
                     if rem <= 0:
+                        self._responses.pop(req_id, None)
                         raise TimeoutError(f"ACP prompt timed out after {timeout_s:.1f}s")
                     self._cond.wait(timeout=min(0.05, rem))
 
             if cancelled_sent:
-                self.cancel()
+                if send_cancel_rpc:
+                    self.cancel()
                 grace = time.perf_counter() + 1.5
                 with self._lock:
                     while req_id not in self._responses and not self._eof:
@@ -737,29 +835,51 @@ class NevadaAcpClient:
             self._next_id += 1
             return rid
 
-    def _send_json(self, payload: dict[str, Any]) -> None:
-        proc = self._proc
-        if proc is None or proc.stdin is None or proc.poll() is not None:
+    def _send_json(self, payload: dict[str, Any], *, expected_proc: Any = None) -> None:
+        with self._lock:
+            proc = self._proc
+            if expected_proc is not None and proc is not expected_proc:
+                raise BrokenPipeError("ACP process replaced")
+            stdin = getattr(proc, "stdin", None) if proc is not None else None
+            eof = self._eof
+        if proc is None or stdin is None or eof or proc.poll() is not None:
             raise BrokenPipeError("ACP process is not running")
         line = json.dumps(payload, ensure_ascii=False) + "\n"
         with self._write_lock:
-            proc.stdin.write(line)
-            proc.stdin.flush()
+            try:
+                stdin.write(line)
+                stdin.flush()
+            except ValueError as exc:
+                raise BrokenPipeError("ACP stdin closed") from exc
+
+    def _writer_loop(self, proc: Any, reply_q: queue.Queue[dict[str, Any] | None]) -> None:
+        while True:
+            item = reply_q.get()
+            if item is None:
+                break
+            try:
+                self._send_json(item, expected_proc=proc)
+            except Exception:
+                break
 
     def _rpc_call(self, method: str, params: dict[str, Any], *, timeout_s: float = 15.0) -> dict[str, Any]:
         req_id = self._alloc_id()
         self._send_json({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
         deadline = time.perf_counter() + timeout_s
         with self._lock:
-            while req_id not in self._responses:
-                if self._eof:
-                    tail = " | ".join(self._stderr_tail)
-                    raise EOFError(f"ACP EOF waiting for {method} ({sanitize_log_text(tail)})")
-                rem = deadline - time.perf_counter()
-                if rem <= 0:
-                    raise TimeoutError(f"ACP {method} timed out after {timeout_s:.1f}s")
-                self._cond.wait(timeout=min(0.05, rem))
-            resp = self._responses.pop(req_id)
+            try:
+                while req_id not in self._responses:
+                    if self._eof:
+                        tail = " | ".join(self._stderr_tail)
+                        raise EOFError(f"ACP EOF waiting for {method} ({sanitize_log_text(tail)})")
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0:
+                        raise TimeoutError(f"ACP {method} timed out after {timeout_s:.1f}s")
+                    self._cond.wait(timeout=min(0.05, rem))
+                resp = self._responses.pop(req_id)
+            except BaseException:
+                self._responses.pop(req_id, None)
+                raise
         if "error" in resp:
             err = resp["error"]
             msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
@@ -788,7 +908,11 @@ class NevadaAcpClient:
             with self._lock:
                 if self._proc is proc:
                     self._eof = True
+                    reply_q = self._reply_queue
                     self._cond.notify_all()
+                else:
+                    reply_q = None
+            self._stop_reply_queue(reply_q)
 
     def _stderr_loop(self, proc: Any) -> None:
         stderr = getattr(proc, "stderr", None)
@@ -819,10 +943,13 @@ class NevadaAcpClient:
                     "id": req_id,
                     "error": {"code": -32601, "message": "Unsupported client method"},
                 }
-            try:
-                self._send_json(reply)
-            except Exception:
-                pass
+            with self._lock:
+                reply_q = self._reply_queue
+            if reply_q is not None:
+                try:
+                    reply_q.put_nowait(reply)
+                except queue.Full:
+                    log.warning("Nevada ACP reply queue full; dropping reply for method=%s", method)
             return
 
         if msg.get("method") == "session/update":
@@ -850,6 +977,9 @@ class NevadaAcpClient:
             except (TypeError, ValueError):
                 return
             with self._lock:
+                if rid not in self._responses and len(self._responses) >= _MAX_PENDING_RESPONSES:
+                    oldest_key = next(iter(self._responses))
+                    self._responses.pop(oldest_key, None)
                 self._responses[rid] = msg
                 self._cond.notify_all()
 
@@ -935,8 +1065,7 @@ class AntigravityDelegator:
         with self._lock:
             was_cancelled = self._cancelled
         if was_cancelled and res.error != "cancelled":
-            res.ok = False
-            res.error = "cancelled"
+            res = replace(res, ok=False, error="cancelled")
         # Escalate once to fallback_model only on genuine failure (never after cancel or exit 0 empty).
         if (
             model is None
@@ -1000,6 +1129,8 @@ class AntigravityDelegator:
         if self.extra_env:
             env.update(self.extra_env)
 
+        stderr_lock = threading.Lock()
+        stdout_lock = threading.Lock()
         stderr_tail: deque[str] = deque(maxlen=24)
         response_parts: list[str] = []
         final_response: str | None = None
@@ -1030,6 +1161,9 @@ class AntigravityDelegator:
 
         with self._lock:
             self._active_proc = proc
+            already_cancelled = self._cancelled
+        if already_cancelled:
+            kill_process_tree(getattr(proc, "pid", 0))
 
         def _drain_stderr() -> None:
             if proc.stderr is None:
@@ -1038,7 +1172,8 @@ class AntigravityDelegator:
                 for line in proc.stderr:
                     s = sanitize_log_text(line)
                     if s:
-                        stderr_tail.append(s)
+                        with stderr_lock:
+                            stderr_tail.append(s)
             except Exception:
                 pass
 
@@ -1047,7 +1182,7 @@ class AntigravityDelegator:
 
         deadline = t0 + timeout
         timed_out = False
-        cancelled = False
+        cancelled = already_cancelled
         result_event = threading.Event()
 
         def _read_stdout() -> None:
@@ -1068,23 +1203,26 @@ class AntigravityDelegator:
                         continue
                     evt_cid = evt.get("conversation_id") or evt.get("conversationId")
                     if evt_cid:
-                        new_cid = str(evt_cid)
+                        with stdout_lock:
+                            new_cid = str(evt_cid)
                     etype = evt.get("event") or evt.get("type")
                     if etype == "result":
                         res = evt.get("result") or {}
                         if isinstance(res, dict):
                             txt = str(res.get("response") or res.get("text") or "").strip()
-                            if txt:
-                                final_response = txt
                             rcid = res.get("conversation_id") or res.get("conversationId")
-                            if rcid:
-                                new_cid = str(rcid)
+                            with stdout_lock:
+                                if txt:
+                                    final_response = txt
+                                if rcid:
+                                    new_cid = str(rcid)
                     elif etype in ("assistant", "delta", "message"):
                         msg = evt.get("message") or evt.get("delta") or {}
                         if isinstance(msg, dict):
                             chunk = str(msg.get("content") or msg.get("text") or "")
                             if chunk:
-                                response_parts.append(chunk)
+                                with stdout_lock:
+                                    response_parts.append(chunk)
                                 if on_progress:
                                     try:
                                         on_progress(chunk)
@@ -1099,7 +1237,7 @@ class AntigravityDelegator:
         stdout_thread.start()
 
         try:
-            while not result_event.is_set():
+            while not result_event.is_set() and not cancelled:
                 if abort_event is not None and abort_event.is_set():
                     cancelled = True
                     kill_process_tree(getattr(proc, "pid", 0))
@@ -1118,31 +1256,34 @@ class AntigravityDelegator:
                 kill_process_tree(getattr(proc, "pid", 0))
                 exit_code = -1
 
-            if new_cid:
-                self.conversation_id = new_cid
+            with stdout_lock:
+                cur_cid = new_cid
+                text = (final_response if final_response is not None else "".join(response_parts)).strip()
+            if cur_cid:
+                self.conversation_id = cur_cid
 
-            text = (final_response if final_response is not None else "".join(response_parts)).strip()
             dur = (time.perf_counter() - t0) * 1000.0
             if cancelled:
-                return DelegationResult(ok=False, response=text, conversation_id=new_cid, duration_ms=dur, error="cancelled")
+                return DelegationResult(ok=False, response=text, conversation_id=cur_cid, duration_ms=dur, error="cancelled")
             if timed_out:
                 return DelegationResult(
                     ok=False,
                     response=text,
-                    conversation_id=new_cid,
+                    conversation_id=cur_cid,
                     duration_ms=dur,
                     error=f"Antigravity timed out after {timeout:.0f}s",
                 )
-            if exit_code not in (0, None) and not text:
-                tail = " | ".join(stderr_tail)
+            if exit_code not in (0, None):
+                with stderr_lock:
+                    tail = " | ".join(stderr_tail)
                 return DelegationResult(
                     ok=False,
-                    response="",
-                    conversation_id=new_cid,
+                    response=text,
+                    conversation_id=cur_cid,
                     duration_ms=dur,
                     error=f"Antigravity exited with code {exit_code}: {sanitize_log_text(tail)}",
                 )
-            return DelegationResult(ok=True, response=text, conversation_id=new_cid, duration_ms=dur)
+            return DelegationResult(ok=True, response=text, conversation_id=cur_cid, duration_ms=dur)
         finally:
             with self._lock:
                 self._active_proc = None

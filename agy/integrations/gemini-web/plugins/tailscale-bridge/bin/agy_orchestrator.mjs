@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 // =========================================================================
 const VALID_POLICY_MODES = ["always-proceed", "request-review", "strict", "proceed-in-sandbox"];
 const DEFAULT_POLICY = {
-  mode: "always-proceed", // always-proceed | request-review | strict | proceed-in-sandbox
+  mode: "request-review", // always-proceed | request-review | strict | proceed-in-sandbox
   commandAllowlist: [
     "git status",
     "git diff",
@@ -20,15 +20,15 @@ const DEFAULT_POLICY = {
     "npm test",
   ],
   commandDenylist: [
-    "\\breg\\s+(add|delete)\\b",
-    "\\bformat\\s+[a-z]:",
+    "\\breg(?:\\.exe)?\\s+(add|delete|import)\\b",
+    "\\bformat(?:\\.com)?\\s+[a-z]:",
     "\\brm\\s+-rf\\s+/",
-    "\\bRemove-Item\\b.*C:\\\\Windows",
-    "\\bRemove-Item\\b.*Program Files",
+    "\\b(Remove-Item|ri|del|erase|rd|rmdir)\\b.*C:\\\\Windows",
+    "\\b(Remove-Item|ri|del|erase|rd|rmdir)\\b.*Program Files",
     "app\\.asar",
-    "\\bshutdown\\b",
-    "\\bStop-Computer\\b",
-    "\\bdiskpart\\b",
+    "\\bshutdown(?:\\.exe)?\\b",
+    "\\b(Stop-Computer|Restart-Computer)\\b",
+    "\\bdiskpart(?:\\.exe)?\\b",
   ],
   domainDenylist: [],
   domainAllowlist: [],
@@ -285,7 +285,9 @@ export function killAllActiveSubprocesses() {
       }
       child.kill();
       killed += 1;
-    } catch {}
+    } catch (err) {
+      console.error(`[agy_orchestrator] killAllActiveSubprocesses: ${err?.message || err}`);
+    }
     activeSubprocesses.delete(child);
   }
   return killed;
@@ -401,7 +403,11 @@ export function getTerminalBuffer(lastLines = 80) {
 
 export function resetTerminalSession() {
   if (termProc) {
-    try { termProc.kill(); } catch {}
+    try {
+      termProc.kill();
+    } catch (err) {
+      console.error(`[agy_orchestrator] resetTerminalSession kill: ${err?.message || err}`);
+    }
     termProc = null;
   }
   termLines = [];
@@ -544,7 +550,11 @@ function disarmSchedule(id) {
   if (scheduleWatchers.has(id)) {
     const w = scheduleWatchers.get(id);
     if (w.debounce) clearTimeout(w.debounce);
-    try { w.watcher.close(); } catch {}
+    try {
+      w.watcher.close();
+    } catch (err) {
+      console.error(`[agy_orchestrator] disarmSchedule close: ${err?.message || err}`);
+    }
     scheduleWatchers.delete(id);
   }
 }

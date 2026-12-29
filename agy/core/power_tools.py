@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from ctypes import wintypes
 from pathlib import Path
@@ -56,8 +57,48 @@ def _run_ps_json(script: str, timeout: float = 15.0) -> Any:
     return json.loads(out)
 
 
+_PS_SINGLE_QUOTES_RE = re.compile(r"['\u2018\u2019\u201a\u201b]")
+
+
 def _ps_lit(value: str) -> str:
-    return "'" + str(value or "").replace("'", "''") + "'"
+    """Quote a value as a PowerShell 5.1 single-quoted literal, escaping ASCII and Unicode quote delimiters."""
+    escaped = _PS_SINGLE_QUOTES_RE.sub(lambda m: m.group(0) * 2, str(value or ""))
+    return "'" + escaped + "'"
+
+
+_USER32_WIN: Any = None
+_KERNEL32_WIN: Any = None
+if os.name == "nt":
+    _USER32_WIN = ctypes.WinDLL("user32", use_last_error=True)
+    _WNDENUMPROC_TYPE = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    _USER32_WIN.GetForegroundWindow.argtypes = []
+    _USER32_WIN.GetForegroundWindow.restype = wintypes.HWND
+    _USER32_WIN.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _USER32_WIN.GetWindowTextLengthW.restype = ctypes.c_int
+    _USER32_WIN.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _USER32_WIN.GetWindowTextW.restype = ctypes.c_int
+    _USER32_WIN.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _USER32_WIN.GetWindowThreadProcessId.restype = wintypes.DWORD
+    _USER32_WIN.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _USER32_WIN.GetWindowRect.restype = wintypes.BOOL
+    _USER32_WIN.IsWindowVisible.argtypes = [wintypes.HWND]
+    _USER32_WIN.IsWindowVisible.restype = wintypes.BOOL
+    _USER32_WIN.IsIconic.argtypes = [wintypes.HWND]
+    _USER32_WIN.IsIconic.restype = wintypes.BOOL
+    _USER32_WIN.IsWindow.argtypes = [wintypes.HWND]
+    _USER32_WIN.IsWindow.restype = wintypes.BOOL
+    _USER32_WIN.MoveWindow.argtypes = [
+        wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.BOOL
+    ]
+    _USER32_WIN.MoveWindow.restype = wintypes.BOOL
+    _USER32_WIN.EnumWindows.argtypes = [_WNDENUMPROC_TYPE, wintypes.LPARAM]
+    _USER32_WIN.EnumWindows.restype = wintypes.BOOL
+
+    _KERNEL32_WIN = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32_WIN.GetLogicalDrives.argtypes = []
+    _KERNEL32_WIN.GetLogicalDrives.restype = wintypes.DWORD
+    _KERNEL32_WIN.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+    _KERNEL32_WIN.SetThreadExecutionState.restype = wintypes.DWORD
 
 
 # ---------------------------------------------------------------------------
@@ -156,6 +197,8 @@ def ui_action(
     mouse_click_fn: Optional[Callable[[int, int], Any]] = None,
 ) -> Dict[str, Any]:
     """Perform exact UI Automation action (click/invoke, toggle, set_value, focus)."""
+    if not (str(name or "").strip() or str(automation_id or "").strip() or str(control_type or "").strip()):
+        return {"ok": False, "error": "At least one selector (name, automation_id, or control_type) is required"}
     act = (action or "click").strip().lower()
     wt_lit = _ps_lit(window_title)
     nm_lit = _ps_lit(name)
@@ -260,7 +303,7 @@ def _grab_region_array(region: Optional[Sequence[int]] = None):
         x0, y0, x1, y1 = [int(v) for v in region]
         if x1 > x0 and y1 > y0:
             bbox = (x0, y0, x1, y1)
-    img = ImageGrab.grab(bbox=bbox, all_screens=False).convert("L")
+    img = ImageGrab.grab(bbox=bbox, all_screens=True).convert("L")
     img.thumbnail((320, 180))
     return np.asarray(img, dtype=np.float32) / 255.0
 
@@ -330,7 +373,7 @@ def pc_ocr(region: Optional[Sequence[int]] = None, language: str = "auto") -> Di
     os.close(fd)
     tmp_path = Path(tmp_raw)
     try:
-        ImageGrab.grab(bbox=bbox, all_screens=False).save(str(tmp_path), "PNG")
+        ImageGrab.grab(bbox=bbox, all_screens=True).save(str(tmp_path), "PNG")
         p_lit = _ps_lit(str(tmp_path))
         lang_lit = _ps_lit((language or "auto").strip())
         script = f"""
@@ -349,6 +392,7 @@ function Await($op, $type) {{
 }}
 $stream = $null
 $decoder = $null
+$bmp = $null
 try {{
     $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync({p_lit})) ([Windows.Storage.StorageFile])
     $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
@@ -390,7 +434,9 @@ try {{
     }}
     @{{ ok=$true; language=$engine.RecognizerLanguage.LanguageTag; text=$res.Text; lineCount=$lines.Count; lines=$lines }} | ConvertTo-Json -Depth 4 -Compress
 }} finally {{
-    if ($stream) {{ $stream.Dispose() }}
+    if ($bmp) {{ try {{ $bmp.Dispose() }} catch {{}} }}
+    if ($decoder -and ($decoder -is [System.IDisposable])) {{ try {{ $decoder.Dispose() }} catch {{}} }}
+    if ($stream) {{ try {{ $stream.Dispose() }} catch {{}} }}
 }}
 """
         res = _run_ps_json(script, timeout=15.0)
@@ -436,8 +482,16 @@ def service_ctl(
             p = int(pid or 0)
             if p <= 0:
                 return {"ok": False, "error": "valid pid is required"}
-            script = f"Stop-Process -Id {p} -Force -ErrorAction SilentlyContinue; @{{ ok = $true; stoppedPid = {p} }} | ConvertTo-Json -Compress"
-            return _run_ps_json(script, timeout=8.0)
+            script = (
+                f"$pr = Get-Process -Id {p} -ErrorAction SilentlyContinue; "
+                f"if (-not $pr) {{ @{{ ok = $false; stoppedPid = {p}; error = 'Process not found' }} | ConvertTo-Json -Compress; exit 0 }}; "
+                f"try {{ Stop-Process -Id {p} -Force -ErrorAction Stop }} catch {{ @{{ ok = $false; stoppedPid = {p}; error = [string]$_.Exception.Message }} | ConvertTo-Json -Compress; exit 0 }}; "
+                f"try {{ [void]$pr.WaitForExit(3000) }} catch {{}}; "
+                f"$still = Get-Process -Id {p} -ErrorAction SilentlyContinue; "
+                f"if ($still) {{ @{{ ok = $false; stoppedPid = {p}; error = 'Process still running after stop' }} | ConvertTo-Json -Compress }} "
+                f"else {{ @{{ ok = $true; stoppedPid = {p} }} | ConvertTo-Json -Compress }}"
+            )
+            return _run_ps_json(script, timeout=10.0)
 
         if act == "status":
             out: Dict[str, Any] = {"ok": True}
@@ -449,18 +503,27 @@ def service_ctl(
                 )
                 out["process"] = res
             if url.strip():
-                try:
-                    from core.ssl_utils import get_ssl_context
+                u = url.strip()
+                scheme = urllib.parse.urlparse(u).scheme.lower()
+                if scheme not in ("http", "https"):
+                    out["http"] = {"ok": False, "error": f"Unsupported URL scheme: {scheme!r} (only http/https allowed)"}
+                else:
+                    try:
+                        from core.ssl_utils import get_ssl_context
 
-                    with urllib.request.urlopen(url.strip(), timeout=3, context=get_ssl_context()) as resp:
-                        out["http"] = {"ok": 200 <= resp.status < 400, "status": int(resp.status)}
-                except Exception as exc:
-                    out["http"] = {"ok": False, "error": str(exc)[:180]}
+                        with urllib.request.urlopen(u, timeout=3, context=get_ssl_context()) as resp:
+                            out["http"] = {"ok": 200 <= resp.status < 400, "status": int(resp.status)}
+                    except Exception as exc:
+                        out["http"] = {"ok": False, "error": str(exc)[:180]}
             return out
 
         if act == "wait_health":
-            if not url.strip():
+            u = url.strip()
+            if not u:
                 return {"ok": False, "error": "url is required"}
+            scheme = urllib.parse.urlparse(u).scheme.lower()
+            if scheme not in ("http", "https"):
+                return {"ok": False, "error": f"Unsupported URL scheme: {scheme!r} (only http/https allowed)"}
             to_s = max(1.0, min(120.0, float(timeout_seconds)))
             t0 = time.monotonic()
             last_err = ""
@@ -468,7 +531,7 @@ def service_ctl(
                 try:
                     from core.ssl_utils import get_ssl_context
 
-                    with urllib.request.urlopen(url.strip(), timeout=2, context=get_ssl_context()) as resp:
+                    with urllib.request.urlopen(u, timeout=2, context=get_ssl_context()) as resp:
                         if 200 <= resp.status < 400:
                             return {"ok": True, "ready": True, "status": int(resp.status), "elapsed_s": round(time.monotonic() - t0, 2)}
                 except Exception as exc:
@@ -481,8 +544,22 @@ def service_ctl(
             if not fp.exists() or not fp.is_file():
                 return {"ok": False, "error": f"Log file not found: {fp}"}
             n = max(1, min(200, int(lines)))
-            raw_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
-            return {"ok": True, "path": str(fp), "totalLines": len(raw_lines), "lines": raw_lines[-n:]}
+            with open(fp, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                sz = fh.tell()
+                chunk = min(sz, max(128 * 1024, n * 512))
+                fh.seek(max(0, sz - chunk))
+                data = fh.read()
+                truncated = sz > chunk
+            raw_lines = data.decode("utf-8", errors="replace").splitlines()
+            if truncated and len(raw_lines) > 1:
+                raw_lines = raw_lines[1:]
+            return {
+                "ok": True,
+                "path": str(fp),
+                "sizeBytes": sz,
+                "lines": raw_lines[-n:],
+            }
 
         return {"ok": False, "error": f"Unknown service_ctl action: {act}"}
     except Exception as exc:
@@ -503,18 +580,35 @@ class _MEMORYSTATUSEX(ctypes.Structure):
         ("ullAvailPageFile", ctypes.c_ulonglong),
         ("ullTotalVirtual", ctypes.c_ulonglong),
         ("ullAvailVirtual", ctypes.c_ulonglong),
-        ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
     ]
+
+
+if _KERNEL32_WIN is not None:
+    _KERNEL32_WIN.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MEMORYSTATUSEX)]
+    _KERNEL32_WIN.GlobalMemoryStatusEx.restype = wintypes.BOOL
 
 
 def system_diag(include_ports: bool = True, top_n: int = 8) -> Dict[str, Any]:
     """One-shot PC diagnostics: RAM, CPU, GPU, disks, top processes, and listening TCP ports."""
-    mem = _MEMORYSTATUSEX()
-    mem.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
+    ram_info: Dict[str, Any] | None = None
+    if _KERNEL32_WIN is not None:
+        mem = _MEMORYSTATUSEX()
+        mem.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+        if _KERNEL32_WIN.GlobalMemoryStatusEx(ctypes.byref(mem)):
+            ram_info = {
+                "usedPct": int(mem.dwMemoryLoad),
+                "totalGB": round(mem.ullTotalPhys / (1024 ** 3), 2),
+                "freeGB": round(mem.ullAvailPhys / (1024 ** 3), 2),
+            }
 
     disks = []
-    for letter in "CDEFGH":
+    if _KERNEL32_WIN is not None:
+        bitmask = int(_KERNEL32_WIN.GetLogicalDrives())
+        drive_letters = [chr(ord("A") + i) for i in range(26) if bitmask & (1 << i)]
+    else:
+        drive_letters = list("CDEFGH")
+    for letter in drive_letters:
         root = f"{letter}:\\"
         if os.path.exists(root):
             try:
@@ -524,14 +618,15 @@ def system_diag(include_ports: bool = True, top_n: int = 8) -> Dict[str, Any]:
                     "freeGB": round(du.free / (1024 ** 3), 1),
                     "totalGB": round(du.total / (1024 ** 3), 1),
                 })
-            except Exception:
+            except OSError:
                 pass
 
     gpu = None
     try:
         r = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if r.returncode == 0 and r.stdout.strip():
             parts = [p.strip() for p in r.stdout.strip().splitlines()[0].split(",")]
@@ -562,7 +657,8 @@ def system_diag(include_ports: bool = True, top_n: int = 8) -> Dict[str, Any]:
         try:
             r = subprocess.run(
                 ["netstat", "-ano", "-p", "TCP"],
-                capture_output=True, text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             seen: set[tuple[int, int]] = set()
             for line in (r.stdout or "").splitlines():
@@ -573,12 +669,13 @@ def system_diag(include_ports: bool = True, top_n: int = 8) -> Dict[str, Any]:
                     try:
                         port = int(cols[1].rsplit(":", 1)[1])
                         pid_val = int(cols[4])
-                        if (port, pid_val) not in seen and port in (80, 443, 3000, 5037, 5173, 7799, 8000, 8080, 8765):
+                        if (port, pid_val) not in seen:
                             seen.add((port, pid_val))
                             ports.append({"port": port, "pid": pid_val, "addr": cols[1]})
-                    except Exception:
+                    except ValueError:
                         pass
             ports.sort(key=lambda x: x["port"])
+            ports = ports[:40]
         except Exception:
             pass
 
@@ -586,11 +683,7 @@ def system_diag(include_ports: bool = True, top_n: int = 8) -> Dict[str, Any]:
         "ok": True,
         "cpuCores": os.cpu_count() or 0,
         "cpuLoadPct": cpu_pct,
-        "ram": {
-            "usedPct": int(mem.dwMemoryLoad),
-            "totalGB": round(mem.ullTotalPhys / (1024 ** 3), 2),
-            "freeGB": round(mem.ullAvailPhys / (1024 ** 3), 2),
-        },
+        "ram": ram_info,
         "gpu": gpu,
         "disks": disks,
         "topProcesses": top_procs,
@@ -606,22 +699,22 @@ def active_context(clipboard_get_fn: Optional[Callable[[], str]] = None) -> Dict
     """Return structured context of what's currently in front of the user."""
     fg_info: Dict[str, Any] = {}
     try:
-        user32 = ctypes.windll.user32
-        hwnd = user32.GetForegroundWindow()
-        if hwnd:
-            length = user32.GetWindowTextLengthW(hwnd)
-            buf = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buf, length + 1)
-            pid = wintypes.DWORD(0)
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            rect = wintypes.RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(rect))
-            fg_info = {
-                "hwnd": int(hwnd),
-                "pid": int(pid.value),
-                "title": buf.value,
-                "rect": [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)],
-            }
+        if _USER32_WIN is not None:
+            hwnd = _USER32_WIN.GetForegroundWindow()
+            if hwnd:
+                length = _USER32_WIN.GetWindowTextLengthW(hwnd)
+                buf = ctypes.create_unicode_buffer(length + 1)
+                _USER32_WIN.GetWindowTextW(hwnd, buf, length + 1)
+                pid = wintypes.DWORD(0)
+                _USER32_WIN.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                rect = wintypes.RECT()
+                _USER32_WIN.GetWindowRect(hwnd, ctypes.byref(rect))
+                fg_info = {
+                    "hwnd": int(hwnd),
+                    "pid": int(pid.value),
+                    "title": buf.value,
+                    "rect": [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)],
+                }
     except Exception:
         pass
 
@@ -727,6 +820,8 @@ class SharedMemoryStore:
                             break
                         except OSError:
                             time.sleep(0.015)
+                    if not locked:
+                        raise TimeoutError("SharedMemoryStore lock timed out")
                 yield
             finally:
                 if fh is not None:
@@ -748,10 +843,22 @@ class SharedMemoryStore:
         if not self.path.exists():
             return {}
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            return raw if isinstance(raw, dict) else {}
-        except Exception:
-            return {}
+            raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            quarantine = self.path.with_suffix(f"{self.path.suffix}.corrupt.{int(time.time())}")
+            try:
+                os.replace(self.path, quarantine)
+            except OSError:
+                pass
+            raise ValueError(f"Corrupt shared_memory JSON quarantined to {quarantine.name}: {exc}") from exc
+        if not isinstance(raw, dict):
+            quarantine = self.path.with_suffix(f"{self.path.suffix}.corrupt.{int(time.time())}")
+            try:
+                os.replace(self.path, quarantine)
+            except OSError:
+                pass
+            raise ValueError(f"Invalid shared_memory root (expected dict), quarantined to {quarantine.name}")
+        return raw
 
     def _save(self, data: Dict[str, Dict[str, Any]]) -> None:
         import secrets
@@ -759,60 +866,68 @@ class SharedMemoryStore:
         tid = threading.get_ident()
         tmp = self.path.with_suffix(f"{self.path.suffix}.{os.getpid()}.{tid}.{secrets.token_hex(4)}.tmp")
         encoded = json.dumps(data, ensure_ascii=False, indent=2)
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(encoded)
-            f.flush()
-            os.fsync(f.fileno())
-        last_err: Exception | None = None
-        for attempt in range(5):
-            try:
-                os.replace(tmp, self.path)
-                return
-            except PermissionError as exc:
-                last_err = exc
-                time.sleep(0.02 * (attempt + 1))
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        if last_err is not None:
-            raise last_err
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(encoded)
+                f.flush()
+                os.fsync(f.fileno())
+            last_err: Exception | None = None
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, self.path)
+                    last_err = None
+                    break
+                except PermissionError as exc:
+                    last_err = exc
+                    time.sleep(0.02 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def handle(self, action: str = "list", key: str = "", value: str = "", tags: str = "", query: str = "") -> Dict[str, Any]:
         act = (action or "list").strip().lower()
         k = key.strip()
-        with self._lock, self._file_lock():
-            data = self._load()
-            if act == "set":
-                if not k:
-                    return {"ok": False, "error": "key is required"}
-                if len(data) >= 500 and k not in data:
-                    oldest = min(data.items(), key=lambda kv: kv[1].get("updatedAt", 0))[0]
-                    data.pop(oldest, None)
-                tag_list = [t.strip().lower() for t in str(tags or "").split(",") if t.strip()]
-                data[k] = {"value": str(value), "tags": tag_list, "updatedAt": int(time.time())}
-                self._save(data)
-                return {"ok": True, "key": k, "count": len(data)}
-            if act == "get":
-                entry = data.get(k)
-                return {"ok": True, "found": entry is not None, "key": k, "entry": entry}
-            if act == "delete":
-                removed = data.pop(k, None) is not None
-                if removed:
+        try:
+            with self._lock, self._file_lock():
+                data = self._load()
+                if act == "set":
+                    if not k:
+                        return {"ok": False, "error": "key is required"}
+                    if len(data) >= 500 and k not in data:
+                        oldest = min(data.items(), key=lambda kv: kv[1].get("updatedAt", 0))[0]
+                        data.pop(oldest, None)
+                    tag_list = [t.strip().lower() for t in str(tags or "").split(",") if t.strip()]
+                    data[k] = {"value": str(value), "tags": tag_list, "updatedAt": int(time.time())}
                     self._save(data)
-                return {"ok": True, "deleted": removed, "key": k}
-            if act == "search":
-                q = (query or k).strip().lower()
-                hits = []
-                for ek, ev in data.items():
-                    blob = f"{ek} {ev.get('value','')} {' '.join(ev.get('tags',[]))}".lower()
-                    if not q or q in blob:
-                        hits.append({"key": ek, **ev})
-                hits.sort(key=lambda x: x.get("updatedAt", 0), reverse=True)
-                return {"ok": True, "count": len(hits), "items": hits[:50]}
-            items = [{"key": ek, **ev} for ek, ev in data.items()]
-            items.sort(key=lambda x: x.get("updatedAt", 0), reverse=True)
-            return {"ok": True, "count": len(items), "items": items[:100]}
+                    return {"ok": True, "key": k, "count": len(data)}
+                if act == "get":
+                    entry = data.get(k)
+                    return {"ok": True, "found": entry is not None, "key": k, "entry": entry}
+                if act == "delete":
+                    removed = data.pop(k, None) is not None
+                    if removed:
+                        self._save(data)
+                    return {"ok": True, "deleted": removed, "key": k}
+                if act == "search":
+                    q = (query or k).strip().lower()
+                    hits = []
+                    for ek, ev in data.items():
+                        blob = f"{ek} {ev.get('value','')} {' '.join(ev.get('tags',[]))}".lower()
+                        if not q or q in blob:
+                            hits.append({"key": ek, **ev})
+                    hits.sort(key=lambda x: x.get("updatedAt", 0), reverse=True)
+                    return {"ok": True, "count": len(hits), "items": hits[:50]}
+                items = [{"key": ek, **ev} for ek, ev in data.items()]
+                items.sort(key=lambda x: x.get("updatedAt", 0), reverse=True)
+                return {"ok": True, "count": len(items), "items": items[:100]}
+        except TimeoutError as exc:
+            return {"ok": False, "error": str(exc)}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
 
 
 # ---------------------------------------------------------------------------
@@ -840,8 +955,9 @@ class CheckpointManager:
 
     def _snapshot_windows(self) -> List[Dict[str, Any]]:
         res: List[Dict[str, Any]] = []
-        user32 = ctypes.windll.user32
-        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+        if _USER32_WIN is None:
+            return res
+        user32 = _USER32_WIN
 
         def _cb(hwnd, _lp):
             if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
@@ -851,14 +967,24 @@ class CheckpointManager:
                 return True
             buf = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, buf, length + 1)
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             rect = wintypes.RECT()
             user32.GetWindowRect(hwnd, ctypes.byref(rect))
             w, h = rect.right - rect.left, rect.bottom - rect.top
             if w > 80 and h > 60:
-                res.append({"hwnd": int(hwnd), "title": buf.value[:100], "x": int(rect.left), "y": int(rect.top), "w": int(w), "h": int(h)})
+                res.append({
+                    "hwnd": int(hwnd),
+                    "pid": int(pid.value),
+                    "title": buf.value[:100],
+                    "x": int(rect.left),
+                    "y": int(rect.top),
+                    "w": int(w),
+                    "h": int(h),
+                })
             return True
 
-        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        user32.EnumWindows(_WNDENUMPROC_TYPE(_cb), 0)
         return res[:40]
 
     def handle(
@@ -871,28 +997,33 @@ class CheckpointManager:
         clipboard_get_fn: Optional[Callable[[], str]] = None,
         clipboard_set_fn: Optional[Callable[[str], Any]] = None,
     ) -> Dict[str, Any]:
+        import secrets
+
         act = (action or "list").strip().lower()
-        with self._lock:
-            self.root_dir.mkdir(parents=True, exist_ok=True)
-            if act == "list":
-                items = sorted([p.name for p in self.root_dir.iterdir() if p.is_dir()])
-                return {"ok": True, "checkpoints": items}
-            if act == "delete":
+        if act == "list":
+            with self._lock:
+                self.root_dir.mkdir(parents=True, exist_ok=True)
+                items = sorted([p.name for p in self.root_dir.iterdir() if p.is_dir() and not p.name.startswith(".tmp_")])
+            return {"ok": True, "checkpoints": items}
+        if act == "delete":
+            with self._lock:
+                self.root_dir.mkdir(parents=True, exist_ok=True)
                 sn, d = self._cp_dir(name)
                 if d.exists():
                     shutil.rmtree(d)
                     return {"ok": True, "deleted": True, "name": sn}
                 return {"ok": True, "deleted": False, "name": sn}
-            if act == "save":
-                sn, d = self._cp_dir(name)
-                if d.exists():
-                    shutil.rmtree(d)
-                d.mkdir(parents=True, exist_ok=True)
+        if act == "save":
+            self.root_dir.mkdir(parents=True, exist_ok=True)
+            sn, d = self._cp_dir(name)
+            stage_d = self.root_dir.resolve() / f".tmp_{sn}_{os.getpid()}_{secrets.token_hex(4)}"
+            try:
+                stage_d.mkdir(parents=True, exist_ok=True)
                 files_meta: List[Dict[str, str]] = []
                 for idx, raw_p in enumerate(paths or []):
                     fp = Path(raw_p).expanduser()
                     if fp.is_file() and fp.stat().st_size <= 5 * 1024 * 1024:
-                        bak = d / f"file_{idx}_{fp.name}"
+                        bak = stage_d / f"file_{idx}_{fp.name}"
                         shutil.copy2(fp, bak)
                         files_meta.append({"orig": str(fp.resolve()), "backup": bak.name})
                 meta = {
@@ -902,46 +1033,83 @@ class CheckpointManager:
                     "clipboard": (clipboard_get_fn() if (include_clipboard and clipboard_get_fn) else None),
                     "files": files_meta,
                 }
-                (d / "checkpoint.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                (stage_d / "checkpoint.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                old_d = self.root_dir.resolve() / f".old_{sn}_{os.getpid()}_{secrets.token_hex(4)}"
+                with self._lock:
+                    moved_old = False
+                    if d.exists():
+                        os.replace(d, old_d)
+                        moved_old = True
+                    try:
+                        os.replace(stage_d, d)
+                    except Exception:
+                        if moved_old and old_d.exists() and not d.exists():
+                            os.replace(old_d, d)
+                        raise
+                if old_d.exists():
+                    shutil.rmtree(old_d, ignore_errors=True)
                 return {"ok": True, "name": sn, "windows": len(meta["windows"]), "files": len(files_meta), "clipboardSaved": meta["clipboard"] is not None}
-            if act == "restore":
+            finally:
+                if stage_d.exists():
+                    shutil.rmtree(stage_d, ignore_errors=True)
+        if act == "restore":
+            with self._lock:
+                self.root_dir.mkdir(parents=True, exist_ok=True)
                 sn, d = self._cp_dir(name)
                 mf = d / "checkpoint.json"
                 if not mf.exists():
                     return {"ok": False, "error": f"Checkpoint not found: {sn}"}
-                meta = json.loads(mf.read_text(encoding="utf-8"))
-                restored_files = 0
+                meta = json.loads(mf.read_text(encoding="utf-8-sig"))
+                restore_pairs: List[tuple[Path, Path]] = []
                 for fm in meta.get("files") or []:
                     bak = (d / str(fm.get("backup") or "")).resolve()
                     if bak.is_relative_to(d) and bak.is_file():
-                        orig_p = Path(fm["orig"])
-                        orig_p.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(bak, orig_p)
-                        restored_files += 1
-                restored_wins = 0
-                user32 = ctypes.windll.user32
+                        restore_pairs.append((bak, Path(fm["orig"])))
+            restored_files = 0
+            for bak, orig_p in restore_pairs:
+                orig_p.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(bak, orig_p)
+                restored_files += 1
+            restored_wins = 0
+            if _USER32_WIN is not None:
+                user32 = _USER32_WIN
                 for w in meta.get("windows") or []:
                     hwnd = int(w.get("hwnd") or 0)
-                    if hwnd and user32.IsWindow(hwnd):
-                        if user32.MoveWindow(hwnd, int(w["x"]), int(w["y"]), int(w["w"]), int(w["h"]), True):
-                            restored_wins += 1
-                clip_restored = False
-                if meta.get("clipboard") is not None and clipboard_set_fn is not None:
-                    clipboard_set_fn(str(meta["clipboard"]))
-                    clip_restored = True
-                return {"ok": True, "name": sn, "restoredFiles": restored_files, "restoredWindows": restored_wins, "restoredClipboard": clip_restored}
-            return {"ok": False, "error": f"Unknown checkpoint action: {act}"}
+                    if not hwnd or not user32.IsWindow(hwnd):
+                        continue
+                    saved_pid = int(w.get("pid") or 0)
+                    if saved_pid:
+                        cur_pid = wintypes.DWORD(0)
+                        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(cur_pid))
+                        if int(cur_pid.value) != saved_pid:
+                            continue
+                    saved_title = str(w.get("title") or "").strip()
+                    if saved_title:
+                        tlen = user32.GetWindowTextLengthW(hwnd)
+                        buf = ctypes.create_unicode_buffer(max(1, tlen + 1))
+                        user32.GetWindowTextW(hwnd, buf, max(1, tlen + 1))
+                        cur_title = buf.value[:100].strip()
+                        if saved_pid == 0 and cur_title != saved_title:
+                            continue
+                    if user32.MoveWindow(hwnd, int(w["x"]), int(w["y"]), int(w["w"]), int(w["h"]), True):
+                        restored_wins += 1
+            clip_restored = False
+            if meta.get("clipboard") is not None and clipboard_set_fn is not None:
+                clipboard_set_fn(str(meta["clipboard"]))
+                clip_restored = True
+            return {"ok": True, "name": sn, "restoredFiles": restored_files, "restoredWindows": restored_wins, "restoredClipboard": clip_restored}
+        return {"ok": False, "error": f"Unknown checkpoint action: {act}"}
 
 
 # ---------------------------------------------------------------------------
 # 11. check_processes (read-only running process inspector + port/duplicate detection)
 # ---------------------------------------------------------------------------
 
-def _redact_cmdline(text: str) -> str:
+def _redact_cmdline(text: str, max_len: int = 220) -> str:
     s = " ".join(str(text or "").split())
     s = re.sub(r"(?i)(--?(?:token|password|secret|api[-_]?key|key)[=\s]+)\S+", r"\1[redacted]", s)
     s = re.sub(r"(?i)\b(?:gh[pousr]_|github_pat_|sk-)[\w-]+", "[redacted]", s)
-    return s[:220]
+    return s[:max_len]
 
 
 def check_processes(
@@ -971,7 +1139,7 @@ if ({want_port} -gt 0) {{
 }}
 $procMap = @{{}}
 Get-Process | ForEach-Object {{ $procMap[[int]$_.Id] = $_ }}
-$rows = @()
+$rows = New-Object System.Collections.Generic.List[object]
 Get-CimInstance Win32_Process | ForEach-Object {{
   $id = [int]$_.ProcessId
   $gp = $procMap[$id]
@@ -979,7 +1147,12 @@ Get-CimInstance Win32_Process | ForEach-Object {{
   $cpuS = if ($gp -and $null -ne $gp.CPU) {{ [math]::Round([double]$gp.CPU, 2) }} else {{ 0.0 }}
   $resp = if ($gp) {{ [bool]$gp.Responding }} else {{ $true }}
   $title = if ($gp -and $gp.MainWindowTitle) {{ [string]$gp.MainWindowTitle }} else {{ '' }}
-  $rows += [pscustomobject]@{{
+  $cl = if ({' $true ' if include_cmdline or detect_duplicates else ' $false '}) {{
+    (([string]$_.CommandLine) -replace '[\x00-\x1f\x7f]+', ' ')
+  }} else {{ '' }}
+  if ($cl.Length -gt 2048) {{ $cl = $cl.Substring(0, 2048) }}
+  if ($title.Length -gt 100) {{ $title = ($title -replace '[\x00-\x1f\x7f]+', ' ').Substring(0, 100) }}
+  $rows.Add([pscustomobject]@{{
     pid = $id
     parentPid = [int]$_.ParentProcessId
     name = [string]$_.Name
@@ -988,16 +1161,15 @@ Get-CimInstance Win32_Process | ForEach-Object {{
     threads = [int]$_.ThreadCount
     responding = $resp
     windowTitle = $title
-    cmdline = if ({' $true ' if include_cmdline or detect_duplicates else ' $false '}) {{
-      (([string]$_.CommandLine) -replace '[\x00-\x1f\x7f]+', ' ')
-    }} else {{ '' }}
-  }}
-  if ($rows[-1].cmdline.Length -gt 320) {{ $rows[-1].cmdline = $rows[-1].cmdline.Substring(0, 320) }}
-  if ($rows[-1].windowTitle.Length -gt 100) {{ $rows[-1].windowTitle = ($rows[-1].windowTitle -replace '[\x00-\x1f\x7f]+', ' ').Substring(0, 100) }}
+    cmdline = $cl
+  }})
 }}
 @{{ portPid = $portPid; totalCount = $rows.Count; items = $rows }} | ConvertTo-Json -Compress -Depth 4
 """
-    raw = _run_ps_json(ps, timeout=15.0)
+    try:
+        raw = _run_ps_json(ps, timeout=15.0)
+    except (subprocess.TimeoutExpired, OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "error": f"Failed to inspect processes: {exc}"}
     if not isinstance(raw, dict):
         return {"ok": False, "error": "Failed to inspect processes"}
     items = raw.get("items") or []
@@ -1006,7 +1178,7 @@ Get-CimInstance Win32_Process | ForEach-Object {{
     port_pid = int(raw.get("portPid") or 0)
 
     # Filter
-    filtered: List[Dict[str, Any]] = []
+    filtered: List[tuple[Dict[str, Any], str]] = []
     for it in items:
         ipid = int(it.get("pid") or 0)
         nm = str(it.get("name") or "")
@@ -1042,11 +1214,11 @@ Get-CimInstance Win32_Process | ForEach-Object {{
             if not rec["responding"]:
                 not_responding.append({"pid": rec["pid"], "name": rec["name"], "windowTitle": rec.get("windowTitle", "")})
             if rec["name"].lower() in ("python.exe", "pythonw.exe", "node.exe", "electron.exe") and cl:
-                sig = f"{rec['name'].lower()}|{_redact_cmdline(cl)[:110]}"
+                sig = f"{rec['name'].lower()}|{_redact_cmdline(cl, max_len=2048)}"
                 by_sig.setdefault(sig, []).append(rec["pid"])
         for sig, pids in by_sig.items():
             if len(pids) > 1:
-                duplicates.append({"count": len(pids), "pids": pids[:10], "signature": sig})
+                duplicates.append({"count": len(pids), "pids": pids[:10], "signature": sig[:220]})
 
     key_fn = {
         "ram": lambda pair: pair[0]["ramMb"],
@@ -1097,25 +1269,28 @@ def win_events(
 $ErrorActionPreference = 'SilentlyContinue'
 $since = (Get-Date).AddMinutes(-{mins})
 $src = {src_lit}
-$events = Get-WinEvent -FilterHashtable @{{ LogName = '{ln}'; Level = {lvl_ps}; StartTime = $since }} -MaxEvents 200 -ErrorAction SilentlyContinue
-$out = @()
+$out = New-Object System.Collections.Generic.List[object]
+$events = Get-WinEvent -FilterHashtable @{{ LogName = '{ln}'; Level = {lvl_ps}; StartTime = $since }} -ErrorAction SilentlyContinue
 foreach ($e in $events) {{
   $prov = [string]$e.ProviderName
-  if ($src -ne '' -and $prov.ToLower() -notlike "*$src*") {{ continue }}
+  if ($src -ne '' -and (-not $prov.ToLower().Contains($src))) {{ continue }}
   $msg = (([string]$e.Message) -replace '[\x00-\x1f\x7f]+', ' ').Trim()
   if ($msg.Length -gt 240) {{ $msg = $msg.Substring(0, 240) }}
-  $out += [pscustomobject]@{{
+  $out.Add([pscustomobject]@{{
     time = $e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
     level = [string]$e.LevelDisplayName
     id = [int]$e.Id
     source = $prov
     message = $msg
-  }}
+  }})
   if ($out.Count -ge {lim}) {{ break }}
 }}
 @{{ ok = $true; logName = '{ln}'; minutes = {mins}; count = $out.Count; events = $out }} | ConvertTo-Json -Compress -Depth 4
 """
-    raw = _run_ps_json(ps, timeout=15.0)
+    try:
+        raw = _run_ps_json(ps, timeout=15.0)
+    except (subprocess.TimeoutExpired, OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "error": f"Failed to read Windows Event Log: {exc}"}
     if not isinstance(raw, dict):
         return {"ok": False, "error": "Failed to read Windows Event Log"}
     evs = raw.get("events")
@@ -1151,16 +1326,28 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
   [pscustomobject]@{ iface = [string]$_.InterfaceAlias; servers = @($_.ServerAddresses | Select-Object -First 3) }
 })
 $ports = @()
+$totalPorts = 0
 if (""" + ("$true" if include_ports else "$false") + r""") {
   $pMap = @{}
   Get-Process | ForEach-Object { $pMap[[int]$_.Id] = [string]$_.Name }
-  $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort -Unique | Select-Object -First 25 | ForEach-Object {
-    [pscustomobject]@{ port = [int]$_.LocalPort; addr = [string]$_.LocalAddress; pid = [int]$_.OwningProcess; proc = $pMap[[int]$_.OwningProcess] }
-  })
+  $seenPorts = @{}
+  $allPorts = New-Object System.Collections.Generic.List[object]
+  Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort, LocalAddress, OwningProcess | ForEach-Object {
+    $k = "$($_.LocalPort)|$($_.LocalAddress)|$($_.OwningProcess)"
+    if (-not $seenPorts.ContainsKey($k)) {
+      $seenPorts[$k] = $true
+      $allPorts.Add([pscustomobject]@{ port = [int]$_.LocalPort; addr = [string]$_.LocalAddress; pid = [int]$_.OwningProcess; proc = $pMap[[int]$_.OwningProcess] })
+    }
+  }
+  $totalPorts = $allPorts.Count
+  $ports = @($allPorts | Select-Object -First 40)
 }
-@{ ips = $ips; gateways = $gw; vpnAdapters = $vpn; dns = $dns; listeningPorts = $ports } | ConvertTo-Json -Compress -Depth 4
+@{ ips = $ips; gateways = $gw; vpnAdapters = $vpn; dns = $dns; totalListeningPorts = $totalPorts; listeningPorts = $ports } | ConvertTo-Json -Compress -Depth 4
 """
-    info = _run_ps_json(ps, timeout=12.0)
+    try:
+        info = _run_ps_json(ps, timeout=12.0)
+    except (subprocess.TimeoutExpired, OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "error": f"Network diagnostics failed: {exc}"}
     if not isinstance(info, dict):
         info = {}
     for k in ("ips", "gateways", "vpnAdapters", "dns", "listeningPorts"):
@@ -1170,7 +1357,11 @@ if (""" + ("$true" if include_ports else "$false") + r""") {
         elif v is None:
             info[k] = []
 
-    proxy_set = {k: bool(os.environ.get(k)) for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") if os.environ.get(k)}
+    proxy_set = {
+        k: True
+        for k, v in os.environ.items()
+        if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") and v
+    }
     dns_probe_host = target or "github.com"
     dns_res: Dict[str, Any] = {"host": dns_probe_host}
     t0 = time.monotonic()
@@ -1226,7 +1417,10 @@ def log_watch(
             data = f.read().decode("utf-8", errors="replace")
         return data.splitlines()[-tl:]
 
-    compiled = re.compile(pat, re.I) if (pat and regex) else None
+    try:
+        compiled = re.compile(pat, re.I) if (pat and regex) else None
+    except re.error as exc:
+        return {"ok": False, "error": f"Invalid regex pattern: {exc}"}
 
     def _matches(line: str) -> bool:
         if not pat:
@@ -1247,7 +1441,7 @@ def log_watch(
             "tail": [ln[:240] for ln in lines],
         }
 
-    # Watch appended bytes until match or timeout
+    # Watch appended bytes until match or timeout (complete lines only, flush on timeout)
     start = time.monotonic()
     previous = fp.stat()
     pos = previous.st_size
@@ -1256,8 +1450,7 @@ def log_watch(
         try:
             current = fp.stat()
             cur_sz = current.st_size
-            if (not os.path.samestat(previous, current) or cur_sz < pos or
-                    (cur_sz == pos and current.st_mtime_ns != previous.st_mtime_ns)):
+            if not os.path.samestat(previous, current) or cur_sz < pos:
                 pos = 0
                 pending = b""
             previous = current
@@ -1267,20 +1460,35 @@ def log_watch(
                     new_data = f.read(min(cur_sz - pos, 256 * 1024))
                     pos = f.tell()
                 chunk = pending + new_data
-                pending = chunk.rsplit(b"\n", 1)[-1][-262144:]
-                for ln in chunk.decode("utf-8", errors="replace").splitlines():
-                    if _matches(ln):
-                        return {
-                            "ok": True,
-                            "path": str(fp),
-                            "matched": True,
-                            "elapsedS": round(time.monotonic() - start, 2),
-                            "matchLine": ln[:300],
-                            "tail": [x[:240] for x in _read_tail()[-15:]],
-                        }
+                if b"\n" in chunk:
+                    complete, pending = chunk.rsplit(b"\n", 1)
+                    pending = pending[-262144:]
+                    for ln in complete.decode("utf-8", errors="replace").splitlines():
+                        if _matches(ln):
+                            return {
+                                "ok": True,
+                                "path": str(fp),
+                                "matched": True,
+                                "elapsedS": round(time.monotonic() - start, 2),
+                                "matchLine": ln[:300],
+                                "tail": [x[:240] for x in _read_tail()[-15:]],
+                            }
+                else:
+                    pending = chunk[-262144:]
         except OSError:
             pass
         time.sleep(0.35)
+    if pending:
+        ln = pending.decode("utf-8", errors="replace").rstrip("\r\n")
+        if _matches(ln):
+            return {
+                "ok": True,
+                "path": str(fp),
+                "matched": True,
+                "elapsedS": round(time.monotonic() - start, 2),
+                "matchLine": ln[:300],
+                "tail": [x[:240] for x in _read_tail()[-15:]],
+            }
     return {
         "ok": True,
         "path": str(fp),
@@ -1305,7 +1513,7 @@ class ClipboardHistoryStore:
         if not self.path.exists():
             return []
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
             return list(raw) if isinstance(raw, list) else []
         except Exception:
             return []
@@ -1313,12 +1521,40 @@ class ClipboardHistoryStore:
     def _save(self, items: List[Dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        try:
+            tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+            last_err: Exception | None = None
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, self.path)
+                    last_err = None
+                    break
+                except PermissionError as exc:
+                    last_err = exc
+                    time.sleep(0.02 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @staticmethod
     def _is_sensitive(text: str) -> bool:
-        return bool(re.search(r"(?i)\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{12,}|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+", text))
+        return bool(
+            re.search(
+                r"(?i)(?:"
+                r"\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[A-Za-z0-9_-]{12,}"
+                r"|AIza[0-9A-Za-z_-]{20,}"
+                r"|Bearer\s+\S+"
+                r"|-----BEGIN\s+[A-Z0-9 ]*PRIVATE\s+KEY-----"
+                r"|://[^/\s:@]+:[^/\s@]+@"
+                r"|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+"
+                r")",
+                text,
+            )
+        )
 
     def record(self, text: str) -> bool:
         clean = str(text or "")
@@ -1386,7 +1622,6 @@ _KEEP_AWAKE_STATE: Dict[str, Any] = {
     "active": False,
     "until": 0.0,
     "display": False,
-    "gen": 0,
     "lock": threading.Lock(),
     "wake": threading.Event(),
     "thread": None,
@@ -1394,21 +1629,19 @@ _KEEP_AWAKE_STATE: Dict[str, Any] = {
 
 
 def _keep_awake_apply(on: bool, display: bool = False) -> None:
-    if os.name != "nt":
+    if os.name != "nt" or _KERNEL32_WIN is None:
         return
     ES_CONTINUOUS = 0x80000000
     ES_SYSTEM_REQUIRED = 0x00000001
     ES_DISPLAY_REQUIRED = 0x00000002
     flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0) | (ES_DISPLAY_REQUIRED if (on and display) else 0)
-    ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    _KERNEL32_WIN.SetThreadExecutionState(wintypes.DWORD(flags))
 
 
 def _keep_awake_worker() -> None:
     """Dedicated single thread owning SetThreadExecutionState (per-thread Win32 API)."""
     applied = (False, False)
     while True:
-        _KEEP_AWAKE_STATE["wake"].wait(timeout=1.0)
-        _KEEP_AWAKE_STATE["wake"].clear()
         with _KEEP_AWAKE_STATE["lock"]:
             active = bool(_KEEP_AWAKE_STATE["active"])
             until = float(_KEEP_AWAKE_STATE["until"])
@@ -1418,13 +1651,17 @@ def _keep_awake_worker() -> None:
                 _KEEP_AWAKE_STATE["until"] = 0.0
                 active = False
                 disp = False
+                until = 0.0
             desired = (active, disp)
+            wait_s: Optional[float] = max(0.05, until - time.time()) if (active and until > 0) else None
         if desired != applied:
             try:
                 _keep_awake_apply(desired[0], display=desired[1])
                 applied = desired
             except Exception:
                 pass
+        _KEEP_AWAKE_STATE["wake"].wait(timeout=wait_s)
+        _KEEP_AWAKE_STATE["wake"].clear()
 
 
 def _ensure_keep_awake_thread() -> None:
@@ -1456,7 +1693,10 @@ $mon = @(Get-CimInstance Win32_VideoController | ForEach-Object {
 $br = Get-CimInstance -Namespace root\WMI -ClassName WmiMonitorBrightness | Select-Object -First 1 CurrentBrightness
 @{ activeScheme = ([string]$ap).Trim(); battery = if ($bat) { @{ percent = [int]$bat.EstimatedChargeRemaining; status = [int]$bat.BatteryStatus } } else { $null }; brightness = if ($br) { [int]$br.CurrentBrightness } else { $null }; displays = $mon } | ConvertTo-Json -Compress -Depth 4
 """
-        info = _run_ps_json(ps, timeout=10.0)
+        try:
+            info = _run_ps_json(ps, timeout=10.0)
+        except (subprocess.TimeoutExpired, OSError, RuntimeError, ValueError) as exc:
+            return {"ok": False, "error": f"Power status query failed: {exc}"}
         if not isinstance(info, dict):
             info = {}
         raw_scheme = str(info.get("activeScheme") or "")
@@ -1497,7 +1737,6 @@ $br = Get-CimInstance -Namespace root\WMI -ClassName WmiMonitorBrightness | Sele
             _KEEP_AWAKE_STATE["active"] = True
             _KEEP_AWAKE_STATE["display"] = bool(keep_display)
             _KEEP_AWAKE_STATE["until"] = (time.time() + mins * 60) if mins > 0 else 0.0
-            _KEEP_AWAKE_STATE["gen"] += 1
         _KEEP_AWAKE_STATE["wake"].set()
         return {"ok": True, "keepAwake": True, "minutes": mins, "keepDisplay": bool(keep_display)}
 
@@ -1507,7 +1746,6 @@ $br = Get-CimInstance -Namespace root\WMI -ClassName WmiMonitorBrightness | Sele
             _KEEP_AWAKE_STATE["active"] = False
             _KEEP_AWAKE_STATE["display"] = False
             _KEEP_AWAKE_STATE["until"] = 0.0
-            _KEEP_AWAKE_STATE["gen"] += 1
         _KEEP_AWAKE_STATE["wake"].set()
         return {"ok": True, "keepAwake": False}
 

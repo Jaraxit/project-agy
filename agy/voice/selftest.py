@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -26,10 +27,8 @@ from voice import (
     AdaptiveSpeechDenoiser,
     EnergyVAD,
     GigaAMStt,
-    MicStreamer,
     SileroSpeechGate,
     StreamingResampler,
-    TranscriptionResult,
     UnifiedTTS,
     UnifiedVoiceEngine,
     VADConfig,
@@ -42,13 +41,12 @@ from voice import (
     discover_gigaam_assets,
     discover_local_piper_assets,
     discover_silero_vad_asset,
-    get_personal_vocab,
     list_audio_devices,
     match_nevada_interrupt,
 )
+from voice import personal_vocab as _personal_vocab_mod
 from voice.personal_vocab import PersonalVocab
 from voice.audio_utils import (
-    DEFAULT_HOTWORDS,
     DEFAULT_INITIAL_PROMPT,
     DEFAULT_MODELS_DIR,
     add_nvidia_dll_dirs,
@@ -347,49 +345,55 @@ def _test_personal_vocab_and_window() -> dict[str, Any]:
 
     with tempfile.TemporaryDirectory() as td:
         vpath = Path(td) / "vocab.json"
-        v = PersonalVocab(vpath)
-        assert v.list_vocab()["counts"] == {"hotwords": 0, "corrections": 0, "wake_aliases": 0}
+        vkey = os.path.normcase(str(vpath.resolve()))
+        try:
+            v = PersonalVocab(vpath)
+            initial_empty = v.list_vocab()["counts"] == {"hotwords": 0, "corrections": 0, "wake_aliases": 0}
 
-        r_add = v.add_word("Ахигаву")
-        r_dup = v.add_word("ахигаву")
-        r_corr = v.learn_correction("острый снег", "острый снек")
-        r_wake = v.add_wake_alias("Нова")
-        # Persistence check via fresh instance
-        v2 = PersonalVocab(vpath)
-        applied = v2.apply_corrections("Расскажи про острый снег латяо, пожалуйста.")
-        # Test max_extra & max_chars cap
-        for i in range(40):
-            v2.add_word(f"СуперТерминНомер{i:02d}")
-        merged = v2.merged_hotwords("Project AGY, Невада", max_extra=10, max_chars=200)
-        # Dynamic wake_aliases picked up cleanly
-        det = WakeWordDetector(personal_vocab=v2)
-        w_alias = det.detect("Нова, который час")
-        # Removal checks
-        v2.remove_word("Ахигаву")
-        v2.remove_wake_alias("Нова")
-        w_after_rm = det.detect("Нова, который час")
+            r_add = v.add_word("Ахигаву")
+            r_dup = v.add_word("ахигаву")
+            r_corr = v.learn_correction("острый снег", "острый снек")
+            r_wake = v.add_wake_alias("Нова")
+            # Persistence check via fresh instance
+            v2 = PersonalVocab(vpath)
+            applied = v2.apply_corrections("Расскажи про острый снег латяо, пожалуйста.")
+            # Test max_extra & max_chars cap
+            for i in range(40):
+                v2.add_word(f"СуперТерминНомер{i:02d}")
+            merged = v2.merged_hotwords("Project AGY, Невада", max_extra=10, max_chars=200)
+            # Dynamic wake_aliases picked up cleanly
+            det = WakeWordDetector(personal_vocab=v2)
+            w_alias = det.detect("Нова, который час")
+            # Removal checks
+            v2.remove_word("Ахигаву")
+            v2.remove_wake_alias("Нова")
+            w_after_rm = det.detect("Нова, который час")
 
-        # 4s active listen window API test
-        eng = UnifiedVoiceEngine(
-            VoiceConfig(stt_engine="gigaam", silent=True, mic_watchdog_enabled=False, personal_vocab_path=str(vpath))
-        )
-        eng.open_active_window(0.25)
-        win_open = eng._is_active_listening()
-        eng.close_active_window()
-        win_closed = not eng._is_active_listening()
-        eng.open_active_window(0.22)
-        time.sleep(0.30)
-        win_expired = not eng._is_active_listening()
+            # 4s active listen window API test
+            eng = UnifiedVoiceEngine(
+                VoiceConfig(stt_engine="gigaam", silent=True, mic_watchdog_enabled=False, personal_vocab_path=str(vpath))
+            )
+            eng.open_active_window(0.25)
+            win_open = eng._is_active_listening()
+            eng.close_active_window()
+            win_closed = not eng._is_active_listening()
+            eng.open_active_window(0.22)
+            time.sleep(0.30)
+            win_expired = not eng._is_active_listening()
 
-        checks = {
-            "add_and_dedupe": r_add["ok"] and r_add["changed"] and r_dup["ok"] and not r_dup["changed"],
-            "learn_and_apply_correction": r_corr["ok"] and applied == "Расскажи про острый снек латяо, пожалуйста.",
-            "merged_hotwords_capped": len(merged) <= 200 and len(merged.split(", ")) <= 12,
-            "dynamic_wake_alias": r_wake["ok"] and w_alias.matched and w_alias.actor == "nevada" and w_alias.command == "который час",
-            "remove_wake_alias": not w_after_rm.matched,
-            "active_window_api": win_open and win_closed and win_expired,
-        }
-        return {"ok": all(checks.values()), "checks": checks, "merged_len": len(merged)}
+            checks = {
+                "initial_empty": initial_empty,
+                "add_and_dedupe": r_add["ok"] and r_add["changed"] and r_dup["ok"] and not r_dup["changed"],
+                "learn_and_apply_correction": r_corr["ok"] and applied == "Расскажи про острый снек латяо, пожалуйста.",
+                "merged_hotwords_capped": len(merged) <= 200 and len(merged.split(", ")) <= 12,
+                "dynamic_wake_alias": r_wake["ok"] and w_alias.matched and w_alias.actor == "nevada" and w_alias.command == "который час",
+                "remove_wake_alias": not w_after_rm.matched,
+                "active_window_api": win_open and win_closed and win_expired,
+            }
+            return {"ok": all(checks.values()), "checks": checks, "merged_len": len(merged)}
+        finally:
+            with _personal_vocab_mod._SINGLETON_LOCK:
+                _personal_vocab_mod._SINGLETONS.pop(vkey, None)
 
 
 def _test_vad() -> dict[str, Any]:
@@ -473,16 +477,19 @@ def _test_silero_and_denoiser(clip_samples: np.ndarray | None, clip_sr: int) -> 
     fan = (0.015 * np.sin(2 * np.pi * 60.0 * t_n) + 0.008 * rng.normal(0.0, 1.0, 32000)).astype(np.float32)
     click = np.pad(np.array([0.4, -0.35, 0.2, -0.1], dtype=np.float32), (8000, 23996))
 
+    a16 = (
+        resample_audio(clip_samples, clip_sr, 16000)
+        if clip_samples is not None and clip_samples.size > 0
+        else None
+    )
+
     if discover_silero_vad_asset():
         gate = SileroSpeechGate()
         gate_ok = gate.load()
         sil_rej = not gate.contains_speech(sil)
         fan_rej = not gate.contains_speech(fan)
         click_rej = not gate.contains_speech(click)
-        speech_pass = True
-        if clip_samples is not None and clip_samples.size > 0:
-            a16 = resample_audio(clip_samples, clip_sr, 16000)
-            speech_pass = gate.contains_speech(a16)
+        speech_pass = gate.contains_speech(a16) if a16 is not None else True
         out["silero"] = {
             "ok": gate_ok and sil_rej and fan_rej and click_rej and speech_pass,
             "load_ms": gate.status()["load_ms"],
@@ -495,13 +502,13 @@ def _test_silero_and_denoiser(clip_samples: np.ndarray | None, clip_sr: int) -> 
     else:
         out["silero"] = {"skipped": True, "reason": "asset_missing"}
 
-    if discover_denoiser_asset() and clip_samples is not None and clip_samples.size > 0:
+    if discover_denoiser_asset() and a16 is not None:
         den = AdaptiveSpeechDenoiser()
-        a16 = np.pad(resample_audio(clip_samples, clip_sr, 16000), (6400, 6400))
-        _, den_clean = den.process_if_noisy(a16)
-        t_s = np.arange(a16.size, dtype=np.float32) / 16000.0
+        a16_pad = np.pad(a16, (6400, 6400))
+        _, den_clean = den.process_if_noisy(a16_pad)
+        t_s = np.arange(a16_pad.size, dtype=np.float32) / 16000.0
         noisy = np.clip(
-            a16 * 0.15 + 0.008 * np.sin(2 * np.pi * 62.0 * t_s) + rng.normal(0.0, 0.015, a16.size),
+            a16_pad * 0.15 + 0.008 * np.sin(2 * np.pi * 62.0 * t_s) + rng.normal(0.0, 0.015, a16_pad.size),
             -1.0,
             1.0,
         ).astype(np.float32)
@@ -518,7 +525,7 @@ def _test_silero_and_denoiser(clip_samples: np.ndarray | None, clip_sr: int) -> 
     return out
 
 
-def _bench_tts(no_network: bool) -> tuple[dict[str, Any], np.ndarray | None, int]:
+def _bench_tts() -> tuple[dict[str, Any], np.ndarray | None, int]:
     tts = UnifiedTTS(TTSConfig(silent=True, provider="auto", voice="baya", rate="+0%"))
     silent_gate_ok = tts.speak("Должно быть тихо.") is False
     legacy_fallback_ok = tts._normalize_provider("edge") == "auto"
@@ -648,7 +655,7 @@ def _bench_whisper(clip_samples: np.ndarray | None, clip_sr: int) -> dict[str, A
     return out
 
 
-def _test_engine_api(clip_samples: np.ndarray | None, clip_sr: int) -> dict[str, Any]:
+def _test_engine_api() -> dict[str, Any]:
     bus_events: list[tuple[str, dict[str, Any]]] = []
 
     class _FakeBus:
@@ -796,7 +803,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         report["devices"] = {"ok": False, "error": str(exc)}
 
-    tts_res, clip, clip_sr = _bench_tts(no_network=args.no_network)
+    tts_res, clip, clip_sr = _bench_tts()
     report["tts"] = tts_res
     report["silero_denoiser"] = _test_silero_and_denoiser(clip, clip_sr)
     report["gigaam"] = _bench_gigaam(clip, clip_sr)
@@ -804,7 +811,7 @@ def main(argv: list[str] | None = None) -> int:
         report["whisper"] = {"skipped": True}
     else:
         report["whisper"] = _bench_whisper(clip, clip_sr)
-    report["engine"] = _test_engine_api(clip, clip_sr)
+    report["engine"] = _test_engine_api()
 
     overall_ok = all(
         section.get("ok", section.get("skipped", False))

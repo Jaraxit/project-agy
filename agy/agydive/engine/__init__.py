@@ -186,6 +186,7 @@ class DesktopEngine:
     def close(self) -> None:
         self.guard.stop()
         self.capture.close()
+        self.audio.close()
 
     def __enter__(self) -> "DesktopEngine":
         return self

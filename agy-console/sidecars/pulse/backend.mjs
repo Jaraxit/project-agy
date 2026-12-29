@@ -20,8 +20,19 @@ const ROLE_WORKER_RE = /^(?:narrator|monitor)(?:-\d+)?$/;
 
 const ROSTER_SCAN_TTL_MS = 2500;
 const RECENT_SCAN_TTL_MS = 2000;
+const APP_DATA_CACHE_TTL_MS = 5000;
+const BUILD_VER_CACHE_TTL_MS = 2000;
 const PAGE_SIZE = 12;
 const MAX_BOARD_LINES = 16;
+
+function logWarn(ctx, err) {
+  if (!err || err.code === 'ENOENT' || err.code === 'ENOTDIR') return;
+  console.error(`[agy-console] ${ctx}: ${err.message || err}`);
+}
+
+let appDataCache = { at: 0, key: '', dirs: [] };
+let buildVerCache = { at: 0, version: '0' };
+const staticAssetCache = new Map(); // file -> { mtimeMs, size, body }
 
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -78,12 +89,15 @@ function readBoardTail(filePath, limit = MAX_BOARD_LINES) {
             time: String(m.time || ''),
           });
         }
-      } catch {}
+      } catch (err) {
+        logWarn('readBoardTail JSON parse', err);
+      }
     }
     const recent = parsed.slice(-limit);
     const head = recent.length ? recent[recent.length - 1].seq : 0;
     return { head, recent };
-  } catch {
+  } catch (err) {
+    logWarn('readBoardTail', err);
     return { head: 0, recent: [] };
   }
 }
@@ -97,29 +111,48 @@ function sidecarAppDataDir() {
 }
 
 export function resolveAppDataDirs() {
+  const envKey = [
+    process.env.ANTIGRAVITY_SIDECAR_APP_DATA_DIR || '',
+    process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || '',
+    process.env.ANTIGRAVITY_APP_DATA_DIR || '',
+  ].join('\0');
+  const now = Date.now();
+  if (appDataCache.key === envKey && now - appDataCache.at < APP_DATA_CACHE_TTL_MS) {
+    return appDataCache.dirs;
+  }
+
+  let dirs = [];
   const explicit = sidecarAppDataDir();
   if (explicit !== null) {
-    return explicit && existsSync(join(explicit, 'brain')) ? [explicit] : [];
-  }
-  const dataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
-  if (dataDir) {
-    for (let d = dataDir; d !== dirname(d); d = dirname(d)) {
-      if (basename(d) !== 'sidecar_data') continue;
-      const appData = dirname(d);
-      return existsSync(join(appData, 'brain')) ? [appData] : [];
+    dirs = explicit && existsSync(join(explicit, 'brain')) ? [explicit] : [];
+  } else {
+    const dataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    let resolvedFromDataDir = false;
+    if (dataDir) {
+      for (let d = dataDir; d !== dirname(d); d = dirname(d)) {
+        if (basename(d) !== 'sidecar_data') continue;
+        const appData = dirname(d);
+        dirs = existsSync(join(appData, 'brain')) ? [appData] : [];
+        resolvedFromDataDir = true;
+        break;
+      }
+    }
+    if (!resolvedFromDataDir) {
+      const envDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
+      if (envDir && existsSync(join(envDir, 'brain'))) {
+        dirs = [resolvePath(envDir)];
+      } else {
+        const root = join(homedir(), '.gemini');
+        const preferred = join(root, 'antigravity');
+        if (existsSync(join(preferred, 'brain'))) dirs.push(preferred);
+        for (const name of safeReaddir(root).sort()) {
+          const cand = join(root, name);
+          if (cand !== preferred && existsSync(join(cand, 'brain'))) dirs.push(cand);
+        }
+      }
     }
   }
-  const envDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
-  if (envDir && existsSync(join(envDir, 'brain'))) return [resolvePath(envDir)];
-
-  const root = join(homedir(), '.gemini');
-  const preferred = join(root, 'antigravity');
-  const dirs = [];
-  if (existsSync(join(preferred, 'brain'))) dirs.push(preferred);
-  for (const name of safeReaddir(root).sort()) {
-    const cand = join(root, name);
-    if (cand !== preferred && existsSync(join(cand, 'brain'))) dirs.push(cand);
-  }
+  appDataCache = { at: now, key: envKey, dirs };
   return dirs;
 }
 
@@ -234,12 +267,13 @@ function unquoteArg(val) {
  */
 function scanTranscriptSubagents(appData, convId) {
   const compactLog = brainDirOf(appData, convId, '.system_generated', 'logs', 'transcript.jsonl');
-  if (!compactLog || !existsSync(compactLog)) return [];
+  if (!compactLog) return [];
   let st;
   try {
     st = statSync(compactLog);
     if (!st.isFile() || st.size === 0) return [];
-  } catch {
+  } catch (err) {
+    logWarn('scanTranscriptSubagents stat', err);
     return [];
   }
   const prev = subagentIndexCache.get(convId);
@@ -264,7 +298,9 @@ function scanTranscriptSubagents(appData, convId) {
               pendingRoles.push({ role: role || 'subagent', typeName });
             }
           }
-        } catch {}
+        } catch (err) {
+          logWarn('scanTranscriptSubagents invoke_subagent parse', err);
+        }
       } else if (line.includes('Created the following subagent')) {
         try {
           const step = JSON.parse(line);
@@ -281,10 +317,14 @@ function scanTranscriptSubagents(appData, convId) {
               addedAt: Number.isFinite(addedAt) ? addedAt : 0,
             });
           }
-        } catch {}
+        } catch (err) {
+          logWarn('scanTranscriptSubagents subagent-created parse', err);
+        }
       }
     }
-  } catch {}
+  } catch (err) {
+    logWarn('scanTranscriptSubagents read', err);
+  }
   const items = Array.from(byId.values());
   subagentIndexCache.set(convId, { size: st.size, mtime: st.mtimeMs, items });
   return items;
@@ -316,12 +356,19 @@ function scanRecentConversations(appDataDirs, limit = PAGE_SIZE) {
       if (!ID_RE.test(id)) continue;
       const fullLog = join(brain, id, '.system_generated', 'logs', 'transcript_full.jsonl');
       const compactLog = join(brain, id, '.system_generated', 'logs', 'transcript.jsonl');
-      const p = existsSync(fullLog) ? fullLog : existsSync(compactLog) ? compactLog : null;
-      if (!p) continue;
+      let st = null;
       try {
-        const st = statSync(p);
-        found.push({ id, appData, mtime: st.mtimeMs });
-      } catch {}
+        st = statSync(fullLog);
+      } catch (err) {
+        logWarn('scanRecentConversations fullLog', err);
+        try {
+          st = statSync(compactLog);
+        } catch (err2) {
+          logWarn('scanRecentConversations compactLog', err2);
+          continue;
+        }
+      }
+      found.push({ id, appData, mtime: st.mtimeMs });
     }
   }
   found.sort((a, b) => b.mtime - a.mtime);
@@ -427,22 +474,39 @@ function rankSwarmMembers(membersObj, selfId, { hideKilled, includeRoles }) {
 }
 
 export function getBuildVersion() {
+  const now = Date.now();
+  if (now - buildVerCache.at < BUILD_VER_CACHE_TTL_MS && buildVerCache.version !== '0') {
+    return buildVerCache.version;
+  }
   let maxMtime = 0;
   for (const [, [file]] of STATIC_FILES) {
     try {
       const m = statSync(join(__dirname, file)).mtimeMs;
       if (m > maxMtime) maxMtime = m;
-    } catch {}
+    } catch (err) {
+      logWarn(`getBuildVersion(${file})`, err);
+    }
   }
-  return String(Math.floor(maxMtime));
+  const version = String(Math.floor(maxMtime));
+  buildVerCache = { at: now, version };
+  return version;
 }
 
 export function getStaticAsset(pathname) {
   const entry = STATIC_FILES.get(pathname);
   if (!entry) return null;
   const [file, contentType] = entry;
+  const fullPath = join(__dirname, file);
   try {
-    let body = readFileSync(join(__dirname, file), 'utf-8');
+    const st = statSync(fullPath);
+    const cached = staticAssetCache.get(file);
+    let body;
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      body = cached.body;
+    } else {
+      body = readFileSync(fullPath, 'utf-8');
+      staticAssetCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, body });
+    }
     if (pathname === '/' || pathname === '/index.html') {
       const v = getBuildVersion();
       body = body
@@ -450,7 +514,8 @@ export function getStaticAsset(pathname) {
         .replace(/\/app\.js(?:\?[^"']*)?/g, `/app.js?v=${v}`);
     }
     return { contentType, body };
-  } catch {
+  } catch (err) {
+    logWarn(`getStaticAsset(${file})`, err);
     return null;
   }
 }
@@ -473,6 +538,7 @@ export function handleStream(params, defaultConvId = '') {
       panes: [],
       totalAvailable: 0,
       pageOffset: 0,
+      appDataDirs,
     });
   }
   let convId = requestedConv;
@@ -522,13 +588,15 @@ export function handleStream(params, defaultConvId = '') {
       for (const s of discoveredSubs.slice(-24)) {
         const sApp = findConvAppData(appDataDirs, s.conversationId);
         const sLog = brainDirOf(sApp, s.conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-        if (!sLog || !existsSync(sLog)) continue;
+        if (!sLog) continue;
         try {
           if (nowMs - statSync(sLog).mtimeMs < 600_000) {
             hasLiveSubagents = true;
             break;
           }
-        } catch {}
+        } catch (err) {
+          logWarn('hasLiveSubagents stat', err);
+        }
       }
     }
 
@@ -579,6 +647,7 @@ export function handleStream(params, defaultConvId = '') {
           panes: top,
           totalAvailable: built.length,
           pageOffset: 0,
+          appDataDirs,
         });
       }
       totalAvailable = filtered.length;
@@ -613,6 +682,7 @@ export function handleStream(params, defaultConvId = '') {
           panes: [selfPane],
           totalAvailable: 1,
           pageOffset: 0,
+          appDataDirs,
         });
       }
 
@@ -621,7 +691,7 @@ export function handleStream(params, defaultConvId = '') {
           const sApp = findConvAppData(appDataDirs, s.conversationId);
           const sLog = brainDirOf(sApp, s.conversationId, '.system_generated', 'logs', 'transcript.jsonl');
           let mtime = s.addedAt || 0;
-          try { if (sLog && existsSync(sLog)) mtime = Math.max(mtime, statSync(sLog).mtimeMs); } catch {}
+          try { if (sLog) mtime = Math.max(mtime, statSync(sLog).mtimeMs); } catch (err) { logWarn('subList stat', err); }
           return { ...s, mtime };
         })
         .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
@@ -654,6 +724,7 @@ export function handleStream(params, defaultConvId = '') {
           panes: combined,
           totalAvailable: 1 + subList.length,
           pageOffset: 0,
+          appDataDirs,
         });
       }
 
@@ -665,6 +736,7 @@ export function handleStream(params, defaultConvId = '') {
         panes: [selfPane],
         totalAvailable: 1,
         pageOffset: 0,
+        appDataDirs,
       });
     }
   }
@@ -677,14 +749,15 @@ export function handleStream(params, defaultConvId = '') {
     panes,
     totalAvailable,
     pageOffset,
+    appDataDirs,
   });
 }
 
-function finalizeResponse({ modeResolved, convId, swarmInfo, panes, totalAvailable, pageOffset }) {
+function finalizeResponse({ modeResolved, convId, swarmInfo, panes, totalAvailable, pageOffset, appDataDirs }) {
   let bgTasks = [];
   if (convId && isValidId(convId)) {
-    const appDataDirs = resolveAppDataDirs();
-    const appData = findConvAppData(appDataDirs, convId);
+    const dirs = appDataDirs || resolveAppDataDirs();
+    const appData = findConvAppData(dirs, convId);
     const compactLog = brainDirOf(appData, convId, '.system_generated', 'logs', 'transcript.jsonl');
     const tasksDir = brainDirOf(appData, convId, '.system_generated', 'tasks');
     if (compactLog) bgTasks = scanBackgroundTasks(compactLog, tasksDir, convId);

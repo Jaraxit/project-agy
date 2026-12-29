@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -37,6 +38,10 @@ import com.agyphone.app.data.PrefsStore
  * the foreground Service.
  */
 class IncomingCallOverlay(private val context: Context) {
+    companion object {
+        private const val TAG = "IncomingCallOverlay"
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private var rootView: View? = null
@@ -290,7 +295,8 @@ class IncomingCallOverlay(private val context: Context) {
                     playTogether(sx, sy, al)
                     start()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to display incoming call overlay", e)
                 dismissNow()
             }
         }
@@ -303,7 +309,8 @@ class IncomingCallOverlay(private val context: Context) {
     private fun dismissNow() {
         try {
             pulseAnim?.cancel()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to cancel overlay pulse animation", e)
         }
         pulseAnim = null
         val v = rootView
@@ -311,7 +318,8 @@ class IncomingCallOverlay(private val context: Context) {
         if (v != null) {
             try {
                 windowManager?.removeView(v)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to remove incoming call overlay view", e)
             }
         }
     }

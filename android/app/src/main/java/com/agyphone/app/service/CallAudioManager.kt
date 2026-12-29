@@ -16,12 +16,17 @@ import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
+import android.util.Log
 import com.agyphone.app.data.BridgeRepository
 import java.io.File
 import java.util.Locale
 import java.util.UUID
 
 class CallAudioManager(private val context: Context) {
+    companion object {
+        private const val TAG = "CallAudioManager"
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -46,7 +51,8 @@ class CallAudioManager(private val context: Context) {
                 if (ttsReady) {
                     try {
                         tts?.language = Locale.forLanguageTag("ru-RU")
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to set default TTS language", e)
                     }
                 }
             }
@@ -95,14 +101,16 @@ class CallAudioManager(private val context: Context) {
                 .build()
             ringFocusRequest = req
             audioManager.requestAudioFocus(req)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to request ring audio focus", e)
         }
     }
 
     private fun abandonRingFocus() {
         try {
             ringFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to abandon ring audio focus", e)
         }
         ringFocusRequest = null
     }
@@ -121,14 +129,16 @@ class CallAudioManager(private val context: Context) {
                 .build()
             speechFocusRequest = req
             audioManager.requestAudioFocus(req)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to request speech audio focus", e)
         }
     }
 
     private fun abandonSpeechFocus() {
         try {
             speechFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to abandon speech audio focus", e)
         }
         speechFocusRequest = null
     }
@@ -151,22 +161,36 @@ class CallAudioManager(private val context: Context) {
                 prepare()
                 start()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start ringtone MediaPlayer", e)
         }
 
         try {
             val vibrator = getVibrator()
             val pattern = longArrayOf(0, 750, 1050)
             vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start ringtone vibration", e)
         }
     }
 
     fun stopRinging() {
-        try { ringPlayer?.stop() } catch (_: Exception) {}
-        try { ringPlayer?.release() } catch (_: Exception) {}
+        try {
+            ringPlayer?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to stop ringPlayer", e)
+        }
+        try {
+            ringPlayer?.release()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release ringPlayer", e)
+        }
         ringPlayer = null
-        try { getVibrator()?.cancel() } catch (_: Exception) {}
+        try {
+            getVibrator()?.cancel()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to cancel vibrator", e)
+        }
         abandonRingFocus()
     }
 
@@ -199,7 +223,8 @@ class CallAudioManager(private val context: Context) {
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = false
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to configure speakerphone=$speakerOn", e)
         }
     }
 
@@ -218,7 +243,8 @@ class CallAudioManager(private val context: Context) {
                 audioManager.isSpeakerphoneOn = false
             }
             audioManager.mode = AudioManager.MODE_NORMAL
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to restore audio mode", e)
         }
     }
 
@@ -315,19 +341,39 @@ class CallAudioManager(private val context: Context) {
 
     fun stopAiAudio() {
         pendingTtsCallback = null
-        try { voicePlayer?.stop() } catch (_: Exception) {}
-        try { voicePlayer?.release() } catch (_: Exception) {}
+        try {
+            voicePlayer?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to stop voicePlayer", e)
+        }
+        try {
+            voicePlayer?.release()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release voicePlayer", e)
+        }
         voicePlayer = null
-        try { currentTempAudio?.delete() } catch (_: Exception) {}
+        try {
+            currentTempAudio?.let { if (it.exists() && !it.delete()) Log.w(TAG, "Could not delete temp audio: ${it.name}") }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to delete temp audio file", e)
+        }
         currentTempAudio = null
-        try { tts?.stop() } catch (_: Exception) {}
+        try {
+            tts?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to stop TTS", e)
+        }
         abandonSpeechFocus()
     }
 
     fun release() {
         stopRinging()
         exitCallAudioMode()
-        try { tts?.shutdown() } catch (_: Exception) {}
+        try {
+            tts?.shutdown()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to shutdown TTS", e)
+        }
         tts = null
         BridgeRepository.setTtsReady(false)
     }

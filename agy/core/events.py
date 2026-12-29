@@ -10,7 +10,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 EventCallback = Callable[[str, dict[str, Any]], Any]
 
@@ -58,7 +58,7 @@ def setup_logging(
 
     if console:
         has_console = any(
-            isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler)
+            isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler)
             for h in root_logger.handlers
         )
         if not has_console:
@@ -183,9 +183,14 @@ class EventBus:
                         topic_arg = record["topic"]
                         payload_arg = dict(data)
                         cb_ref = sub.callback
-                        target_loop.call_soon_threadsafe(
-                            lambda _lp=target_loop, _cb=cb_ref, _t=topic_arg, _p=payload_arg: _lp.create_task(_cb(_t, _p))
-                        )
+                        try:
+                            target_loop.call_soon_threadsafe(
+                                lambda _lp=target_loop, _cb=cb_ref, _t=topic_arg, _p=payload_arg: _lp.create_task(_cb(_t, _p))
+                            )
+                        except RuntimeError:
+                            self._logger.debug(
+                                "Event loop closed while scheduling async subscriber on topic %s", topic
+                            )
                     else:
                         self._logger.debug(
                             "No running loop for async subscriber on topic %s", topic
@@ -195,19 +200,22 @@ class EventBus:
                     if inspect.isawaitable(res):
                         target_loop = sub.loop or default_loop
                         if target_loop is not None and not target_loop.is_closed():
-                            target_loop.call_soon_threadsafe(
-                                lambda _lp=target_loop, _coro=res: _lp.create_task(_coro)  # type: ignore[arg-type]
-                            )
+                            try:
+                                target_loop.call_soon_threadsafe(
+                                    lambda _lp=target_loop, _coro=res: _lp.create_task(_coro)  # type: ignore[arg-type]
+                                )
+                            except RuntimeError:
+                                if inspect.iscoroutine(res):
+                                    res.close()
+                                self._logger.debug(
+                                    "Event loop closed while scheduling awaitable on topic %s", topic
+                                )
                         elif inspect.iscoroutine(res):
                             res.close()
             except Exception:
                 self._logger.exception("EventBus subscriber error on topic %s", topic)
 
         return record
-
-    async def aemit(self, topic: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Async-friendly wrapper around :meth:`emit`."""
-        return self.emit(topic, payload)
 
     def recent(self, limit: int = 100, topic: str | None = None) -> list[dict[str, Any]]:
         """Return up to ``limit`` most recent events (oldest -> newest)."""
@@ -234,10 +242,6 @@ class EventBus:
         """Clear the ring buffer (keeps subscribers)."""
         with self._lock:
             self._buffer.clear()
-
-    def subscriber_count(self) -> int:
-        with self._lock:
-            return len(self._subs)
 
 
 __all__ = [

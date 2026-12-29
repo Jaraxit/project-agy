@@ -70,12 +70,19 @@ DESTRUCTIVE_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], RiskLevel, str], ...] = 
 )
 
 RISKY_LAUNCH_PATTERNS: tuple[tuple[re.Pattern[str], RiskLevel, str], ...] = (
-    (re.compile(r"\b(?:cmd|powershell|pwsh|wt|regedit|diskpart|shutdown|bcdedit|msconfig|taskkill|netsh|sc|wmic|cscript|wscript|mshta|rundll32)(?:\.exe)?\b|\.(?:bat|ps1|vbs|cmd)\b", re.I), "medium", "Запуск системной консоли, утилиты или скрипта"),
+    (
+        re.compile(
+            r"(?:^|[\s\"'\\/])(?:cmd|powershell|pwsh|wt|regedit|diskpart|shutdown|bcdedit|msconfig|taskkill|netsh|sc|wmic|cscript|wscript|mshta|rundll32|python|pythonw|wsl|bash|schtasks|certutil|msiexec|bitsadmin|icacls|takeown)(?:\.exe)?(?=$|[\s\"'|;&])|\.(?:bat|ps1|vbs|cmd)(?=$|[\s\"'|;&])",
+            re.I,
+        ),
+        "medium",
+        "Запуск системной консоли, утилиты или скрипта",
+    ),
 )
 
 RISKY_PROMPT_KEYWORDS: tuple[tuple[re.Pattern[str], RiskLevel, str], ...] = (
     (re.compile(r"удалить\s+навсегда|безвозвратн|permanently\s+delete|empty\s+recycle|очистить\s+корзин", re.I), "high", "Безвозвратное удаление"),
-    (re.compile(r"\bоплат(?:ить|а)\b|\bперевест(?:и|и)\s+деньг|\bpay\s+now\b|\bplace\s+order\b|\bcheckout\b|\bwire\s+transfer\b", re.I), "high", "Платёжное или финансовое действие"),
+    (re.compile(r"\bоплат(?:ить|а)\b|\bперев(?:ести|еду|едём|едем|едёте|едите|од)\s+деньг|\bpay\s+now\b|\bplace\s+order\b|\bcheckout\b|\bwire\s+transfer\b", re.I), "high", "Платёжное или финансовое действие"),
     (re.compile(r"отправит(?:ь|е)\s+(?:письм|сообщени|мейл|email)|send\s+(?:email|message)", re.I), "medium", "Отправка сообщения или письма"),
     (re.compile(r"несохран|unsaved|discard\s+changes|не\s+сохраня", re.I), "high", "Риск потери несохранённой работы"),
 )
@@ -134,19 +141,11 @@ class SafetyGate:
         """Evaluate whether a DSL action may execute now."""
         verb = action.verb
 
-        # Always permit verbal/stop/clarification markers
+        # Always permit DONE marker
         if verb == "DONE":
             return SafetyDecision(allowed=True, risk="none")
 
-        if verb == "ASK":
-            return SafetyDecision(
-                allowed=False,
-                needs_confirm=True,
-                risk="medium",
-                reason=action.text or "Требуется подтверждение пользователя",
-            )
-
-        # Emergency stop blocks everything except SAY/DONE
+        # Emergency stop blocks everything except SAY/DONE (including ASK)
         if self.emergency_stop_event.is_set():
             if verb == "SAY":
                 return SafetyDecision(allowed=True, risk="none")
@@ -169,25 +168,15 @@ class SafetyGate:
                 reason="Режим паузы — действия приостановлены",
             )
 
-        if mode == "guide":
-            if verb in ("CIRCLE", "INFINITY", "PATH"):
-                if action.hold:
-                    return SafetyDecision(
-                        allowed=False,
-                        needs_confirm=False,
-                        risk="low",
-                        reason="Режим GUIDE запрещает рисование (drag); используй move",
-                    )
-                return SafetyDecision(allowed=True, risk="none")
-            if verb not in GUIDE_ALLOWED_VERBS:
-                return SafetyDecision(
-                    allowed=False,
-                    needs_confirm=False,
-                    risk="low",
-                    reason="Режим GUIDE запрещает клики и ввод",
-                )
+        if verb == "ASK":
+            return SafetyDecision(
+                allowed=False,
+                needs_confirm=True,
+                risk="medium",
+                reason=action.text or "Требуется подтверждение пользователя",
+            )
 
-        # Coordinate bounds sanity check
+        # Coordinate bounds sanity check (runs before GUIDE early return)
         if frame is not None and verb in (
             "MOVE",
             "POINT",
@@ -199,6 +188,7 @@ class SafetyGate:
             "DRAG",
             "CIRCLE",
             "INFINITY",
+            "PATH",
             "SCROLL",
             "ZOOM",
         ):
@@ -215,6 +205,24 @@ class SafetyGate:
                     needs_confirm=False,
                     risk="low",
                     reason="Конечные координаты вне границ экрана",
+                )
+
+        if mode == "guide":
+            if verb in ("CIRCLE", "INFINITY", "PATH"):
+                if action.hold:
+                    return SafetyDecision(
+                        allowed=False,
+                        needs_confirm=False,
+                        risk="low",
+                        reason="Режим GUIDE запрещает рисование (drag); используй move",
+                    )
+                return SafetyDecision(allowed=True, risk="none")
+            if verb not in GUIDE_ALLOWED_VERBS:
+                return SafetyDecision(
+                    allowed=False,
+                    needs_confirm=False,
+                    risk="low",
+                    reason="Режим GUIDE запрещает клики и ввод",
                 )
 
         # Non-mutating visual guidance is always safe
@@ -241,19 +249,22 @@ class SafetyGate:
                 if pattern.search(action.text):
                     return SafetyDecision(allowed=False, needs_confirm=True, risk=risk, reason=reason)
 
-        # Context-aware check on active window title + model SAY intent for mutating input/launches
+        # Context-aware check on active window title + model SAY intent (+ target text for CLICK_TEXT/SCROLL_TO)
         is_risky_context_verb = verb in (
             "CLICK",
             "DCLICK",
             "TCLICK",
             "RCLICK",
+            "CLICK_TEXT",
+            "SCROLL_TO",
             "DRAG",
             "KEY",
             "TYPE",
             "LAUNCH",
         ) or (verb in ("CIRCLE", "INFINITY", "PATH") and action.hold)
         if is_risky_context_verb:
-            combined = f"{active_window_title} {last_say}"
+            extra_target = action.text if verb in ("CLICK_TEXT", "SCROLL_TO") else ""
+            combined = f"{active_window_title} {last_say} {extra_target}"
             for pattern, risk, reason in RISKY_PROMPT_KEYWORDS:
                 if pattern.search(combined):
                     return SafetyDecision(allowed=False, needs_confirm=True, risk=risk, reason=reason)

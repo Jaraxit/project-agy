@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import threading
+import time
 from typing import Any
 
 
@@ -347,7 +348,7 @@ def load_prompt_from_config(config_path: str | Path | None = None) -> tuple[bool
     for path in candidates:
         if path.exists():
             try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
+                loaded = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(loaded, dict):
                     raw = loaded
                     break
@@ -391,7 +392,7 @@ def sync_to_gemini_md(
 
     backup_path = ""
     if path.exists():
-        existing = path.read_text(encoding="utf-8")
+        existing = path.read_text(encoding="utf-8-sig")
         s_idx = existing.find(MARKER_START)
         e_pos = existing.find(MARKER_END, s_idx + len(MARKER_START)) if s_idx != -1 else -1
         if s_idx != -1 and e_pos != -1:
@@ -416,8 +417,27 @@ def sync_to_gemini_md(
         updated = block + "\n"
 
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(updated, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(updated)
+            fh.flush()
+            os.fsync(fh.fileno())
+        last_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                os.replace(tmp, path)
+                last_err = None
+                break
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.025 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return {
         "ok": True,
         "path": str(path),

@@ -17,12 +17,22 @@ import io
 import json
 import os
 import re
+import secrets
 import subprocess
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from core.ssl_utils import get_ssl_context
+from .agy_runner import kill_process_tree
+
+_DPI_AWARE_DONE = False
+_ENGINE_CACHE_SET = False
+_ENGINE_CACHE_MOD: Any = None
+_YT_VID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YT_CLIENT_VERSION = os.environ.get("AGY_YT_CLIENT_VERSION", "2.20261201.00.00")
 
 
 def _opt_int(val: Any) -> Optional[int]:
@@ -32,10 +42,14 @@ def _opt_int(val: Any) -> Optional[int]:
 
 
 def _ensure_dpi_aware() -> None:
+    global _DPI_AWARE_DONE
+    if _DPI_AWARE_DONE:
+        return
     mod = _import_agydive_engine()
     if mod is not None and hasattr(mod, "ensure_dpi_aware"):
         try:
             mod.ensure_dpi_aware()
+            _DPI_AWARE_DONE = True
             return
         except Exception:
             pass
@@ -44,10 +58,12 @@ def _ensure_dpi_aware() -> None:
         u32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
         u32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
         if u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            _DPI_AWARE_DONE = True
             return
         u32.SetProcessDPIAware.argtypes = []
         u32.SetProcessDPIAware.restype = wintypes.BOOL
-        u32.SetProcessDPIAware()
+        if u32.SetProcessDPIAware():
+            _DPI_AWARE_DONE = True
     except Exception:
         pass
 
@@ -134,37 +150,47 @@ def _session_list_json(sessions: Any) -> List[Dict[str, Any]]:
 
 
 def _run_ps(script: str, timeout_s: float = 20.0) -> Dict[str, Any]:
+    """Run PowerShell script via stdin (avoids Windows 32K -EncodedCommand limit) and kill process tree on timeout."""
     wrapped = (
+        "[Console]::InputEncoding = [System.Text.Encoding]::UTF8\r\n"
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r\n"
         "$OutputEncoding = [System.Text.Encoding]::UTF8\r\n"
         f"{script}\r\n"
     )
-    encoded = base64.b64encode(wrapped.encode("utf-16le")).decode("ascii")
+    proc: Optional[subprocess.Popen[str]] = None
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [
                 "powershell.exe",
                 "-NoProfile",
                 "-NonInteractive",
                 "-ExecutionPolicy",
                 "Bypass",
-                "-EncodedCommand",
-                encoded,
+                "-Command",
+                "-",
             ],
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout_s,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        stdout, stderr = proc.communicate(input=wrapped, timeout=timeout_s)
         return {
             "ok": proc.returncode == 0,
             "exitCode": proc.returncode,
-            "stdout": (proc.stdout or "").strip(),
-            "stderr": (proc.stderr or "").strip(),
+            "stdout": stdout or "",
+            "stderr": (stderr or "").strip(),
         }
     except subprocess.TimeoutExpired:
+        if proc is not None:
+            kill_process_tree(proc.pid)
+            try:
+                proc.communicate(timeout=3.0)
+            except Exception:
+                pass
         return {"ok": False, "exitCode": -1, "stdout": "", "stderr": f"Timeout after {timeout_s}s"}
     except Exception as exc:
         return {"ok": False, "exitCode": 1, "stdout": "", "stderr": str(exc)}
@@ -180,13 +206,14 @@ def _escape_ps(s: str) -> str:
 def search_youtube_top_video(query: str, timeout_s: float = 10.0) -> List[Dict[str, str]]:
     """Search YouTube via Innertube JSON API (no EU consent redirect), HTML fallback."""
     results: List[Dict[str, str]] = []
+    ssl_ctx = get_ssl_context()
     try:
         body = json.dumps(
             {
                 "context": {
                     "client": {
                         "clientName": "WEB",
-                        "clientVersion": "2.20250201.00.00",
+                        "clientVersion": _YT_CLIENT_VERSION,
                         "hl": "ru",
                         "gl": "UA",
                     }
@@ -206,8 +233,8 @@ def search_youtube_top_video(query: str, timeout_s: float = 10.0) -> List[Dict[s
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        with urllib.request.urlopen(req, timeout=timeout_s, context=ssl_ctx) as resp:
+            data = json.loads(resp.read(2_000_000).decode("utf-8", errors="replace"))
         sections = (
             data.get("contents", {})
             .get("twoColumnSearchResultsRenderer", {})
@@ -220,7 +247,9 @@ def search_youtube_top_video(query: str, timeout_s: float = 10.0) -> List[Dict[s
                 vr = item.get("videoRenderer")
                 if not vr or not vr.get("videoId"):
                     continue
-                vid = vr["videoId"]
+                vid = str(vr["videoId"]).strip()
+                if not _YT_VID_RE.fullmatch(vid):
+                    continue
                 title_runs = vr.get("title", {}).get("runs") or []
                 title = "".join(r.get("text", "") for r in title_runs) or vr.get("title", {}).get("simpleText", "")
                 owner_runs = vr.get("ownerText", {}).get("runs") or []
@@ -253,8 +282,8 @@ def search_youtube_top_video(query: str, timeout_s: float = 10.0) -> List[Dict[s
                 "Cookie": "SOCS=CAI; CONSENT=YES+cb",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            html = resp.read().decode("utf-8", errors="replace")
+        with urllib.request.urlopen(req, timeout=timeout_s, context=ssl_ctx) as resp:
+            html = resp.read(2_000_000).decode("utf-8", errors="replace")
         m = re.search(r'"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"', html)
         if m:
             vid = m.group(1)
@@ -274,12 +303,17 @@ def search_youtube_top_video(query: str, timeout_s: float = 10.0) -> List[Dict[s
 
 
 def _import_agydive_engine() -> Any:
+    global _ENGINE_CACHE_SET, _ENGINE_CACHE_MOD
+    if _ENGINE_CACHE_SET:
+        return _ENGINE_CACHE_MOD
     try:
         import agydive.engine as eng_mod  # type: ignore
 
-        return eng_mod
+        _ENGINE_CACHE_MOD = eng_mod
     except Exception:
-        return None
+        _ENGINE_CACHE_MOD = None
+    _ENGINE_CACHE_SET = True
+    return _ENGINE_CACHE_MOD
 
 
 class FastPCController:
@@ -289,9 +323,6 @@ class FastPCController:
         self._agydive = agydive
         self._audio_ctl: Any = None
         self.screenshots_dir = Path(screenshots_dir) if screenshots_dir else (Path.cwd() / "data" / "screenshots")
-
-    def set_agydive(self, agydive: Any) -> None:
-        self._agydive = agydive
 
     @property
     def engine(self) -> Any:
@@ -399,7 +430,9 @@ class FastPCController:
         out_path = self.screenshots_dir / "last_screen.png"
         hx = _opt_int(hover_x)
         hy = _opt_int(hover_y)
+        prev_cursor: Optional[Tuple[int, int]] = None
         if hx is not None and hy is not None:
+            prev_cursor = self._cursor_pos()
             mod = _import_agydive_engine()
             if mod is not None and hasattr(mod, "move"):
                 try:
@@ -420,9 +453,13 @@ class FastPCController:
             from PIL import ImageGrab
 
             img = ImageGrab.grab(all_screens=False)
-            tmp_path = self.screenshots_dir / f".last_screen.{os.getpid()}.tmp.png"
-            img.save(tmp_path, format="PNG")
-            os.replace(tmp_path, out_path)
+            tmp_path = self.screenshots_dir / f".last_screen.{os.getpid()}.{secrets.token_hex(6)}.tmp.png"
+            try:
+                img.save(tmp_path, format="PNG")
+                os.replace(tmp_path, out_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
             w, h = img.size
             cx, cy = self._cursor_pos()
             vs = _virtual_screen_metrics()
@@ -433,6 +470,8 @@ class FastPCController:
                 "height": h,
                 "dimensions": f"{w}x{h}",
                 "origin": {"x": 0, "y": 0},
+                "monitor": "primary",
+                "allScreens": False,
                 "virtualScreen": vs,
                 "dpiAware": True,
                 "cursor": {"x": cx, "y": cy},
@@ -440,6 +479,23 @@ class FastPCController:
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+        finally:
+            if prev_cursor is not None:
+                px, py = prev_cursor
+                mod = _import_agydive_engine()
+                if mod is not None and hasattr(mod, "move"):
+                    try:
+                        mod.move(px, py)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        u32 = ctypes.WinDLL("user32")
+                        u32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+                        u32.SetCursorPos.restype = wintypes.BOOL
+                        u32.SetCursorPos(px, py)
+                    except Exception:
+                        pass
 
     # -------- Audio / Media --------
 
@@ -495,8 +551,8 @@ class FastPCController:
                 u32 = ctypes.WinDLL("user32")
                 u32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
                 u32.keybd_event.restype = None
-                u32.keybd_event(vk, 0, 0, 0)
-                u32.keybd_event(vk, 0, 2, 0)
+                u32.keybd_event(vk, 0, 0x01, 0)
+                u32.keybd_event(vk, 0, 0x01 | 0x02, 0)
                 return {"ok": True, "action": act, "fallback": "vk_media_key"}
             except Exception as exc:
                 return {"ok": False, "action": act, "error": str(exc)}
@@ -542,7 +598,7 @@ class FastPCController:
         if act == "move_resize" and None in (ix, iy, iw, ih):
             return {"ok": False, "action": act, "error": "x, y, width, height are required for move_resize"}
         tgt: str | int = target
-        if isinstance(target, str) and target.strip().isdigit():
+        if isinstance(target, str) and target.strip().isascii() and target.strip().isdigit():
             tgt = int(target.strip())
 
         mod = _import_agydive_engine()
@@ -553,6 +609,10 @@ class FastPCController:
                     return {"ok": True, "action": act, "windows": wins}
                 if act == "move_resize":
                     matched = mod.find_windows(tgt) if tgt != "" else []
+                    if isinstance(tgt, str) and len(matched) > 1:
+                        exact = [w for w in matched if str(getattr(w, "title", "")).lower() == tgt.strip().lower()]
+                        if exact:
+                            matched = exact
                     for w in matched:
                         mod.move_window(w.hwnd, int(ix), int(iy), int(iw), int(ih))  # type: ignore[arg-type]
                     out: Dict[str, Any] = {
@@ -595,6 +655,8 @@ class FastPCController:
         u32.GetWindowRect.restype = wintypes.BOOL
         u32.IsIconic.argtypes = [wintypes.HWND]
         u32.IsIconic.restype = wintypes.BOOL
+        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.ShowWindow.restype = wintypes.BOOL
         u32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
         u32.ShowWindowAsync.restype = wintypes.BOOL
         u32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -646,12 +708,16 @@ class FastPCController:
         else:
             q = str(tgt or "").lower().strip()
             matched = [w for w in wins_out if q and q in w["title"].lower()]
+            if len(matched) > 1:
+                exact = [w for w in matched if w["title"].lower() == q]
+                if exact:
+                    matched = exact
         for w in matched:
             hwnd = wintypes.HWND(w["hwnd"])
             if act == "minimize":
                 u32.ShowWindowAsync(hwnd, 6)
             elif act in ("restore", "focus"):
-                u32.ShowWindowAsync(hwnd, 9)
+                u32.ShowWindow(hwnd, 9)
                 u32.SetForegroundWindow(hwnd)
             elif act == "maximize":
                 u32.ShowWindowAsync(hwnd, 3)
@@ -659,7 +725,7 @@ class FastPCController:
             elif act == "close":
                 u32.PostMessageW(hwnd, 0x0010, 0, 0)
             elif act == "move_resize":
-                u32.ShowWindowAsync(hwnd, 9)
+                u32.ShowWindow(hwnd, 9)
                 u32.MoveWindow(hwnd, int(ix), int(iy), int(iw), int(ih), True)  # type: ignore[arg-type]
 
         return {
@@ -684,15 +750,20 @@ class FastPCController:
         scroll_amount: int = 0,
         focus_target: str = "",
     ) -> Dict[str, Any]:
+        raw_act = (action or "click").strip().lower()
+        act = _MOUSE_ACTION_ALIASES.get(raw_act, raw_act)
         focus_ok: Optional[bool] = None
         if focus_target:
             fres = self.window_control("focus", focus_target)
             focus_ok = bool(fres.get("ok"))
-            if focus_ok:
-                time.sleep(0.05)
-
-        raw_act = (action or "click").strip().lower()
-        act = _MOUSE_ACTION_ALIASES.get(raw_act, raw_act)
+            if not focus_ok:
+                return {
+                    "ok": False,
+                    "action": act,
+                    "focusOk": False,
+                    "error": f"Could not focus target window: {focus_target!r}",
+                }
+            time.sleep(0.05)
         btn = (button or "left").strip().lower()
         if btn not in ("left", "right", "middle"):
             return {"ok": False, "action": act, "error": f"Invalid mouse button: {button!r}"}
@@ -792,14 +863,20 @@ class FastPCController:
         delay_ms: int = 30,
         focus_target: str = "",
     ) -> Dict[str, Any]:
+        act = (action or "press").strip().lower()
         focus_ok: Optional[bool] = None
         if focus_target:
             fres = self.window_control("focus", focus_target)
             focus_ok = bool(fres.get("ok"))
-            if focus_ok:
-                time.sleep(0.05)
+            if not focus_ok:
+                return {
+                    "ok": False,
+                    "action": act,
+                    "focusOk": False,
+                    "error": f"Could not focus target window: {focus_target!r}",
+                }
+            time.sleep(0.05)
 
-        act = (action or "press").strip().lower()
         mod = _import_agydive_engine()
         if mod is not None and hasattr(mod, "type_text"):
             extra: Dict[str, Any] = {}
@@ -867,7 +944,7 @@ class FastPCController:
             except Exception:
                 pass
         if act == "get":
-            res = _run_ps("$c = Get-Clipboard -Raw; if ($null -eq $c) { '' } else { $c }")
+            res = _run_ps("$c = Get-Clipboard -Raw; if ($null -eq $c) { '' } else { [Console]::Out.Write($c) }")
             return {"ok": res["ok"], "action": act, "text": res["stdout"], "error": res["stderr"] if not res["ok"] else ""}
         if act == "set":
             b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
@@ -924,9 +1001,9 @@ class FastPCController:
             if not res["ok"]:
                 return {"ok": False, "action": act, "error": res["stderr"], "processes": []}
             try:
-                return {"ok": True, "action": act, "processes": json.loads(res["stdout"] or "[]")}
+                return {"ok": True, "action": act, "processes": json.loads(res["stdout"].strip() or "[]")}
             except Exception:
-                return {"ok": res["ok"], "action": act, "raw": res["stdout"]}
+                return {"ok": res["ok"], "action": act, "raw": res["stdout"].strip()}
 
         if act == "kill_process":
             if not target:
@@ -937,11 +1014,13 @@ class FastPCController:
                 "if ($t -match '^\\d+$') { Stop-Process -Id ([int]$t) -Force -ErrorAction Stop; \"Killed PID $t\" } "
                 "else { $tn = $t -replace '(?i)\\.exe$',''; "
                 "$m=@(Get-Process -Name $tn -ErrorAction SilentlyContinue); "
-                "if ($m.Count -eq 0) { $m=@(Get-Process | Where-Object { $_.ProcessName.ToLower().Contains($tn.ToLower()) }) }; "
-                "if ($m.Count -eq 0) { throw \"Process not found: $t\" }; "
+                "if ($m.Count -eq 0) { "
+                "$cand=@(Get-Process | Where-Object { $_.ProcessName.ToLower().Contains($tn.ToLower()) } | Select-Object -First 8 | ForEach-Object { \"$($_.ProcessName) ($($_.Id))\" }); "
+                "if ($cand.Count -gt 0) { throw \"No exact process named '$t'. Ambiguous partial matches: $($cand -join ', '). Pass exact name or PID.\" }; "
+                "throw \"Process not found: $t\" }; "
                 "$m | Stop-Process -Force; \"Killed $($m.Count) process(es)\" }"
             )
-            return {"ok": res["ok"], "action": act, "target": target, "message": res["stdout"], "error": res["stderr"] if not res["ok"] else ""}
+            return {"ok": res["ok"], "action": act, "target": target, "message": res["stdout"].strip(), "error": res["stderr"] if not res["ok"] else ""}
 
         raise ValueError(f"Unknown app action: {action}")
 

@@ -313,8 +313,13 @@ body.crt-on .crt-overlay {
 .stat-tok { color: var(--amber); }
 .stat-act { color: var(--fg-dim); }
 
-.stat.bump {
-  animation: statBump 0.28s ease-out;
+.stat.bump,
+.stat.bump-a {
+  animation: statBumpA 0.28s ease-out;
+}
+
+.stat.bump-b {
+  animation: statBumpB 0.28s ease-out;
 }
 
 .sparkline {
@@ -551,6 +556,7 @@ body.crt-on .crt-overlay {
   position: relative;
   transform-origin: center center;
   will-change: transform, opacity;
+  contain: layout style paint;
   transition: border-color 0.18s ease, box-shadow 0.25s ease, opacity 0.26s ease;
 }
 
@@ -973,11 +979,44 @@ body.crt-on .crt-overlay {
   left: 0;
   top: 23px;
   height: 2px;
-  width: 0%;
+  width: 100%;
   background: linear-gradient(90deg, transparent, var(--accent));
-  opacity: 0.85;
-  transition: width 0.2s ease, opacity 0.4s ease;
+  opacity: 0;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform, opacity;
+  transition: transform 0.2s ease, opacity 0.4s ease;
   pointer-events: none;
+}
+
+.tile-tail-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--bg-pane);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0.9;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.tile-tail-btn:hover {
+  opacity: 1;
+  background: rgba(34, 245, 138, 0.14);
+}
+
+.tile-tail-btn.hidden {
+  display: none;
 }
 
 /* ---------- Tile Body & Stream ---------- */
@@ -987,6 +1026,8 @@ body.crt-on .crt-overlay {
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: none;
+  overscroll-behavior: contain;
+  contain: layout style paint;
   padding: 5px 0 8px;
   font-size: 11px;
   line-height: 1.42;
@@ -1540,7 +1581,12 @@ body.crt-on .crt-overlay {
   }
 }
 
-@keyframes statBump {
+@keyframes statBumpA {
+  0% { transform: scale(1.18); filter: brightness(1.7); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+@keyframes statBumpB {
   0% { transform: scale(1.18); filter: brightness(1.7); }
   100% { transform: scale(1); filter: brightness(1); }
 }
@@ -1641,15 +1687,20 @@ body.crt-on .crt-overlay {
 
 .bg-task-fill {
   height: 100%;
+  width: 100%;
   border-radius: 3px;
   background: linear-gradient(90deg, var(--accent), var(--cyan));
   box-shadow: 0 0 8px var(--accent);
-  transition: width 0.35s ease;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+  transition: transform 0.35s ease;
 }
 
 .bg-task-fill.indeterminate {
   position: absolute;
   width: 34% !important;
+  transform: none;
   animation: bgSweep 1.6s ease-in-out infinite;
 }
 

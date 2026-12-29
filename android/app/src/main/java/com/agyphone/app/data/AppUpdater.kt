@@ -49,6 +49,7 @@ data class UpdateState(
 object AppUpdater {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
+        .addInterceptor(CleartextPolicy.okhttpInterceptor)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build()

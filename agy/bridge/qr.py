@@ -1,6 +1,6 @@
-"""Zero-dependency pure-Python QR Code generator (ISO/IEC 18004, Byte mode, ECC L/M).
+"""Zero-dependency pure-Python QR Code generator (ISO/IEC 18004, Byte mode, ECC-M).
 
-Supports Versions 1-10 (up to 271 bytes at ECC-L, 213 bytes at ECC-M) so pairing
+Supports Versions 1-10 (up to 213 bytes at ECC-M) so pairing
 URIs (``agyphone://pair?...`` / ``projectagy://pair?...``) and nonce APK download
 URLs render offline with no ``qrcode`` or ``segno`` package installed.
 """
@@ -8,7 +8,7 @@ URLs render offline with no ``qrcode`` or ``segno`` package installed.
 from __future__ import annotations
 
 import base64
-import html
+from functools import lru_cache
 import io
 from typing import List, Tuple
 
@@ -38,7 +38,8 @@ def _gf_mul(a: int, b: int) -> int:
     return _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
 
 
-def _rs_generator(degree: int) -> List[int]:
+@lru_cache(maxsize=16)
+def _rs_generator(degree: int) -> Tuple[int, ...]:
     poly = [1]
     for i in range(degree):
         next_poly = [0] * (len(poly) + 1)
@@ -47,7 +48,7 @@ def _rs_generator(degree: int) -> List[int]:
             next_poly[j] ^= coef
             next_poly[j + 1] ^= _gf_mul(coef, root)
         poly = next_poly
-    return poly
+    return tuple(poly)
 
 
 def _rs_encode(data: List[int], ec_len: int) -> List[int]:
@@ -146,10 +147,12 @@ def _build_codewords(payload: bytes, version: int) -> List[int]:
     while len(bits) % 8 != 0:
         bits.append(0)
 
-    data_bytes = [
-        int("".join(str(bits[i + k]) for k in range(8)), 2)
-        for i in range(0, len(bits), 8)
-    ]
+    data_bytes: List[int] = []
+    for i in range(0, len(bits), 8):
+        val = 0
+        for k in range(8):
+            val = (val << 1) | bits[i + k]
+        data_bytes.append(val)
 
     pad_cycle = (0xEC, 0x11)
     idx = 0
@@ -277,16 +280,18 @@ def _penalty(grid: List[List[int]]) -> int:
             if v == grid[r][c + 1] == grid[r + 1][c] == grid[r + 1][c + 1]:
                 score += 3
     # Finder-like patterns
-    pat1 = (1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0)
-    pat2 = (0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1)
+    pat1 = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0]
+    pat2 = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1]
     for i in range(n):
         row = grid[i]
         for j in range(n - 10):
-            seg = tuple(row[j : j + 11])
+            seg = row[j : j + 11]
             if seg == pat1 or seg == pat2:
                 score += 40
-            col_seg = tuple(grid[j + k][i] for k in range(11))
-            if col_seg == pat1 or col_seg == pat2:
+            if (
+                (grid[j][i] == 1 and all(grid[j + k][i] == pat1[k] for k in range(1, 11)))
+                or (grid[j][i] == 0 and all(grid[j + k][i] == pat2[k] for k in range(1, 11)))
+            ):
                 score += 40
     # Dark ratio
     dark = sum(sum(r) for r in grid)
@@ -375,7 +380,6 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
         right -= 2
 
     # Choose optimal mask pattern (0..7)
-    best_mask = 0
     best_score = 10**9
     best_grid: List[List[int]] = grid
     for mask in range(8):
@@ -388,15 +392,12 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
         sc = _penalty(cand)
         if sc < best_score:
             best_score = sc
-            best_mask = mask
             best_grid = cand
 
-    _ = best_mask
     return [[bool(v) for v in row] for row in best_grid]
 
 
-def qr_to_svg(text: str, border: int = 3, box_size: int = 6) -> str:
-    matrix = encode_qr_matrix(text)
+def _matrix_to_svg(matrix: List[List[bool]], border: int = 3, box_size: int = 6) -> str:
     n = len(matrix)
     dim = (n + border * 2) * box_size
     rects: List[str] = []
@@ -406,21 +407,28 @@ def qr_to_svg(text: str, border: int = 3, box_size: int = 6) -> str:
                 x = (c + border) * box_size
                 y = (r + border) * box_size
                 rects.append(f'<rect x="{x}" y="{y}" width="{box_size}" height="{box_size}"/>')
-    escaped = html.escape(text, quote=True)
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {dim} {dim}" '
-        f'width="{dim}" height="{dim}" shape-rendering="crispEdges" role="img" aria-label="{escaped}">'
+        f'width="{dim}" height="{dim}" shape-rendering="crispEdges" role="img" aria-label="QR code">'
         f'<rect width="100%" height="100%" fill="#ffffff"/>'
         f'<g fill="#0b0f17">{"".join(rects)}</g></svg>'
     )
 
 
+def qr_to_svg(text: str, border: int = 3, box_size: int = 6) -> str:
+    return _matrix_to_svg(encode_qr_matrix(text), border=border, box_size=box_size)
+
+
 def qr_to_data_url(text: str, border: int = 3, width: int = 260) -> str:
     """Return a PNG data URL (using Pillow if available) or SVG data URL fallback."""
+    matrix = encode_qr_matrix(text)
     try:
         from PIL import Image, ImageDraw
-
-        matrix = encode_qr_matrix(text)
+    except ImportError:
+        svg = _matrix_to_svg(matrix, border=border, box_size=6)
+        b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+        return f"data:image/svg+xml;base64,{b64}"
+    try:
         n = len(matrix)
         modules = n + border * 2
         scale = max(2, width // modules)
@@ -438,6 +446,6 @@ def qr_to_data_url(text: str, border: int = 3, width: int = 260) -> str:
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return f"data:image/png;base64,{b64}"
     except Exception:
-        svg = qr_to_svg(text, border=border, box_size=6)
+        svg = _matrix_to_svg(matrix, border=border, box_size=6)
         b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
         return f"data:image/svg+xml;base64,{b64}"

@@ -442,7 +442,11 @@ class TestConfigAndEvents(unittest.TestCase):
         self.assertEqual(default_cfg.max_steps, 16)
         self.assertEqual(default_cfg.session_rotate_turns, 24)
         self.assertEqual(default_cfg.session_max_images, 10)
-        self.assertIsNone(default_cfg.stt_model)
+        self.assertEqual(default_cfg.language, "ru")
+        clamped_cfg = AppConfig(turbo_max_edge=100, turbo_quality=5, language="en")
+        self.assertEqual(clamped_cfg.turbo_max_edge, 320)
+        self.assertEqual(clamped_cfg.turbo_quality, 25)
+        self.assertEqual(clamped_cfg.language, "en")
         self.assertEqual(cfg.dense_profile(), (1280, 68))
         sd = cfg.safe_dict()
         self.assertEqual(sd["gemini_api_key"], "***")
@@ -522,7 +526,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         return app, eng, ov, be, clicks_called, keys_called
 
     def test_guidance_streams_bubble_and_ring_without_click(self) -> None:
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, eng, ov, _, clicks, _ = self._make_app(
             [["SAY Панель ", "задач внизу\n", "POINT 500 980 Панель задач\n", "DONE\n"]],
             mode="guide",
         )
@@ -560,7 +564,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app.stop()
 
     def test_user_override_cancels_and_pauses(self) -> None:
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, _, ov, be, clicks, _ = self._make_app(
             [["SAY Открываю", " настройки\n", "CLICK 500 500\n"]],
             mode="action",
             delay_s=0.04,
@@ -582,7 +586,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app.stop()
 
     def test_risky_hotkey_requires_confirmation(self) -> None:
-        app, eng, ov, be, _, keys = self._make_app(
+        app, _, ov, _, _, keys = self._make_app(
             [["SAY Закрываю окно\n", "KEY alt+f4\n"]],
             mode="action",
         )
@@ -603,7 +607,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app.stop()
 
     def test_voice_partial_preview_and_final(self) -> None:
-        app, eng, ov, be, _, _ = self._make_app(
+        app, _, ov, _, _, _ = self._make_app(
             [["SAY Вот часы\n", "POINT 950 980 Часы\n", "DONE\n"]],
             mode="guide",
         )
@@ -646,7 +650,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         self.assertEqual(_split_launch_command("ms-settings:"), ("ms-settings:", ""))
 
     def test_multistep_win_d_ignores_premature_done_then_dclicks(self) -> None:
-        app, eng, ov, be, clicks, keys = self._make_app(
+        app, _, _, be, clicks, keys = self._make_app(
             [
                 ["SAY Сворачиваю окна\n", "KEY win+d\n", "DONE\n"],
                 ["SAY Открываю папку\n", "DCLICK 200 300\n", "DONE Открыто\n"],
@@ -671,7 +675,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app.stop()
 
     def test_failed_launch_triggers_retry_with_error_feedback(self) -> None:
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, _, _, be, clicks, _ = self._make_app(
             [
                 ["SAY Открываю папку\n", r"LAUNCH explorer C:\Users\x\Desktop\Test" + "\n", "DONE\n"],
                 ["SAY Открываю двойным кликом\n", "DCLICK 100 100\n", "DONE\n"],
@@ -703,7 +707,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app.stop()
 
     def test_guard_not_armed_during_thinking_but_arms_on_physical_input(self) -> None:
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, eng, _, be, clicks, _ = self._make_app(
             [["SAY Нажимаю\n", "CLICK 500 500\n", "DONE\n"]],
             mode="action",
         )
@@ -906,7 +910,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         self.assertTrue(all("|" not in s for s in partials))
 
     def test_batched_fast_animation_timings_and_stop_mid_batch(self) -> None:
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, _, _, _, _, _ = self._make_app(
             [["SAY Рисую\n", "CLICK 100 100\n", "DRAG 100 100 300 300\n", "SCROLL 200 200 -3\n", "DONE\n"]],
             mode="action",
         )
@@ -975,12 +979,12 @@ class TestOrchestratorMockE2E(unittest.TestCase):
                 recent_history=["#1 CLICK 100 100", "#2 CIRCLE 500 500 100"],
             )
             self.assertIn(PAINT_RULES_EN, p_paint)
-            self.assertIn("S2 | Hist: #1 CLICK 100 100 | #2 CIRCLE 500 500 100", p_paint)
+            self.assertIn("S2 | Log(read-only): #1 CLICK 100 100 | #2 CIRCLE 500 500 100", p_paint)
         finally:
             app.stop()
 
     def test_frame_label_and_full_verb_executed_history(self) -> None:
-        app, eng, ov, be, _, _ = self._make_app(
+        app, _, _, be, _, _ = self._make_app(
             [
                 ["SAY Тяну и пишу\n", "DRAG 100 200 500 260\n", "TYPE Hello\n", "SCROLL 300 300 -2\n", "VOL 40\n", "WAIT 5\n", "FOCUS Paint\n"],
                 ["SAY Готово\n", "DONE\n"],
@@ -1013,7 +1017,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
 
     def test_hud_dodge_passthrough_focus_and_full_type_summary(self) -> None:
         long_latin = "Omnia videt oculus veritatis qui in tenebris lucet et arcana servat custodit"
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, _, ov, be, _, _ = self._make_app(
             [
                 ["SAY Кликаю и пишу\n", "CLICK 400 912\n", f"TYPE {long_latin}\n"],
                 ["SAY Готово\n", "DONE\n"],
@@ -1047,7 +1051,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         script = ["SAY Рисую бесконечность\n"] + [f"MOVE {x} {y}\n" for x, y in pts] + ["DONE\n"]
 
         # AUTO mode: calls input.move for every single waypoint with duration_ms >= 135
-        app, eng, ov, be, _, _ = self._make_app([script], mode="auto")
+        app, _, ov, _, _, _ = self._make_app([script], mode="auto")
         app.config.cursor_glide_ms = 85
         real_moves: list[tuple[int, int, int]] = []
         app.input.move = lambda x, y, duration_ms=0, **kw: real_moves.append((x, y, duration_ms))
@@ -1090,7 +1094,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
 
     def test_natural_confirm_verbs_and_pure_win_d_honors_done(self) -> None:
         # "Закрывай!" immediately confirms pending alt+f4 prompt
-        app, _, ov, _, _, keys = self._make_app(
+        app, _, _, _, _, keys = self._make_app(
             [["SAY Закрываю окно\n", "KEY alt+f4\n"]],
             mode="action",
         )
@@ -1190,7 +1194,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         self.assertTrue(guide_gate.evaluate(c_move).allowed)
         self.assertTrue(guide_gate.evaluate(inf_act).allowed)
 
-        app, eng, ov, _, _, _ = self._make_app(
+        app, _, _, _, _, _ = self._make_app(
             [["SAY Рисую круг\n", "CIRCLE 500 518 200\n", "INFINITY 500 500 160\n", "PATH 100 100 200 150 300 100 400 200\n", "DONE\n"]],
             mode="action",
         )
@@ -1234,7 +1238,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             self.assertEqual(client.current_model, "gemini-helium-low")
 
     def test_empty_response_retries_once(self) -> None:
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, _, _, be, clicks, _ = self._make_app(
             [
                 [],
                 ["SAY Нажимаю\n", "CLICK 500 500\n", "DONE\n"],
@@ -1251,7 +1255,8 @@ class TestOrchestratorMockE2E(unittest.TestCase):
     def test_escalation_uses_helium_xhigh_and_dense_on_failure_and_correction(self) -> None:
         # 1. 1-2 unchanged frames upgrade resolution to dense (1280x720) on fast gemini-helium-low first;
         #    ONLY persistent unchanged_streak >= 3 escalates to gemini-helium-xhigh (60s timeout)!
-        app, eng, ov, be, clicks, _ = self._make_app(
+        #    With causal evaluation (#223), step N's outcome is read from step N+1's captured frame.
+        app, eng, ov, be, _, _ = self._make_app(
             [
                 ["SAY Шаг 1\n", "CLICK 100 100\n"],
                 ["SAY Шаг 2\n", "CLICK 200 200\n"],
@@ -1281,7 +1286,9 @@ class TestOrchestratorMockE2E(unittest.TestCase):
                 ["gemini-helium-low", "gemini-helium-low", "gemini-helium-low", "gemini-helium-xhigh"],
             )
             self.assertGreaterEqual(seen_calls[3][1], 60.0)
-            self.assertEqual(eng.capture.full_calls, [(800, 52), (1280, 68), (1280, 68), (1280, 68)])
+            # Step 1 captures scout (800) to inspect Step 0's outcome, then upgrades immediately to dense (1280).
+            self.assertEqual(eng.capture.full_calls[0], (800, 52))
+            self.assertEqual(eng.capture.full_calls[-3:], [(1280, 68), (1280, 68), (1280, 68)])
             self.assertIn(("gemini-helium-xhigh", None), ov.model_infos)
             # Next fresh turn snaps back to fast gemini-helium-low!
             seen_calls.clear()
@@ -1327,6 +1334,8 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app_cor.stop()
 
         # 4. Recovery back to gemini-helium-low once visual progress resumes after xhigh!
+        #    Causal sequence: frame_0 (initial)=True, frame_1 (post-step0)=False, frame_2 (post-step1)=False,
+        #    frame_3 (post-step2)=False (triggers xhigh on step 3), frame_4 (post-step3)=True (recovers to low on step 4).
         app_rec, eng_rec, _, be_rec, _, _ = self._make_app(
             [
                 ["SAY 1\n", "CLICK 100 100\n"],
@@ -1337,7 +1346,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             ],
             mode="action",
         )
-        changed_seq = [False, False, False, True, True]
+        changed_seq = [True, False, False, False, False, True]
         idx_box = {"i": 0}
 
         def _cap_rec(max_edge=800, jpeg_quality=52, **kw):
@@ -1400,7 +1409,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             self.assertEqual(res_t.model, "gemini-helium-low")
 
     def test_live_mid_flight_steering_and_stop(self) -> None:
-        app, eng, ov, be, clicks, _ = self._make_app(
+        app, _, ov, be, clicks, _ = self._make_app(
             [
                 ["SAY Ищу ", "кнопку ", "медленно ", "очень\n", "CLICK 100 100\n"],
                 ["SAY Сдвигаю правее\n", "CLICK 600 500\n", "DONE\n"],
@@ -1440,7 +1449,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         finally:
             app.stop()
 
-        app2, _, ov2, be2, clicks2, _ = self._make_app(
+        app2, _, _, _, clicks2, _ = self._make_app(
             [["SAY Работаю ", "шаг ", "долгий\n", "CLICK 500 500\n"]],
             mode="action",
             delay_s=0.04,
@@ -1493,7 +1502,8 @@ class TestUiaContext(unittest.TestCase):
         }
         out = format_uia_snapshot(snap)
         self.assertIn('[UIA] Фокус: Group "Editor"', out)
-        self.assertIn("a[B]bc[/B][I]d[/I][BI]e[/BI]", out)
+        self.assertIn("a[B]«b»c[/B][I]d[/I][BI]e[/BI]", out)
+        self.assertIn("15pt", out)
         self.assertIn('Выделение[1..2]: "b" B=ON I=OFF font=Georgia size=15 color=#161616', out)
         self.assertIn("Bold=ON(312,290)", out)
 
@@ -1623,6 +1633,234 @@ class TestUiaContext(unittest.TestCase):
             "controls": [{"type": "Button", "name": "OK", "x": 500, "y": 600}],
         })
         self.assertIn('[UIA] Элементы: Button "OK"(500,600)', ui_txt)
+
+
+class TestAuditRegressions(unittest.TestCase):
+    """Targeted regression tests for CRITICAL #1-#4 and high-value security/concurrency/perf fixes."""
+
+    def test_critical_1_steering_race_drains_into_turn_queue(self) -> None:
+        app, _, _, _, _, _ = TestOrchestratorMockE2E()._make_app([["DONE\n"]])
+        try:
+            # Simulate submit() racing right before run_turn() finally: drains _steer_queue.
+            with app._lock:
+                app._turn_active = True
+                app._accepting_steer = True
+            app.submit("следующая команда")
+            with app._lock:
+                self.assertEqual(list(app._steer_queue), ["следующая команда"])
+                # Replicate the atomic finally: handoff.
+                app._accepting_steer = False
+                app._turn_active = False
+                leftover = list(app._steer_queue)
+                app._steer_queue.clear()
+                for cmd in leftover:
+                    app._turn_queue.put((cmd, None))
+            # After turn exit, new submit() goes directly to _turn_queue too.
+            app.submit("ещё одна команда")
+            items = [app._turn_queue.get_nowait()[0], app._turn_queue.get_nowait()[0]]  # type: ignore[index]
+            self.assertEqual(items, ["следующая команда", "ещё одна команда"])
+        finally:
+            app.stop()
+
+    def test_critical_2_slow_action_never_blocks_on_chunk_thread(self) -> None:
+        app, _, _, be, clicks, _ = TestOrchestratorMockE2E()._make_app([[]], mode="action")
+        chunk_durations: list[float] = []
+        action_order: list[str] = []
+        gate = threading.Event()
+
+        def _slow_click(x, y, button="left", **kw):
+            action_order.append(f"click_{x}")
+            gate.wait(timeout=0.5)
+            clicks.append((x, y, button))
+
+        def _second_key(combo, **kw):
+            action_order.append(f"key_{combo}")
+
+        app.input.click = _slow_click
+        app.input.hotkey = _second_key
+
+        def _streaming_backend(prompt_text, *, on_chunk=None, **kw):
+            assert on_chunk is not None
+            t0 = time.perf_counter()
+            on_chunk("CLICK 100 100\n")
+            on_chunk("KEY enter\n")
+            on_chunk("DONE\n")
+            chunk_durations.append((time.perf_counter() - t0) * 1000.0)
+            # Release blocked action AFTER reader thread already finished streaming!
+            gate.set()
+            return BackendTurnResult(
+                raw_text="CLICK 100 100\nKEY enter\nDONE\n",
+                ttft_ms=1.0,
+                total_ms=2.0,
+                model="gemini-helium-low",
+                backend="acp",
+            )
+
+        be.prompt_stream = _streaming_backend  # type: ignore[method-assign]
+        try:
+            app.run_turn("Проверь неблокирующий поток")
+            self.assertLess(chunk_durations[0], 150.0, "on_chunk must not block on slow actions")
+            self.assertEqual(action_order, ["click_256", "key_enter"])
+            self.assertEqual(len(clicks), 1)
+        finally:
+            app.stop()
+
+    def test_critical_3_truncated_dsl_not_flushed_on_error_or_cancel(self) -> None:
+        for res_kwargs in (
+            {"error": "EOF mid-stream", "cancelled": False},
+            {"error": None, "cancelled": True},
+        ):
+            with self.subTest(res_kwargs=res_kwargs):
+                app, _, _, be, clicks, _ = TestOrchestratorMockE2E()._make_app([[]], mode="action")
+                typed: list[str] = []
+                app.input.type_text = typed.append
+
+                def _truncated_stream(prompt_text, *, on_chunk=None, **kw):
+                    if on_chunk is not None:
+                        # No trailing newline -> would only execute if parser.flush() ran!
+                        on_chunk("TYPE rm -rf /")
+                    return BackendTurnResult(
+                        raw_text="TYPE rm -rf /",
+                        ttft_ms=1.0,
+                        total_ms=2.0,
+                        model="gemini-helium-low",
+                        backend="acp",
+                        **res_kwargs,
+                    )
+
+                be.prompt_stream = _truncated_stream  # type: ignore[method-assign]
+                try:
+                    app.run_turn("Тест обрыва потока")
+                    self.assertEqual(typed, [])
+                    self.assertEqual(clicks, [])
+                finally:
+                    app.stop()
+
+    def test_critical_4_click_text_and_scroll_to_risky_context_checks(self) -> None:
+        gate = SafetyGate(mode="action")
+        ct_del = parse_dsl_line('CLICK_TEXT "Удалить навсегда"')
+        ct_pay = parse_dsl_line('CLICK_TEXT "Pay now"')
+        ct_ok = parse_dsl_line('CLICK_TEXT "Открыть файл"')
+        st_safe = parse_dsl_line('SCROLL_TO "Настройки"')
+        assert ct_del and ct_pay and ct_ok and st_safe
+
+        self.assertTrue(gate.evaluate(ct_del).needs_confirm)
+        self.assertTrue(gate.evaluate(ct_pay).needs_confirm)
+        self.assertTrue(gate.evaluate(ct_ok, active_window_title="Оплата заказа").needs_confirm)
+        self.assertTrue(gate.evaluate(st_safe, last_say="Сейчас нажму оплатить").needs_confirm)
+        self.assertTrue(gate.evaluate(ct_ok, active_window_title="Chrome").allowed)
+        # Unclamped out-of-bounds coord is rejected before GUIDE early return!
+        guide = SafetyGate(mode="guide")
+        bad_pt = parse_dsl_line("CIRCLE 500 500 100 move")
+        assert bad_pt is not None
+        self.assertFalse(guide.evaluate(bad_pt, frame=FakeFrame(), screen_point=(9999, 9999)).allowed)
+        # Emergency stop blocks ASK too.
+        gate.trigger_emergency_stop()
+        ask_act = parse_dsl_line("ASK Продолжить?")
+        assert ask_act is not None
+        self.assertFalse(gate.evaluate(ask_act).needs_confirm)
+        self.assertFalse(gate.evaluate(ask_act).allowed)
+        # False positive fix for `sc` in path and transfer money typo fix.
+        gate.clear_emergency_stop()
+        self.assertTrue(gate.evaluate(parse_dsl_line(r"LAUNCH C:\Users\sc\Desktop\foo.txt")).allowed)  # type: ignore[arg-type]
+        self.assertTrue(gate.evaluate(parse_dsl_line("LAUNCH certutil.exe")).needs_confirm)  # type: ignore[arg-type]
+        self.assertTrue(gate.evaluate(parse_dsl_line("CLICK 500 500"), last_say="перевести деньги").needs_confirm)
+
+    def test_security_and_parser_fixes(self) -> None:
+        from agydive.agent.web_search import _extract_relevant_excerpt, _validate_public_url
+
+        for bad_url in (
+            "http://127.0.0.1:8765/health",
+            "http://localhost/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/internal",
+            "http://192.168.1.1/",
+            "file:///C:/Windows/win.ini",
+        ):
+            with self.assertRaises(ValueError, msg=bad_url):
+                _validate_public_url(bad_url)
+
+        excerpt = _extract_relevant_excerpt("<html><body>" + ("x " * 100) + "targetword found here</body></html>", "missingfirst targetword")
+        self.assertIn("targetword", excerpt)
+
+        # Password redaction
+        self.assertNotIn("hunter2", sanitize_log_text("password=hunter2secret"))
+        self.assertNotIn("secret", sanitize_log_text("passwd: secretvalue"))
+
+        # Chained TYPE preserves trailing `;` and punctuation/plus hotkeys work
+        actions: list[DslAction] = []
+        p = StreamingDSLParser(on_action=actions.append)
+        p.feed("KEY ctrl+a; TYPE foo; wait a sec; bar\n")
+        p.flush()
+        self.assertEqual([a.verb for a in actions], ["KEY", "TYPE"])
+        self.assertEqual(actions[1].text, "foo; wait a sec; bar")
+
+        self.assertEqual(parse_dsl_line("KEY ctrl++").text, "ctrl+plus")  # type: ignore[union-attr]
+        self.assertEqual(parse_dsl_line("KEY +").text, "plus")  # type: ignore[union-attr]
+        self.assertEqual(parse_dsl_line("KEY ctrl+,").text, "ctrl+,")  # type: ignore[union-attr]
+        self.assertEqual(parse_dsl_line("KEY ctrl+;").text, "ctrl+;")  # type: ignore[union-attr]
+        self.assertEqual(parse_dsl_line("KEY ctrl+'").text, "ctrl+'")  # type: ignore[union-attr]
+        self.assertEqual(parse_dsl_line('TYPE "a" "b"').text, '"a" "b"')  # type: ignore[union-attr]
+        self.assertEqual(parse_dsl_line("BOX 10 20 30 40 Label (x=1, y=2)").text, "Label (x=1, y=2)")  # type: ignore[union-attr]
+        st_f = parse_dsl_line("SCROLL_TO x = 500.4, y = 700.6 'Read more'")
+        assert st_f is not None
+        self.assertEqual((st_f.x, st_f.y, st_f.text), (500, 701, "Read more"))
+
+        # Fast-path close window when allowed runs alt+f4 instead of falling through
+        hks: list[str] = []
+        gate_allow = SafetyGate(mode="action")
+        with patch.object(SafetyGate, "evaluate", return_value=type("Dec", (), {"allowed": True, "needs_confirm": False, "reason": ""})()):
+            rf = try_fast_path("Закрой окно", engine=FakeEngine(), safety=gate_allow, hotkey_fn=hks.append)
+        self.assertTrue(rf.handled and hks == ["alt+f4"])
+
+    def test_acp_pending_id_pruning_and_override_retry_restore(self) -> None:
+        client = AgyAcpClient(model="gemini-helium-low", fallback_model="gemini-helium-xhigh")
+        client._session_id = "s1"
+        client._current_model = "gemini-helium-low"
+        # Fill 70 stale responses while ID 1 is actively pending -> ID 1 must survive pruning!
+        client._pending_ids.add(1)
+        client._handle_message({"jsonrpc": "2.0", "id": 1, "result": {"keep": True}})
+        for rid in range(2, 75):
+            client._handle_message({"jsonrpc": "2.0", "id": rid, "result": {"stale": rid}})
+        self.assertIn(1, client._responses)
+
+        # Recovery retry for non-default override model (escalation_model) retries use_model and restores primary.
+        calls: list[str] = []
+
+        def _fake_run(prompt_text, **kw):
+            calls.append(kw["use_model"])
+            if len(calls) == 1:
+                raise TimeoutError("timeout on override")
+            return BackendTurnResult(raw_text="DONE", ttft_ms=5, total_ms=10, model=kw["use_model"], backend="acp")
+
+        with patch.object(AgyAcpClient, "is_alive", property(lambda self: True)):
+            client.set_model = lambda mid: setattr(client, "_current_model", mid)  # type: ignore[method-assign]
+            client.rotate_session = lambda *, select_model=None: None  # type: ignore[method-assign]
+            client._run_single_prompt = _fake_run  # type: ignore[method-assign]
+            res = client.prompt_stream("test", model="gemini-helium-xhigh")
+            self.assertEqual(calls, ["gemini-helium-xhigh", "gemini-helium-xhigh"])
+            self.assertEqual(res.model, "gemini-helium-xhigh")
+            self.assertEqual(client.current_model, "gemini-helium-low")
+
+    def test_high_risk_ask_event_and_timelapse_helpers(self) -> None:
+        from agydive.timelapse import extract_action_badge, extract_target_norm
+
+        app, _, _, _, _, _ = TestOrchestratorMockE2E()._make_app(
+            [["KEY alt+f4\n"]], mode="action"
+        )
+        prompts = []
+        app.bus.subscribe("safety.confirm_needed", prompts.append)
+        try:
+            app.run_turn("Закрой окно")
+            self.assertEqual(len(prompts), 1)
+            self.assertEqual(prompts[0].risk, "high")
+        finally:
+            app.stop()
+
+        self.assertEqual(extract_action_badge("CLICK_TEXT 'OK' ok"), "CLICK_TEXT")
+        self.assertEqual(extract_action_badge("SCROLL_TO 500 500 'End'"), "SCROLL_TO")
+        self.assertEqual(extract_target_norm("DRAG 100 200->700 800 ok"), (700.0, 800.0))
+        self.assertEqual(extract_target_norm("DRAG 100 200 700 800"), (700.0, 800.0))
 
 
 if __name__ == "__main__":

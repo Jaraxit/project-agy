@@ -11,23 +11,44 @@ import base64
 from collections import deque
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
+import queue
 import re
 import subprocess
 import threading
 import time
 from typing import Any, Callable, Literal, Protocol
 
+_log = logging.getLogger("project_agy.agydive.acp")
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _SECRET_RE = re.compile(
-    r"(Bearer\s+[A-Za-z0-9._\-]+|AIza[0-9A-Za-z\-_]{20,}|(?:token|key|secret|csrf)[=:]\s*[\"']?[A-Za-z0-9._\-]{8,})",
+    r"(Bearer\s+[A-Za-z0-9._\-]+|AIza[0-9A-Za-z\-_]{20,}|(?:token|key|secret|csrf|password|passwd|pwd)[=:]\s*[\"']?[A-Za-z0-9._\-]{6,})",
     re.IGNORECASE,
 )
 
 
+def _kill_process_tree(pid: int) -> None:
+    """Terminate a process tree cleanly on Windows (prevents child zombies)."""
+    if not pid or pid <= 0:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(int(pid))],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+                creationflags=_CREATE_NO_WINDOW,
+                check=False,
+            )
+        except Exception as exc:
+            _log.debug("taskkill failed for pid=%s: %s", pid, exc)
+
+
 def sanitize_log_text(text: str, max_len: int = 240) -> str:
-    """Redact potential tokens/keys from error or stderr strings before surfacing."""
+    """Redact potential tokens/keys/passwords from error or stderr strings before surfacing."""
     redacted = _SECRET_RE.sub("<REDACTED>", str(text or ""))
     redacted = redacted.replace("\r", " ").replace("\n", " ").strip()
     return redacted[:max_len]
@@ -41,16 +62,27 @@ class BackendTurnResult:
     ttft_ms: float
     total_ms: float
     model: str
-    backend: Literal["acp", "stream_json", "gemini_direct"]
+    backend: Literal["acp", "gemini_direct"]
     cancelled: bool = False
     rotated: bool = False
     error: str | None = None
 
 
+class _StreamSlot:
+    __slots__ = ("on_chunk", "cancelled", "session_id", "chunks", "first_chunk_ts")
+
+    def __init__(self, on_chunk: Callable[[str], None] | None, session_id: str) -> None:
+        self.on_chunk = on_chunk
+        self.cancelled = False
+        self.session_id = session_id
+        self.chunks: list[str] = []
+        self.first_chunk_ts: float | None = None
+
+
 class VisionBackend(Protocol):
     """Unified streaming backend interface shared by ACP and direct Gemini clients."""
 
-    name: Literal["acp", "stream_json", "gemini_direct"]
+    name: Literal["acp", "gemini_direct"]
     needs_system_prompt: bool
 
     def start(self) -> None: ...
@@ -136,15 +168,19 @@ class AgyAcpClient:
 
         self._lock = threading.RLock()
         self._write_lock = threading.Lock()
+        self._prompt_lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
 
         self._proc: subprocess.Popen[str] | None = None
         self._reader_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
+        self._reply_thread: threading.Thread | None = None
+        self._reply_q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=64)
         self._stderr_tail: deque[str] = deque(maxlen=12)
 
         self._next_id = 1
         self._responses: dict[int, dict[str, Any]] = {}
+        self._pending_ids: set[int] = set()
         self._eof = False
         self._closing = False
 
@@ -155,14 +191,13 @@ class AgyAcpClient:
 
         self._turns_in_session = 0
         self._images_in_session = 0
-        self.needs_system_prompt = True
+        self._needs_system_prompt = True
 
-        # Active streaming callback slot
-        self._active_on_chunk: Callable[[str], None] | None = None
+        # Active streaming callback slot (keyed by req_id so overlapping callers never clobber)
+        self._stream_slots: dict[int, _StreamSlot] = {}
+        self._active_req_id: int | None = None
         self._active_cancelled = False
         self._active_session_id: str | None = None
-        self._active_chunks: list[str] = []
-        self._active_first_chunk_ts: float | None = None
 
         # Telemetry
         self.last_ttft_ms: float = 0.0
@@ -171,12 +206,26 @@ class AgyAcpClient:
         self.last_error: str | None = None
 
     @property
+    def needs_system_prompt(self) -> bool:
+        with self._lock:
+            return self._needs_system_prompt
+
+    @needs_system_prompt.setter
+    def needs_system_prompt(self, value: bool) -> None:
+        with self._lock:
+            self._needs_system_prompt = bool(value)
+
+    @property
     def is_alive(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None and not self._eof
+        with self._lock:
+            proc = self._proc
+            eof = self._eof
+        return proc is not None and proc.poll() is None and not eof
 
     @property
     def supports_image(self) -> bool:
-        return self._supports_image
+        with self._lock:
+            return self._supports_image
 
     @property
     def available_models(self) -> list[str]:
@@ -202,7 +251,11 @@ class AgyAcpClient:
                 return
             self._closing = False
             self._spawn_locked()
-        self._handshake()
+        try:
+            self._handshake()
+        except Exception:
+            self._terminate_process()
+            raise
 
     def _ensure_cwd(self) -> str:
         if self.cwd:
@@ -212,16 +265,22 @@ class AgyAcpClient:
         return os.getcwd()
 
     def _spawn_locked(self) -> None:
-        self._terminate_locked()
+        old_proc, old_threads = self._detach_locked()
+        if old_proc is not None or old_threads:
+            self._cleanup_detached(old_proc, old_threads)
         work_cwd = self._ensure_cwd()
         self._responses.clear()
+        self._pending_ids.clear()
+        self._stream_slots.clear()
+        self._active_req_id = None
         self._eof = False
         self._session_id = None
         self._current_model = None
         self._turns_in_session = 0
         self._images_in_session = 0
-        self.needs_system_prompt = True
+        self._needs_system_prompt = True
         self._stderr_tail.clear()
+        self._reply_q = queue.Queue(maxsize=64)
 
         import shutil
 
@@ -246,14 +305,20 @@ class AgyAcpClient:
             cwd=work_cwd,
             creationflags=_CREATE_NO_WINDOW,
         )
+        proc = self._proc
+        rq = self._reply_q
         self._reader_thread = threading.Thread(
-            target=self._reader_loop, args=(self._proc,), name="agy-acp-stdout", daemon=True
+            target=self._reader_loop, args=(proc,), name="agy-acp-stdout", daemon=True
         )
         self._stderr_thread = threading.Thread(
-            target=self._stderr_loop, args=(self._proc,), name="agy-acp-stderr", daemon=True
+            target=self._stderr_loop, args=(proc,), name="agy-acp-stderr", daemon=True
+        )
+        self._reply_thread = threading.Thread(
+            target=self._reply_loop, args=(proc, rq), name="agy-acp-reply", daemon=True
         )
         self._reader_thread.start()
         self._stderr_thread.start()
+        self._reply_thread.start()
 
     def _handshake(self) -> None:
         init_res = self._rpc_call(
@@ -267,7 +332,8 @@ class AgyAcpClient:
         caps = init_res.get("agentCapabilities", {}) if isinstance(init_res, dict) else {}
         pcaps = caps.get("promptCapabilities", {}) if isinstance(caps, dict) else {}
         if isinstance(pcaps, dict) and "image" in pcaps:
-            self._supports_image = bool(pcaps.get("image"))
+            with self._lock:
+                self._supports_image = bool(pcaps.get("image"))
         self._create_session(select_model=self.model)
 
     def _create_session(self, *, select_model: str | None = None) -> str:
@@ -295,7 +361,7 @@ class AgyAcpClient:
             self._current_model = None
             self._turns_in_session = 0
             self._images_in_session = 0
-            self.needs_system_prompt = True
+            self._needs_system_prompt = True
 
         target = select_model or self.model
         if target:
@@ -343,6 +409,10 @@ class AgyAcpClient:
         """Immediately send ACP `session/cancel` notification to abort active generation."""
         with self._lock:
             self._active_cancelled = True
+            rid = self._active_req_id
+            slot = self._stream_slots.get(rid) if rid is not None else None
+            if slot is not None:
+                slot.cancelled = True
             sid = self._active_session_id or self._session_id
             self._cond.notify_all()
         if sid and self.is_alive:
@@ -352,10 +422,11 @@ class AgyAcpClient:
                         "jsonrpc": "2.0",
                         "method": "session/cancel",
                         "params": {"sessionId": sid},
-                    }
+                    },
+                    write_timeout_s=0.25,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("session/cancel send failed: %s", exc)
 
     def close(self) -> None:
         """Cleanly close the active session and terminate the ACP subprocess."""
@@ -363,6 +434,8 @@ class AgyAcpClient:
             self._closing = True
             sid = self._session_id
             self._active_cancelled = True
+            for slot in self._stream_slots.values():
+                slot.cancelled = True
             self._cond.notify_all()
         if sid and self.is_alive:
             try:
@@ -372,42 +445,68 @@ class AgyAcpClient:
                         "id": self._alloc_id(),
                         "method": "session/close",
                         "params": {"sessionId": sid},
-                    }
+                    },
+                    write_timeout_s=0.25,
                 )
-            except Exception:
-                pass
-        with self._lock:
-            self._terminate_locked()
+            except Exception as exc:
+                _log.debug("session/close send failed: %s", exc)
+        self._terminate_process()
 
-    def _terminate_locked(self) -> None:
+    def _detach_locked(self) -> tuple[subprocess.Popen[str] | None, list[threading.Thread]]:
         proc = self._proc
         self._proc = None
         self._eof = True
-        self._cond.notify_all()
-        if proc is None:
-            return
+        threads = [t for t in (self._reader_thread, self._stderr_thread, self._reply_thread) if t is not None]
+        self._reader_thread = None
+        self._stderr_thread = None
+        self._reply_thread = None
         try:
-            if proc.stdin:
-                proc.stdin.close()
-        except Exception:
+            self._reply_q.put_nowait(None)
+        except queue.Full:
             pass
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2.5)
-            except Exception:
+        self._cond.notify_all()
+        return proc, threads
+
+    def _cleanup_detached(self, proc: subprocess.Popen[str] | None, threads: list[threading.Thread]) -> None:
+        if proc is not None:
+            if self._write_lock.acquire(timeout=0.3):
                 try:
-                    proc.kill()
-                    proc.wait(timeout=1.5)
+                    if proc.stdin:
+                        proc.stdin.close()
                 except Exception:
                     pass
-        try:
-            if proc.stdout:
-                proc.stdout.close()
-            if proc.stderr:
-                proc.stderr.close()
-        except Exception:
-            pass
+                finally:
+                    self._write_lock.release()
+            if proc.poll() is None:
+                _kill_process_tree(getattr(proc, "pid", 0))
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.5)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+        cur = threading.current_thread()
+        for t in threads:
+            if t is not cur and t.is_alive():
+                t.join(timeout=0.5)
+
+    def _terminate_process(self) -> None:
+        with self._lock:
+            proc, threads = self._detach_locked()
+        self._cleanup_detached(proc, threads)
+
+    def _terminate_locked(self) -> None:
+        proc, threads = self._detach_locked()
+        self._cleanup_detached(proc, threads)
 
     # ── Prompt streaming ──────────────────────────────────────────────────────
 
@@ -439,71 +538,61 @@ class AgyAcpClient:
                 raw_text="",
                 ttft_ms=0.0,
                 total_ms=0.0,
-                model=model or self._current_model or self.model,
+                model=model or self.current_model or self.model,
                 backend="acp",
                 cancelled=True,
             )
 
-        # Ensure live process & session; rotate ONLY at task boundaries (`allow_rotate=True`).
-        restarted = False
-        if not self.is_alive or not self._session_id:
-            if self.on_status:
-                self.on_status("Переподключаюсь…")
-            self.start()
-            restarted = True
-        elif allow_rotate and (
-            self._turns_in_session >= self.rotate_every_turns
-            or (jpeg_bytes is not None and self._images_in_session >= self.max_images_per_session)
-        ):
-            self.rotate_session(select_model=model or self.model)
-            rotated = True
-
-        def _effective_prompt() -> tuple[str, bool]:
-            """Prepend system prompt right before send if session needs it."""
-            if not self.needs_system_prompt:
-                return (prompt_text, False)
-            sys_txt = (system_prompt or "").strip()
-            if not sys_txt and system_prompt_provider is not None:
-                try:
-                    sys_txt = (system_prompt_provider() or "").strip()
-                except Exception:
-                    sys_txt = ""
-            if not sys_txt:
-                return (prompt_text, False)
-            if prompt_text.startswith(sys_txt[:40]):
-                return (prompt_text, True)
-            return (f"{sys_txt}\n{prompt_text}", True)
-
-        target_model = model or self.model
-        attempt_models = [target_model]
-        if self.fallback_model and self.fallback_model != target_model:
-            attempt_models.append(self.fallback_model)
-
-        last_exc: Exception | None = None
-        for attempt_idx, use_model in enumerate(attempt_models):
-            if abort_event is not None and abort_event.is_set():
+        with self._prompt_lock:
+            # Ensure live process & session; rotate ONLY at task boundaries (`allow_rotate=True`).
+            restarted = False
+            try:
+                with self._lock:
+                    need_start = (not self.is_alive) or (not self._session_id)
+                    need_rotate = allow_rotate and (
+                        self._turns_in_session >= self.rotate_every_turns
+                        or (jpeg_bytes is not None and self._images_in_session >= self.max_images_per_session)
+                    )
+                if need_start:
+                    if self.on_status:
+                        self.on_status("Переподключаюсь…")
+                    self.start()
+                    restarted = True
+                elif need_rotate:
+                    self.rotate_session(select_model=model or self.model)
+                    rotated = True
+            except Exception as exc:
+                err_msg = sanitize_log_text(str(exc))
+                self.last_error = err_msg
                 return BackendTurnResult(
                     raw_text="",
                     ttft_ms=0.0,
                     total_ms=0.0,
-                    model=use_model,
+                    model=model or self.model,
                     backend="acp",
-                    cancelled=True,
+                    cancelled=False,
                     rotated=rotated,
+                    error=err_msg,
                 )
-            try:
-                if not self.is_alive or not self._session_id:
-                    if not restarted:
-                        if self.on_status:
-                            self.on_status("Переподключаюсь…")
-                        self.start()
-                        restarted = True
-                if self._current_model != use_model:
-                    self.set_model(use_model)
 
+            def _effective_prompt() -> tuple[str, bool]:
+                """Prepend system prompt right before send if session needs it."""
+                if not self.needs_system_prompt:
+                    return (prompt_text, False)
+                sys_txt = (system_prompt or "").strip()
+                if not sys_txt and system_prompt_provider is not None:
+                    try:
+                        sys_txt = (system_prompt_provider() or "").strip()
+                    except Exception:
+                        sys_txt = ""
+                if not sys_txt:
+                    return (prompt_text, False)
+                return (f"{sys_txt}\n{prompt_text}", True)
+
+            def _run_with_restore(use_model: str, *, log_fallback: bool) -> BackendTurnResult:
                 eff_prompt, sent_sys = _effective_prompt()
-                if attempt_idx > 0:
-                    print(f"[ACP] retrying single call with fallback model={use_model!r} (will restore {self.model!r})", flush=True)
+                if log_fallback:
+                    _log.info("retrying single call with fallback model=%r (will restore %r)", use_model, self.model)
                 try:
                     return self._run_single_prompt(
                         eff_prompt,
@@ -517,16 +606,27 @@ class AgyAcpClient:
                         included_system_prompt=sent_sys,
                     )
                 finally:
-                    # NEVER leave fallback_model stuck for future fresh turns (#87)!
-                    if attempt_idx > 0 and self.is_alive and self._session_id and self.model and self._current_model != self.model:
+                    # NEVER leave fallback/override model stuck for future fresh turns (#87)!
+                    if (
+                        self.is_alive
+                        and self.session_id
+                        and self.model
+                        and use_model != self.model
+                        and self.current_model != self.model
+                    ):
                         try:
                             self.set_model(self.model)
-                            print(f"[ACP] restored primary model={self.model!r} after fallback call", flush=True)
-                        except Exception:
-                            pass
-            except Exception as exc:
-                last_exc = exc
-                self.last_error = sanitize_log_text(str(exc))
+                            _log.info("restored primary model=%r after call on %r", self.model, use_model)
+                        except Exception as exc:
+                            _log.debug("failed to restore primary model %r: %s", self.model, exc)
+
+            target_model = model or self.model
+            attempt_models = [target_model]
+            if self.fallback_model and self.fallback_model != target_model:
+                attempt_models.append(self.fallback_model)
+
+            last_exc: Exception | None = None
+            for attempt_idx, use_model in enumerate(attempt_models):
                 if abort_event is not None and abort_event.is_set():
                     return BackendTurnResult(
                         raw_text="",
@@ -537,72 +637,70 @@ class AgyAcpClient:
                         cancelled=True,
                         rotated=rotated,
                     )
-                # Recover fast on TimeoutError by rotating the warm session (~53 ms) when process is alive;
-                # fall back to full process restart (~2.8 s) on EOF/crash or failed rotation.
-                should_restart = (not self.is_alive) or isinstance(exc, TimeoutError) or ("EOF" in str(exc))
-                if not restarted and should_restart:
-                    try:
-                        recovered_fast = False
-                        if isinstance(exc, TimeoutError) and self.is_alive and self._session_id:
-                            try:
-                                if self.on_status:
-                                    self.on_status("Обновляю сессию ACP…")
-                                self.rotate_session(select_model=use_model)
-                                recovered_fast = True
-                            except Exception:
-                                recovered_fast = False
-                        if not recovered_fast:
+                try:
+                    if not self.is_alive or not self.session_id:
+                        if not restarted:
                             if self.on_status:
-                                self.on_status("Перезапускаю ACP…")
-                            self.close()
-                            with self._lock:
-                                self._closing = False
+                                self.on_status("Переподключаюсь…")
                             self.start()
-                        restarted = True
-                        rotated = True
-                        if attempt_idx == 0 and use_model == self.model:
-                            self.set_model(use_model)
-                            eff_prompt, sent_sys = _effective_prompt()
-                            return self._run_single_prompt(
-                                eff_prompt,
-                                jpeg_bytes=jpeg_bytes,
-                                mime_type=mime_type,
-                                use_model=use_model,
-                                on_chunk=on_chunk,
-                                abort_event=abort_event,
-                                timeout_s=timeout,
-                                rotated=rotated,
-                                included_system_prompt=sent_sys,
-                            )
-                        if attempt_idx == len(attempt_models) - 1:
-                            self.set_model(use_model)
-                            eff_prompt, sent_sys = _effective_prompt()
-                            return self._run_single_prompt(
-                                eff_prompt,
-                                jpeg_bytes=jpeg_bytes,
-                                mime_type=mime_type,
-                                use_model=use_model,
-                                on_chunk=on_chunk,
-                                abort_event=abort_event,
-                                timeout_s=timeout,
-                                rotated=rotated,
-                                included_system_prompt=sent_sys,
-                            )
-                    except Exception as restart_exc:
-                        last_exc = restart_exc
-                        self.last_error = sanitize_log_text(str(restart_exc))
+                            restarted = True
+                    if self.current_model != use_model:
+                        self.set_model(use_model)
+                    return _run_with_restore(use_model, log_fallback=(attempt_idx > 0))
+                except Exception as exc:
+                    last_exc = exc
+                    self.last_error = sanitize_log_text(str(exc))
+                    if abort_event is not None and abort_event.is_set():
+                        return BackendTurnResult(
+                            raw_text="",
+                            ttft_ms=0.0,
+                            total_ms=0.0,
+                            model=use_model,
+                            backend="acp",
+                            cancelled=True,
+                            rotated=rotated,
+                        )
+                    # Recover fast on TimeoutError by rotating the warm session (~53 ms) when process is alive;
+                    # fall back to full process restart (~2.8 s) on EOF/crash or failed rotation.
+                    should_restart = (not self.is_alive) or isinstance(exc, TimeoutError) or ("EOF" in str(exc))
+                    if not restarted and should_restart:
+                        try:
+                            recovered_fast = False
+                            if isinstance(exc, TimeoutError) and self.is_alive and self.session_id:
+                                try:
+                                    if self.on_status:
+                                        self.on_status("Обновляю сессию ACP…")
+                                    self.rotate_session(select_model=use_model)
+                                    recovered_fast = True
+                                except Exception:
+                                    recovered_fast = False
+                            if not recovered_fast:
+                                if self.on_status:
+                                    self.on_status("Перезапускаю ACP…")
+                                self.close()
+                                with self._lock:
+                                    self._closing = False
+                                self.start()
+                            restarted = True
+                            rotated = True
+                            if attempt_idx == 0 or attempt_idx == len(attempt_models) - 1:
+                                self.set_model(use_model)
+                                return _run_with_restore(use_model, log_fallback=(attempt_idx > 0))
+                        except Exception as restart_exc:
+                            last_exc = restart_exc
+                            self.last_error = sanitize_log_text(str(restart_exc))
 
-        err_msg = sanitize_log_text(str(last_exc or "ACP prompt failed"))
-        return BackendTurnResult(
-            raw_text="",
-            ttft_ms=0.0,
-            total_ms=0.0,
-            model=attempt_models[-1],
-            backend="acp",
-            cancelled=False,
-            rotated=rotated,
-            error=err_msg,
-        )
+            err_msg = sanitize_log_text(str(last_exc or "ACP prompt failed"))
+            return BackendTurnResult(
+                raw_text="",
+                ttft_ms=0.0,
+                total_ms=0.0,
+                model=attempt_models[-1],
+                backend="acp",
+                cancelled=False,
+                rotated=rotated,
+                error=err_msg,
+            )
 
     def _run_single_prompt(
         self,
@@ -619,7 +717,7 @@ class AgyAcpClient:
     ) -> BackendTurnResult:
         content: list[dict[str, Any]] = []
         if jpeg_bytes is not None:
-            if not self._supports_image:
+            if not self.supports_image:
                 raise RuntimeError("ACP server does not advertise promptCapabilities.image")
             b64 = base64.b64encode(jpeg_bytes).decode("ascii")
             content.append({"type": "image", "data": b64, "mimeType": mime_type})
@@ -630,14 +728,17 @@ class AgyAcpClient:
             if not sid:
                 raise RuntimeError("No active ACP session")
             req_id = self._alloc_id()
-            self._active_on_chunk = on_chunk
+            slot = _StreamSlot(on_chunk=on_chunk, session_id=sid)
+            self._stream_slots[req_id] = slot
+            self._pending_ids.add(req_id)
+            self._active_req_id = req_id
             self._active_cancelled = False
             self._active_session_id = sid
-            self._active_chunks = []
-            self._active_first_chunk_ts = None
 
         t0 = time.perf_counter()
+        t_cancel: float | None = None
         cancelled_sent = False
+        timed_out = False
         try:
             self._send_json(
                 {
@@ -659,21 +760,26 @@ class AgyAcpClient:
                         resp = self._responses.pop(req_id)
                         break
                     if self._eof:
-                        tail = " | ".join(self._stderr_tail)
+                        tail = " | ".join(list(self._stderr_tail))
                         raise RuntimeError(f"ACP EOF during prompt ({sanitize_log_text(tail)})")
-                    if self._active_cancelled and not cancelled_sent:
+                    if (self._active_cancelled or slot.cancelled) and not cancelled_sent:
                         cancelled_sent = True
+                        slot.cancelled = True
+                        t_cancel = time.perf_counter()
                         break
                     if abort_event is not None and abort_event.is_set() and not cancelled_sent:
                         cancelled_sent = True
                         self._active_cancelled = True
-                        # Send cancel outside lock below, then wait briefly for response
+                        slot.cancelled = True
+                        t_cancel = time.perf_counter()
                         break
                     rem = deadline - time.perf_counter()
                     if rem <= 0:
                         cancelled_sent = True
                         self._active_cancelled = True
+                        slot.cancelled = True
                         timed_out = True
+                        t_cancel = time.perf_counter()
                         break
                     self._cond.wait(timeout=min(0.05, rem))
 
@@ -688,20 +794,20 @@ class AgyAcpClient:
                             break
                         self._cond.wait(timeout=min(0.05, rem))
                     self._responses.pop(req_id, None)
-                if locals().get("timed_out", False):
+                if timed_out:
                     raise TimeoutError(f"ACP prompt timed out after {timeout_s:.1f}s")
 
-            t_end = time.perf_counter()
+            t_end = t_cancel if t_cancel is not None else time.perf_counter()
             with self._lock:
-                raw_text = "".join(self._active_chunks)
-                first_ts = self._active_first_chunk_ts
-                was_cancelled = self._active_cancelled or cancelled_sent
+                raw_text = "".join(slot.chunks)
+                first_ts = slot.first_chunk_ts
+                was_cancelled = slot.cancelled or cancelled_sent
                 if not was_cancelled:
                     self._turns_in_session += 1
                     if jpeg_bytes is not None:
                         self._images_in_session += 1
                     if included_system_prompt:
-                        self.needs_system_prompt = False
+                        self._needs_system_prompt = False
                     self.total_turns += 1
 
             if resp is not None and "error" in resp and not was_cancelled:
@@ -724,10 +830,11 @@ class AgyAcpClient:
             )
         finally:
             with self._lock:
-                self._active_on_chunk = None
-                self._active_session_id = None
-                self._active_chunks = []
-                self._active_first_chunk_ts = None
+                self._pending_ids.discard(req_id)
+                self._stream_slots.pop(req_id, None)
+                if self._active_req_id == req_id:
+                    self._active_req_id = None
+                    self._active_session_id = None
 
     # ── JSON-RPC plumbing ─────────────────────────────────────────────────────
 
@@ -737,29 +844,61 @@ class AgyAcpClient:
             self._next_id += 1
             return rid
 
-    def _send_json(self, payload: dict[str, Any]) -> None:
-        proc = self._proc
-        if proc is None or proc.stdin is None or proc.poll() is not None:
-            raise RuntimeError("ACP process is not running")
+    def _send_json(self, payload: dict[str, Any], *, write_timeout_s: float | None = None) -> None:
         line = json.dumps(payload, ensure_ascii=False) + "\n"
-        with self._write_lock:
-            proc.stdin.write(line)
-            proc.stdin.flush()
+        if write_timeout_s is not None:
+            acquired = self._write_lock.acquire(timeout=max(0.01, float(write_timeout_s)))
+            if not acquired:
+                raise TimeoutError("ACP stdin write lock busy")
+        else:
+            self._write_lock.acquire()
+        try:
+            with self._lock:
+                proc = self._proc
+            if proc is None or proc.stdin is None or proc.poll() is not None:
+                raise RuntimeError("ACP process is not running")
+            try:
+                proc.stdin.write(line)
+                proc.stdin.flush()
+            except (ValueError, OSError) as exc:
+                raise BrokenPipeError(f"ACP stdin write failed: {exc}") from exc
+        finally:
+            self._write_lock.release()
+
+    def _reply_loop(self, proc: subprocess.Popen[str], reply_q: queue.Queue[dict[str, Any] | None]) -> None:
+        while True:
+            item = reply_q.get()
+            if item is None:
+                break
+            with self._lock:
+                if self._proc is not proc:
+                    break
+            try:
+                self._send_json(item, write_timeout_s=1.0)
+            except Exception as exc:
+                _log.debug("ACP reply send failed: %s", exc)
+                break
 
     def _rpc_call(self, method: str, params: dict[str, Any], *, timeout_s: float = 15.0) -> dict[str, Any]:
         req_id = self._alloc_id()
-        self._send_json({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
-        deadline = time.perf_counter() + timeout_s
         with self._lock:
-            while req_id not in self._responses:
-                if self._eof:
-                    tail = " | ".join(self._stderr_tail)
-                    raise RuntimeError(f"ACP EOF waiting for {method} ({sanitize_log_text(tail)})")
-                rem = deadline - time.perf_counter()
-                if rem <= 0:
-                    raise TimeoutError(f"ACP {method} timed out after {timeout_s:.1f}s")
-                self._cond.wait(timeout=min(0.05, rem))
-            resp = self._responses.pop(req_id)
+            self._pending_ids.add(req_id)
+        try:
+            self._send_json({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            deadline = time.perf_counter() + timeout_s
+            with self._lock:
+                while req_id not in self._responses:
+                    if self._eof:
+                        tail = " | ".join(list(self._stderr_tail))
+                        raise RuntimeError(f"ACP EOF waiting for {method} ({sanitize_log_text(tail)})")
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0:
+                        raise TimeoutError(f"ACP {method} timed out after {timeout_s:.1f}s")
+                    self._cond.wait(timeout=min(0.05, rem))
+                resp = self._responses.pop(req_id)
+        finally:
+            with self._lock:
+                self._pending_ids.discard(req_id)
         if "error" in resp:
             err = resp["error"]
             msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
@@ -799,12 +938,13 @@ class AgyAcpClient:
             for raw_line in stderr:
                 s = sanitize_log_text(raw_line)
                 if s:
-                    self._stderr_tail.append(s)
+                    with self._lock:
+                        self._stderr_tail.append(s)
         except Exception:
             pass
 
     def _handle_message(self, msg: dict[str, Any]) -> None:
-        # 1. Server-initiated request (e.g. session/request_permission) -> deny safely!
+        # 1. Server-initiated request (e.g. session/request_permission) -> deny safely off reader thread!
         if "method" in msg and "id" in msg:
             req_id = msg["id"]
             method = str(msg.get("method", ""))
@@ -821,9 +961,9 @@ class AgyAcpClient:
                     "error": {"code": -32601, "message": "Unsupported client method"},
                 }
             try:
-                self._send_json(reply)
-            except Exception:
-                pass
+                self._reply_q.put_nowait(reply)
+            except queue.Full:
+                _log.warning("ACP outbound reply queue full; dropping reply id=%s", req_id)
             return
 
         # 2. JSON-RPC notification (`session/update`)
@@ -834,16 +974,18 @@ class AgyAcpClient:
                 if delta:
                     cb: Callable[[str], None] | None = None
                     with self._lock:
-                        if not self._active_cancelled:
-                            if self._active_first_chunk_ts is None:
-                                self._active_first_chunk_ts = time.perf_counter()
-                            self._active_chunks.append(delta)
-                            cb = self._active_on_chunk
+                        rid = self._active_req_id
+                        slot = self._stream_slots.get(rid) if rid is not None else None
+                        if slot is not None and not slot.cancelled and not self._active_cancelled:
+                            if slot.first_chunk_ts is None:
+                                slot.first_chunk_ts = time.perf_counter()
+                            slot.chunks.append(delta)
+                            cb = slot.on_chunk
                     if cb is not None:
                         try:
                             cb(delta)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            _log.debug("ACP on_chunk callback failed: %s", exc)
             return
 
         # 3. RPC response
@@ -855,6 +997,8 @@ class AgyAcpClient:
             with self._lock:
                 self._responses[rid] = msg
                 if len(self._responses) > 64:
-                    keep_keys = sorted(self._responses.keys())[-16:]
-                    self._responses = {k: self._responses[k] for k in keep_keys}
+                    non_pending = sorted(k for k in self._responses if k not in self._pending_ids)
+                    to_drop = len(self._responses) - 48
+                    for k in non_pending[:max(0, to_drop)]:
+                        self._responses.pop(k, None)
                 self._cond.notify_all()

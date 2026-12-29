@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import importlib.util
 from pathlib import Path
 import sys
 import tempfile
@@ -62,6 +63,14 @@ IDM_TEST_CALL = 1030
 IDM_PANIC_STOP = 1031
 IDM_RESTART = 1040
 IDM_EXIT = 1041
+
+_USER32_POST: Any = None
+if sys.platform == "win32":
+    _USER32_POST = ctypes.WinDLL("user32", use_last_error=True)
+    _USER32_POST.PostMessageW.argtypes = [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+    ]
+    _USER32_POST.PostMessageW.restype = wintypes.BOOL
 
 
 def _hex_to_rgba(color: str, alpha: int = 255) -> tuple[int, int, int, int]:
@@ -231,9 +240,7 @@ class TrayIcon:
         if sys.platform != "win32":
             self._logger.info("Tray icon disabled on non-Windows platform")
             return False
-        try:
-            import PIL  # noqa: F401
-        except Exception:
+        if importlib.util.find_spec("PIL") is None:
             self._logger.warning("Pillow unavailable; system tray icon disabled")
             return False
 
@@ -248,7 +255,15 @@ class TrayIcon:
             )
             self._thread.start()
 
-        return self._ready.wait(timeout=max(0.2, wait_timeout))
+        ok = self._ready.wait(timeout=max(0.2, wait_timeout))
+        if not ok:
+            self._logger.warning("Tray icon startup timed out after %.1fs", wait_timeout)
+            with self._lock:
+                if self._hwnd is None:
+                    self._running = False
+            return False
+        with self._lock:
+            return self._hwnd is not None
 
     def stop(self, timeout: float = 2.5) -> None:
         """Destroy the tray window, remove the icon, and stop the daemon thread."""
@@ -257,28 +272,28 @@ class TrayIcon:
             hwnd = self._hwnd
             thread = self._thread
 
-        if hwnd and sys.platform == "win32":
+        if hwnd and sys.platform == "win32" and _USER32_POST is not None:
             try:
-                user32 = ctypes.WinDLL("user32", use_last_error=True)
-                user32.PostMessageW.argtypes = [
-                    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
-                ]
-                user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                _USER32_POST.PostMessageW(hwnd, WM_CLOSE, 0, 0)
             except Exception:
-                pass
+                self._logger.debug("Tray WM_CLOSE PostMessageW failed", exc_info=True)
 
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=timeout)
 
+        still_alive = bool(thread and thread.is_alive())
         with self._lock:
-            if self._tmpdir is not None:
-                try:
-                    self._tmpdir.cleanup()
-                except Exception:
-                    pass
-                self._tmpdir = None
-            self._thread = None
-            self._hwnd = None
+            if not still_alive:
+                if self._tmpdir is not None:
+                    try:
+                        self._tmpdir.cleanup()
+                    except Exception:
+                        self._logger.debug("Tray tempdir cleanup failed", exc_info=True)
+                    self._tmpdir = None
+                self._thread = None
+                self._hwnd = None
+            else:
+                self._logger.warning("Tray thread still alive after stop timeout; deferring tempdir cleanup to thread exit")
 
     def update_state(
         self,
@@ -315,15 +330,11 @@ class TrayIcon:
                 self._state_text = str(state)
             hwnd = self._hwnd
 
-        if hwnd and sys.platform == "win32":
+        if hwnd and sys.platform == "win32" and _USER32_POST is not None:
             try:
-                user32 = ctypes.WinDLL("user32", use_last_error=True)
-                user32.PostMessageW.argtypes = [
-                    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
-                ]
-                user32.PostMessageW(hwnd, WM_APP_UPDATE, 0, 0)
+                _USER32_POST.PostMessageW(hwnd, WM_APP_UPDATE, 0, 0)
             except Exception:
-                pass
+                self._logger.debug("Tray WM_APP_UPDATE PostMessageW failed", exc_info=True)
 
     def update_from_identity(self, snap: dict[str, Any]) -> None:
         """Convenience adapter accepting an :class:`IdentityTracker` snapshot dict."""
@@ -547,7 +558,7 @@ class TrayIcon:
             wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int,
             ctypes.c_int, wintypes.HWND, wintypes.LPVOID,
         ]
-        user32.TrackPopupMenu.restype = wintypes.BOOL
+        user32.TrackPopupMenu.restype = wintypes.UINT
         user32.PostMessageW.argtypes = [
             wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
         ]
@@ -609,7 +620,6 @@ class TrayIcon:
             except Exception:
                 get_logger("tray").exception("Tray wndproc error (msg=%s)", msg)
                 return 0
-                return 0
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
         self._wndproc_ref = WNDPROC(wndproc)
@@ -621,6 +631,8 @@ class TrayIcon:
 
         if not user32.RegisterClassExW(ctypes.byref(wc)):
             self._logger.warning("RegisterClassExW failed for tray window")
+            with self._lock:
+                self._running = False
             self._ready.set()
             return
 
@@ -630,6 +642,8 @@ class TrayIcon:
         if not hwnd:
             self._logger.warning("CreateWindowExW failed for tray window")
             user32.UnregisterClassW(class_name, hinstance)
+            with self._lock:
+                self._running = False
             self._ready.set()
             return
 
@@ -650,7 +664,12 @@ class TrayIcon:
         if initial_icon:
             nid.hIcon = initial_icon
         nid.szTip = self._format_tooltip()
-        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+        added = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)))
+        if not added:
+            self._logger.warning("Shell_NotifyIconW(NIM_ADD) failed (err=%s); retrying once", ctypes.get_last_error())
+            added = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)))
+            if not added:
+                self._logger.warning("Shell_NotifyIconW(NIM_ADD) retry failed (err=%s)", ctypes.get_last_error())
         self._ready.set()
 
         msg = wintypes.MSG()
@@ -667,6 +686,12 @@ class TrayIcon:
             with self._lock:
                 self._hwnd = None
                 self._running = False
+                if self._tmpdir is not None:
+                    try:
+                        self._tmpdir.cleanup()
+                    except Exception:
+                        self._logger.debug("Tray tempdir cleanup in thread failed", exc_info=True)
+                    self._tmpdir = None
 
 
 __all__ = [

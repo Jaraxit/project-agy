@@ -28,6 +28,7 @@ from .extras import (
     get_clipboard,
 )
 from .router import (
+    _FALLBACK_APPS,
     build_system_prompt,
     parse_llm_directive,
     real_desktop_path,
@@ -37,6 +38,30 @@ from .router import (
 )
 
 log = logging.getLogger("project_agy.nevada")
+
+_EXTRA_LAUNCH_TARGETS = frozenset({
+    "antigravity",
+    "agy",
+    "vscode",
+    "code",
+    "obsidian",
+    "telegram",
+    "discord",
+    "spotify",
+    "steam",
+    "chrome",
+    "edge",
+    "firefox",
+})
+
+
+def _is_known_launch_target(target: str) -> bool:
+    key = (target or "").strip(" \"'«»").lower()
+    if not key:
+        return False
+    if key in _FALLBACK_APPS or key in _EXTRA_LAUNCH_TARGETS:
+        return True
+    return any(key == label.lower() for _, label in _FALLBACK_APPS.values())
 
 
 def _clean_for_speech(text: str, max_words: int = 32) -> str:
@@ -93,7 +118,9 @@ class NevadaController:
         self.commentator = commentator
 
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
         self._cmd_lock = threading.Lock()
+        self._delegation_lock = threading.Lock()
         self._silent: bool = bool(_cfg_get(config, "nevadaSilent", False))
         self._gaming_mode: bool = bool(_cfg_get(config, "gamingMode", False))
         self._jarvis_mode: bool = bool(_cfg_get(config, "jarvisMode", False))
@@ -119,7 +146,6 @@ class NevadaController:
         # Pending confirmation state (for destructive PowerShell actions)
         self._pending_ps: str | None = None
         self._pending_expires_at: float = 0.0
-        self._pending_reason: str = ""
 
         # History & Timers
         self.history = ActionHistory(maxlen=50)
@@ -138,118 +164,138 @@ class NevadaController:
 
     def start(self) -> None:
         """Start desktop bridge, timer scheduler, and warm up persistent ACP client."""
-        with self._lock:
-            if self._started:
-                return
-            self._started = True
+        with self._lifecycle_lock:
+            with self._lock:
+                if self._started:
+                    return
+                self._started = True
+                self._abort_event.clear()
 
-        if self.bridge is None:
-            self.bridge = create_desktop_bridge(
-                safety_check=self._bridge_safety_check,
+            if self.bridge is None:
+                self.bridge = create_desktop_bridge(
+                    safety_check=self._bridge_safety_check,
+                )
+            elif not self.bridge.is_running:
+                self.bridge.start()
+
+            extra_env = self.bridge.env_for_subprocess()
+            disable_xhigh = bool(_cfg_get(self.config, "disableXhigh", False) or _cfg_get(self.config, "disable_xhigh", False))
+            model = str(_cfg_get(self.config, "voiceModel", "gemini-helium-low"))
+            if disable_xhigh and "xhigh" in model.lower():
+                model = "gemini-helium-low"
+            if disable_xhigh:
+                fallback_model = ""
+            else:
+                fallback_model = str(
+                    _cfg_get(self.config, "fallbackModel", "")
+                    or _cfg_get(self.config, "escalationModel", "")
+                    or "gemini-helium-xhigh"
+                )
+            chat_model = str(_cfg_get(self.config, "chatModel", "gemini-helium-low"))
+            if disable_xhigh and "xhigh" in chat_model.lower():
+                chat_model = "gemini-helium-low"
+            agy_path = _cfg_get(self.config, "agyPath", None)
+            comm_interval = 25.0 if bool(_cfg_get(self.config, "lowSpec", False)) else 15.0
+
+            if self.acp_client is None:
+                self.acp_client = NevadaAcpClient(
+                    agy_path=agy_path,
+                    model=model,
+                    fallback_model=fallback_model,
+                    extra_env=extra_env,
+                    on_status=lambda s: self._emit("nevada.status", {"text": s}),
+                )
+            if self.delegator is None:
+                self.delegator = AntigravityDelegator(
+                    agy_path=agy_path,
+                    model=chat_model,
+                    fallback_model=fallback_model,
+                    conversation_id=_cfg_get(self.config, "activeConversationId", None),
+                    extra_env=extra_env,
+                )
+            if self.commentator is None:
+                self.commentator = ScreenCommentator(
+                    agy_path=agy_path,
+                    model=model,
+                    fallback_model=fallback_model,
+                    interval_s=comm_interval,
+                    speak_fn=self._speak_text,
+                    is_silent_fn=lambda: self._silent,
+                    is_tts_busy_fn=self._is_tts_busy,
+                    is_agydive_busy_fn=self._is_agydive_busy,
+                    event_bus=self.event_bus,
+                    extra_env=extra_env,
+                    lang=self._lang,
+                    assistant_name=self._assistant_name,
+                )
+            if hasattr(self.commentator, "start"):
+                self.commentator.start()
+
+            self.timers.start()
+            acp_ref = self.acp_client
+            bridge_ref = self.bridge
+            abort_ev = self._abort_event
+            if self._owns_acp and hasattr(acp_ref, "start"):
+                # Warm ACP asynchronously so startup doesn't block UI/tray/bridge.
+                def _warm() -> None:
+                    if abort_ev.is_set():
+                        return
+                    try:
+                        acp_ref.start()
+                        if not abort_ev.is_set():
+                            self._emit("nevada.ready", {"model": model, "bridge_port": bridge_ref.port if bridge_ref else 0})
+                    except FileNotFoundError as exc:
+                        log.warning("Nevada ACP unavailable (agy.exe not found): %s", exc)
+                    except Exception as exc:
+                        log.warning("Nevada ACP background warm-up deferred: %s", exc)
+
+                threading.Thread(target=_warm, name="nevada-acp-warmup", daemon=True).start()
+
+            log.info(
+                "NevadaController started (silent=%s gaming=%s desktop=%s)",
+                self._silent,
+                self._gaming_mode,
+                real_desktop_path(),
             )
-        elif not self.bridge.is_running:
-            self.bridge.start()
-
-        extra_env = self.bridge.env_for_subprocess()
-        disable_xhigh = bool(_cfg_get(self.config, "disableXhigh", False) or _cfg_get(self.config, "disable_xhigh", False))
-        model = str(_cfg_get(self.config, "voiceModel", "gemini-helium-low"))
-        if disable_xhigh and "xhigh" in model.lower():
-            model = "gemini-helium-low"
-        if disable_xhigh:
-            fallback_model = ""
-        else:
-            fallback_model = str(
-                _cfg_get(self.config, "fallbackModel", "")
-                or _cfg_get(self.config, "escalationModel", "")
-                or "gemini-helium-xhigh"
-            )
-        chat_model = str(_cfg_get(self.config, "chatModel", "gemini-helium-low"))
-        if disable_xhigh and "xhigh" in chat_model.lower():
-            chat_model = "gemini-helium-low"
-        agy_path = _cfg_get(self.config, "agyPath", None)
-        comm_interval = 25.0 if bool(_cfg_get(self.config, "lowSpec", False)) else 15.0
-
-        if self.acp_client is None:
-            self.acp_client = NevadaAcpClient(
-                agy_path=agy_path,
-                model=model,
-                fallback_model=fallback_model,
-                extra_env=extra_env,
-                on_status=lambda s: self._emit("nevada.status", {"text": s}),
-            )
-        if self.delegator is None:
-            self.delegator = AntigravityDelegator(
-                agy_path=agy_path,
-                model=chat_model,
-                fallback_model=fallback_model,
-                conversation_id=_cfg_get(self.config, "activeConversationId", None),
-                extra_env=extra_env,
-            )
-        if self.commentator is None:
-            self.commentator = ScreenCommentator(
-                agy_path=agy_path,
-                model=model,
-                fallback_model=fallback_model,
-                interval_s=comm_interval,
-                speak_fn=self._speak_text,
-                is_silent_fn=lambda: self._silent,
-                is_tts_busy_fn=self._is_tts_busy,
-                is_agydive_busy_fn=self._is_agydive_busy,
-                event_bus=self.event_bus,
-                extra_env=extra_env,
-                lang=self._lang,
-                assistant_name=self._assistant_name,
-            )
-        if hasattr(self.commentator, "start"):
-            self.commentator.start()
-
-        self.timers.start()
-        if self._owns_acp and hasattr(self.acp_client, "start"):
-            # Warm ACP asynchronously so startup doesn't block UI/tray/bridge.
-            def _warm() -> None:
-                try:
-                    self.acp_client.start()
-                    self._emit("nevada.ready", {"model": model, "bridge_port": self.bridge.port if self.bridge else 0})
-                except FileNotFoundError as exc:
-                    log.warning("Nevada ACP unavailable (agy.exe not found): %s", exc)
-                except Exception as exc:
-                    log.warning("Nevada ACP background warm-up deferred: %s", exc)
-
-            threading.Thread(target=_warm, name="nevada-acp-warmup", daemon=True).start()
-
-        log.info(
-            "NevadaController started (silent=%s gaming=%s desktop=%s)",
-            self._silent,
-            self._gaming_mode,
-            real_desktop_path(),
-        )
 
     def stop(self) -> None:
         """Stop timers, commentator, cancel active work, close ACP, and stop bridge."""
-        self._abort_event.set()
-        if self.commentator is not None and hasattr(self.commentator, "stop"):
+        with self._lifecycle_lock:
+            self._abort_event.set()
+            if self._owns_commentator and self.commentator is not None and hasattr(self.commentator, "stop"):
+                try:
+                    self.commentator.stop()
+                except Exception:
+                    pass
+            self.timers.stop()
+            if self.delegator is not None and hasattr(self.delegator, "cancel"):
+                try:
+                    self.delegator.cancel()
+                except Exception:
+                    pass
+            if self.acp_client is not None and hasattr(self.acp_client, "cancel"):
+                try:
+                    self.acp_client.cancel()
+                except Exception:
+                    pass
+            # Briefly wait for any in-flight command turn to unwind before closing owned resources.
+            acquired = self._cmd_lock.acquire(timeout=2.0)
             try:
-                self.commentator.stop()
-            except Exception:
-                pass
-        self.timers.stop()
-        if self.delegator is not None and hasattr(self.delegator, "cancel"):
-            try:
-                self.delegator.cancel()
-            except Exception:
-                pass
-        if self._owns_acp and self.acp_client is not None and hasattr(self.acp_client, "close"):
-            try:
-                self.acp_client.close()
-            except Exception:
-                pass
-        if self._owns_bridge and self.bridge is not None:
-            try:
-                self.bridge.stop()
-            except Exception:
-                pass
-        with self._lock:
-            self._started = False
+                if self._owns_acp and self.acp_client is not None and hasattr(self.acp_client, "close"):
+                    try:
+                        self.acp_client.close()
+                    except Exception:
+                        pass
+                if self._owns_bridge and self.bridge is not None:
+                    try:
+                        self.bridge.stop()
+                    except Exception:
+                        pass
+                with self._lock:
+                    self._started = False
+            finally:
+                if acquired:
+                    self._cmd_lock.release()
 
     # ── Mode & state ──────────────────────────────────────────────────────────
 
@@ -422,7 +468,7 @@ class NevadaController:
             "acp_model": getattr(self.acp_client, "current_model", None) or getattr(self.acp_client, "model", None),
             "acp_escalation_model": getattr(self.acp_client, "fallback_model", None),
             "commentator": comm_status,
-            "history_count": len(self.history.recent(50)),
+            "history_count": self.history.count(),
         }
 
     # ── Timers & history ──────────────────────────────────────────────────────
@@ -513,6 +559,8 @@ class NevadaController:
         try:
             acquired = self._cmd_lock.acquire(timeout=1.5)
             if not acquired:
+                with self._lock:
+                    has_pending = bool(self._pending_ps and time.time() < self._pending_expires_at)
                 decision_fast = route_intent(raw_text, force_target=force_target, has_pending_confirm=has_pending)
                 if decision_fast.kind == "stop":
                     self._cancel_everything()
@@ -533,7 +581,17 @@ class NevadaController:
                 else:
                     self._speak_text(result["reply"])
                 return result
+            lock_state = [True]
+
+            def _release_cmd_lock() -> None:
+                if lock_state[0]:
+                    lock_state[0] = False
+                    self._cmd_lock.release()
+
             try:
+                # Re-read confirmation state after acquiring _cmd_lock to avoid stale routing.
+                with self._lock:
+                    has_pending = bool(self._pending_ps and time.time() < self._pending_expires_at)
                 decision = route_intent(raw_text, force_target=force_target, has_pending_confirm=has_pending)
                 result["action_type"] = decision.kind
                 if decision.kind != "stop":
@@ -700,7 +758,16 @@ class NevadaController:
                         result["reply"] = "Буфер обмена пуст."
                     else:
                         prompt = f"Переведи этот текст на {decision.payload} и ответь только SAY: <перевод>:\n{clip[:1500]}"
-                        result = self._run_llm(prompt, result, effective_silent, source, on_progress=on_progress)
+                        result = self._run_llm(
+                            prompt,
+                            result,
+                            effective_silent,
+                            source,
+                            on_progress=on_progress,
+                            max_speech_words=250,
+                            release_cmd_lock=_release_cmd_lock,
+                        )
+                        result["action_type"] = "clipboard_translate"
                 elif decision.kind == "easter_egg":
                     if decision.payload == "briefing":
                         result["reply"] = build_briefing(
@@ -743,6 +810,7 @@ class NevadaController:
                         source=source,
                         on_progress=on_progress,
                         result=result,
+                        release_cmd_lock=_release_cmd_lock,
                     )
                 else:
                     # Try AgyDive's <35 ms local fast path first (if agydive engine is available)
@@ -767,9 +835,10 @@ class NevadaController:
                             source,
                             on_progress=on_progress,
                             wait_dive=wait_dive,
+                            release_cmd_lock=_release_cmd_lock,
                         )
             finally:
-                self._cmd_lock.release()
+                _release_cmd_lock()
 
         # Output delivery: strictly ZERO speaker/chime output when silent=True!
         # Simple successful actions play ONLY the "done" chime (reversed wake) without TTS chatter;
@@ -783,6 +852,7 @@ class NevadaController:
                 "fast_path",
                 "window_control",
                 "powershell",
+                "powershell_confirmed",
                 "stop",
                 "confirm_no",
                 "confirm_yes",
@@ -810,7 +880,8 @@ class NevadaController:
             if reply_text and effective_silent:
                 self._show_silent_bubble(reply_text, actor=result.get("delegated_to") or "nevada")
             elif should_speak:
-                did_speak = self._speak_text(reply_text)
+                speak_payload = _clean_for_speech(reply_text, max_words=32) if act_type == "clipboard_translate" else reply_text
+                did_speak = self._speak_text(speak_payload)
             if not effective_silent and not entered_full_dive:
                 # Play "done" (reversed wake) for simple successful actions; never beep over queued TTS!
                 if not result.get("ok"):
@@ -871,6 +942,8 @@ class NevadaController:
         *,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         wait_dive: bool = True,
+        max_speech_words: int = 32,
+        release_cmd_lock: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         if self.acp_client is None:
             result["ok"] = False
@@ -907,7 +980,7 @@ class NevadaController:
                 return result
             if directive == "SAY":
                 result["ok"] = True
-                result["reply"] = _clean_for_speech(arg)
+                result["reply"] = _clean_for_speech(arg, max_words=max_speech_words)
                 result["action_type"] = "say"
                 return result
             if directive == "RUN_PS":
@@ -986,6 +1059,7 @@ class NevadaController:
                     source=source,
                     on_progress=on_progress,
                     result=result,
+                    release_cmd_lock=release_cmd_lock,
                 )
             if directive == "CALL_PHONE":
                 return self._trigger_phone_call(arg or f"Запрос от {self._assistant_name}.", result)
@@ -1101,6 +1175,7 @@ class NevadaController:
         source: str,
         on_progress: Callable[[dict[str, Any]], None] | None,
         result: dict[str, Any],
+        release_cmd_lock: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         result["action_type"] = "antigravity"
         result["delegated_to"] = "antigravity"
@@ -1110,39 +1185,51 @@ class NevadaController:
             result["reply"] = "Делегирование в Antigravity недоступно."
             return result
 
-        is_voice = str(source or "").strip().lower() == "voice"
-        display_task = "Выполняю голосовую команду…" if is_voice else task_text[:80]
-        self._emit(
-            "nevada.delegate",
-            {
-                "from": "nevada",
-                "to": "antigravity",
-                "task": display_task if is_voice else task_text,
-                "from_voice": is_voice,
-                "silent": effective_silent,
-                "source": source,
-            },
-        )
-        self._update_identity(
-            actor="antigravity",
-            parent="nevada",
-            silent=effective_silent,
-            source=source,
-            state="thinking",
-            task=display_task,
-        )
+        if not self._delegation_lock.acquire(blocking=False):
+            result["ok"] = False
+            result["action_type"] = "busy"
+            result["reply"] = "Antigravity уже выполняет прошлую задачу."
+            return result
 
-        def _prog(chunk: str) -> None:
-            if on_progress is not None:
-                try:
-                    on_progress({"type": "antigravity_chunk", "text": chunk})
-                except Exception:
-                    pass
+        try:
+            is_voice = str(source or "").strip().lower() == "voice"
+            display_task = "Выполняю голосовую команду…" if is_voice else task_text[:80]
+            self._emit(
+                "nevada.delegate",
+                {
+                    "from": "nevada",
+                    "to": "antigravity",
+                    "task": display_task if is_voice else task_text,
+                    "from_voice": is_voice,
+                    "silent": effective_silent,
+                    "source": source,
+                },
+            )
+            self._update_identity(
+                actor="antigravity",
+                parent="nevada",
+                silent=effective_silent,
+                source=source,
+                state="thinking",
+                task=display_task,
+            )
 
-        d_res = self.delegator.run(task_text, on_progress=_prog, abort_event=self._abort_event)
-        result["ok"] = bool(d_res.ok)
-        result["reply"] = _clean_for_speech(d_res.response) if d_res.response else (d_res.error or "Задача передана в Antigravity.")
-        return result
+            def _prog(chunk: str) -> None:
+                if on_progress is not None:
+                    try:
+                        on_progress({"type": "antigravity_chunk", "text": chunk})
+                    except Exception:
+                        pass
+
+            # Release _cmd_lock before a potentially 120s delegation so stop/status/quick commands remain responsive.
+            if release_cmd_lock is not None:
+                release_cmd_lock()
+            d_res = self.delegator.run(task_text, on_progress=_prog, abort_event=self._abort_event)
+            result["ok"] = bool(d_res.ok)
+            result["reply"] = _clean_for_speech(d_res.response) if d_res.response else (d_res.error or "Задача передана в Antigravity.")
+            return result
+        finally:
+            self._delegation_lock.release()
 
     def _trigger_phone_call(self, message: str, result: dict[str, Any]) -> dict[str, Any]:
         result["action_type"] = "phone_call"
@@ -1189,17 +1276,23 @@ class NevadaController:
             except Exception as exc:
                 log.warning("window_action(%s, %r) failed: %s", action, target, exc)
 
-        # If hidden to tray or not yet open during restore/maximize, launch shortcut/app cleanly!
-        if action in ("restore", "maximize", "focus") and callable(open_verified_fn):
+        # If hidden to tray or not yet open during restore/maximize, only launch known apps!
+        if action in ("restore", "maximize", "focus") and callable(open_verified_fn) and _is_known_launch_target(target):
             try:
                 open_res = open_verified_fn(target)
                 if isinstance(open_res, dict) and open_res.get("ok"):
                     if action == "maximize" and callable(win_action_fn):
-                        time.sleep(0.55)
-                        try:
-                            win_action_fn("maximize", target)
-                        except Exception:
-                            pass
+                        abort_ev = self._abort_event
+
+                        def _delayed_maximize() -> None:
+                            if abort_ev.wait(timeout=0.55):
+                                return
+                            try:
+                                win_action_fn("maximize", target)
+                            except Exception:
+                                pass
+
+                        threading.Thread(target=_delayed_maximize, name="nevada-win-max", daemon=True).start()
                     result["ok"] = True
                     result["reply"] = f"Открываю «{target}»."
                     return result
@@ -1253,7 +1346,6 @@ class NevadaController:
             expires_at = self._pending_expires_at
             self._pending_ps = None
             self._pending_expires_at = 0.0
-            self._pending_reason = ""
         if not script:
             result["ok"] = False
             result["reply"] = "Нет ожидающего подтверждения."
@@ -1280,15 +1372,14 @@ class NevadaController:
         return result
 
     def _set_pending_confirm(self, ps_script: str, reason: str) -> None:
+        del reason
         with self._lock:
             self._pending_ps = ps_script
-            self._pending_reason = reason
             self._pending_expires_at = time.time() + 60.0
 
     def _clear_pending_confirm(self) -> None:
         with self._lock:
             self._pending_ps = None
-            self._pending_reason = ""
             self._pending_expires_at = 0.0
 
     def _bridge_safety_check(self, script: str) -> tuple[bool, str]:
@@ -1420,18 +1511,25 @@ class NevadaController:
         with self._lock:
             silent = self._silent
 
-        if call_phone and self.phone_callback is not None:
-            try:
-                self.phone_callback(msg, actor="nevada")
-            except TypeError:
-                self.phone_callback(msg)
-            except Exception as exc:
-                log.warning("Timer phone callback failed: %s", exc)
-        elif silent:
-            self._show_silent_bubble(msg, actor="nevada")
-        else:
-            self._play_chime("done")
-            self._speak_text(msg)
+        def _notify() -> None:
+            if call_phone and self.phone_callback is not None:
+                try:
+                    self.phone_callback(msg, actor="nevada")
+                except TypeError:
+                    try:
+                        self.phone_callback(msg)
+                    except Exception as exc:
+                        log.warning("Timer phone callback failed: %s", exc)
+                except Exception as exc:
+                    log.warning("Timer phone callback failed: %s", exc)
+            elif silent:
+                self._show_silent_bubble(msg, actor="nevada")
+            else:
+                self._play_chime("done")
+                self._speak_text(msg)
+
+        # Dispatch off TimerManager scheduler thread so blocking callbacks never delay other timers.
+        threading.Thread(target=_notify, name="nevada-timer-notify", daemon=True).start()
 
     # ── Output & telemetry helpers ────────────────────────────────────────────
 

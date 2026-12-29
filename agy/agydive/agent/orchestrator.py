@@ -25,6 +25,7 @@ from ..engine import (
     drag_path as engine_drag_path,
     focus_window as engine_focus_window,
     get_foreground_window as engine_get_foreground_window,
+    get_primary_screen_size as engine_get_primary_screen_size,
     hotkey as engine_hotkey,
     last_input_error,
     move as engine_move,
@@ -124,7 +125,10 @@ _CORRECTION_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _DENSE_HINT_RE = re.compile(
-    r"(прочитай|текст|мелк|таблиц|код|ошибк|лог|строк|номер|email|почт|read|text|tiny|small|code|table|ближе)",
+    r"(?:\bпрочитай\w*|\bтекст\w*|\bмелк\w*|\bтаблиц\w*|\bкод\b|\bкода\b|\bкоде\b"
+    r"|\bошибк\w*|\bлог\b|\bлога\b|\bлоги\b|\bлогов\b|\bстрок\w*|\bномер\w*"
+    r"|\bemail\b|\bпочт(?:а|у|е|ы|ой|ам|ах|ов\w*)\b"
+    r"|\bread\b|\btext\b|\btiny\b|\bsmall\b|\bcode\b|\btable\b|\bближе\b)",
     re.IGNORECASE,
 )
 _YES_TOK = (
@@ -258,6 +262,7 @@ class _GlobalHotkeyThread:
         self.on_toggle = on_toggle
         self._thread: threading.Thread | None = None
         self._tid = 0
+        self._tid_ready = threading.Event()
         self._stop = threading.Event()
         self.registered = False
 
@@ -267,6 +272,8 @@ class _GlobalHotkeyThread:
         vk = 0
         for raw in combo.lower().split("+"):
             tok = raw.strip()
+            if not tok:
+                return None
             if tok in ("ctrl", "control"):
                 mods |= cls._MOD_CONTROL
             elif tok == "alt":
@@ -287,6 +294,10 @@ class _GlobalHotkeyThread:
                 n = int(tok[1:])
                 if 1 <= n <= 12:
                     vk = 0x70 + (n - 1)
+                else:
+                    return None
+            else:
+                return None
         if vk == 0:
             return None
         return (mods, vk)
@@ -297,6 +308,7 @@ class _GlobalHotkeyThread:
             return
         mods, vk = parsed
         self._stop.clear()
+        self._tid_ready.clear()
         self._thread = threading.Thread(
             target=self._loop, args=(mods, vk), name="agydive-hotkey", daemon=True
         )
@@ -309,6 +321,9 @@ class _GlobalHotkeyThread:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
         self._tid = int(kernel32.GetCurrentThreadId())
+        self._tid_ready.set()
+        if self._stop.is_set():
+            return
         if not user32.RegisterHotKey(None, self._ID_TOGGLE, mods, vk):
             return
         self.registered = True
@@ -329,14 +344,18 @@ class _GlobalHotkeyThread:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._tid:
+        if self._thread is not None and self._thread.is_alive() and not self._tid:
+            self._tid_ready.wait(timeout=0.25)
+        tid = self._tid
+        if tid:
             import ctypes
 
-            ctypes.windll.user32.PostThreadMessageW(self._tid, self._WM_QUIT, 0, 0)
+            ctypes.windll.user32.PostThreadMessageW(tid, self._WM_QUIT, 0, 0)
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=1.5)
         self._thread = None
         self._tid = 0
+        self._tid_ready.clear()
 
 
 def _build_default_backend(config: AppConfig, on_status: Callable[[str], None] | None) -> VisionBackend:
@@ -385,7 +404,6 @@ class AgyDiveApp:
         self._owns_overlay = overlay is None and self.config.overlay_enabled
         self.overlay = overlay
 
-        self._owns_voice = False
         self.voice = voice
         self._silent = bool(getattr(self.config, "silent", False))
         self._on_step_callback: Callable[[dict[str, Any]], None] | None = None
@@ -410,157 +428,176 @@ class AgyDiveApp:
         self._stop_hotkey: _GlobalHotkeyThread | None = None
 
         self._lock = threading.RLock()
+        self._steer_cond = threading.Condition(self._lock)
         self._turn_seq = 0
         self._frame_seq = 0
         self._turn_active = False
+        self._accepting_steer = False
         self._watching = False
         self._active_goal = ""
         self._last_fg_title = ""
         self._steer_queue: deque[str] = deque()
         self._steer_paused = False
+        self._precap_running = False
+        self._uia_exec: ThreadPoolExecutor | None = None
+        self._uia_future: Any = None
         self._mic_active = self.config.voice_enabled
-        self._pre_captured: tuple[CaptureFrame, float] | None = None
+        self._pre_captured: tuple[CaptureFrame, float, str] | None = None
         self._recent_actions: deque[str] = deque(maxlen=5)
         self._pending_confirm: _PendingConfirmation | None = None
+        self._last_confirm_ok: bool | None = None
         self._last_metrics: AgentTurnMetrics | None = None
         self._last_say_text: str = ""
         self._last_actions: list[DslAction] = []
         self._prev_turn_asked_or_failed: bool = False
         self._started = False
+        self._starting = False
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
+    def ensure_worker(self) -> None:
+        """Thread-safely ensure the background turn worker thread is running."""
+        with self._lock:
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                self._shutdown_event.clear()
+                self._worker_thread = threading.Thread(
+                    target=self._worker_loop, name="agydive-turn-worker", daemon=True
+                )
+                self._worker_thread.start()
+
     def start(self, *, start_worker: bool = True, register_hotkey: bool = True) -> None:
         """Initialize and warm up engine, overlay, voice, guard, and LLM backend in parallel."""
-        if self._started:
-            return
-        self._shutdown_event.clear()
+        with self._lock:
+            if self._started or self._starting:
+                return
+            self._starting = True
+        try:
+            self._shutdown_event.clear()
 
-        # Construct default real subsystems only when not injected
-        if self.engine is None:
-            self.engine = DesktopEngine(
-                capture_backend=self.config.capture_backend,
-                max_edge=self.config.dense_max_edge,
-                jpeg_quality=self.config.dense_quality,
-                on_override=self._handle_user_override,
-                on_emergency_stop=self._handle_emergency_stop,
-                move_threshold_px=self.config.move_threshold_px,
-            )
-
-        if self.overlay is None and self.config.overlay_enabled:
-            model_label = (
-                self.config.direct_gemini_model
-                if getattr(self.backend, "name", "") == "gemini_direct"
-                else self.config.model
-            )
-            self.overlay = OverlayController(
-                OverlayConfig(
-                    target_fps=self.config.target_fps,
-                    exclude_from_capture=self.config.exclude_from_capture,
-                    start_visible=False,
-                    hud_position=self.config.hud_position,
-                    bubble_fade_after_s=self.config.bubble_fade_after_s,
-                    model_label=model_label,
-                    on_submit=self._on_hud_submit,
-                    on_mic_toggle=self._on_hud_mic_toggle,
-                    on_mode_change=self._on_hud_mode_change,
-                    on_stop=self._on_hud_stop,
-                    on_pause_toggle=self._on_hud_pause_toggle,
+            # Construct default real subsystems only when not injected
+            if self.engine is None:
+                self.engine = DesktopEngine(
+                    capture_backend=self.config.capture_backend,
+                    max_edge=self.config.dense_max_edge,
+                    jpeg_quality=self.config.dense_quality,
+                    on_override=self._handle_user_override,
+                    on_emergency_stop=self._handle_emergency_stop,
+                    move_threshold_px=self.config.move_threshold_px,
                 )
-            )
 
-        # Voice is injected from Project AGY's UnifiedVoiceEngine; never import legacy voice directly.
-        if self.voice is not None:
-            for setter, cb in (
-                ("on_level", self._on_voice_level),
-                ("on_speech_start", self._on_voice_speech_start),
-                ("on_partial", self._on_voice_partial),
-                ("on_final", self._on_voice_final),
-            ):
-                if getattr(self.voice, setter, None) is None and hasattr(self.voice, setter):
+            if self.overlay is None and self.config.overlay_enabled:
+                model_label = (
+                    self.config.direct_gemini_model
+                    if getattr(self.backend, "name", "") == "gemini_direct"
+                    else self.config.model
+                )
+                self.overlay = OverlayController(
+                    OverlayConfig(
+                        target_fps=self.config.target_fps,
+                        exclude_from_capture=self.config.exclude_from_capture,
+                        start_visible=False,
+                        hud_position=self.config.hud_position,
+                        bubble_fade_after_s=self.config.bubble_fade_after_s,
+                        model_label=model_label,
+                        on_submit=self._on_hud_submit,
+                        on_mic_toggle=self._on_hud_mic_toggle,
+                        on_mode_change=self._on_hud_mode_change,
+                        on_stop=self._on_hud_stop,
+                        on_pause_toggle=self._on_hud_pause_toggle,
+                    )
+                )
+
+            # Voice is injected from Project AGY's UnifiedVoiceEngine; never import legacy voice directly.
+            if self.voice is not None:
+                for setter, cb in (
+                    ("on_level", self._on_voice_level),
+                    ("on_speech_start", self._on_voice_speech_start),
+                    ("on_partial", self._on_voice_partial),
+                    ("on_final", self._on_voice_final),
+                ):
+                    if getattr(self.voice, setter, None) is None and hasattr(self.voice, setter):
+                        try:
+                            setattr(self.voice, setter, cb)
+                        except Exception:
+                            pass
+
+            # Start overlay immediately so user sees the HUD while models warm up
+            if self.overlay is not None:
+                self.overlay.start()
+                self.overlay.set_mode(self.config.mode)
+                self.overlay.set_state("watching", "Прогреваю…")
+                self.overlay.set_mic_active(self._mic_active)
+
+            # Parallel warm-up: backend + DXGI capture + UIA
+            threads: list[threading.Thread] = []
+            warm_errors: list[str] = []
+
+            def _warm_backend() -> None:
+                try:
+                    self.backend.start()
+                except Exception as exc:
+                    warm_errors.append(f"backend: {sanitize_log_text(str(exc))}")
+
+            def _warm_capture() -> None:
+                try:
+                    edge, q = self.config.scout_profile()
+                    self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
+                except Exception as exc:
+                    warm_errors.append(f"capture: {sanitize_log_text(str(exc))}")
+
+            threads.append(threading.Thread(target=_warm_backend, name="warm-backend", daemon=True))
+            threads.append(threading.Thread(target=_warm_capture, name="warm-capture", daemon=True))
+            if self.uia is not None and self.uia.enabled:
+                def _warm_uia() -> None:
                     try:
-                        setattr(self.voice, setter, cb)
+                        self.uia.start()
                     except Exception:
                         pass
 
-        # Start overlay immediately so user sees the HUD while models warm up
-        if self.overlay is not None:
-            self.overlay.start()
-            self.overlay.set_mode(self.config.mode)
-            self.overlay.set_state("watching", "Прогреваю…")
-            self.overlay.set_mic_active(self._mic_active)
+                threads.append(threading.Thread(target=_warm_uia, name="warm-uia", daemon=True))
 
-        # Parallel warm-up: backend + DXGI capture + voice
-        threads: list[threading.Thread] = []
-        warm_errors: list[str] = []
+            for t in threads:
+                t.start()
+            deadline = time.monotonic() + 20.0
+            for t in threads:
+                rem = max(0.0, deadline - time.monotonic())
+                if rem <= 0.0:
+                    break
+                t.join(timeout=rem)
 
-        def _warm_backend() -> None:
-            try:
-                self.backend.start()
-            except Exception as exc:
-                warm_errors.append(f"backend: {sanitize_log_text(str(exc))}")
+            # Start UserOverrideGuard (hooks stay active for emergency stop)
+            guard = getattr(self.engine, "guard", None)
+            if guard is not None:
+                guard.start()
 
-        def _warm_capture() -> None:
-            try:
-                edge, q = self.config.scout_profile()
-                self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
-            except Exception as exc:
-                warm_errors.append(f"capture: {sanitize_log_text(str(exc))}")
+            if register_hotkey and self.config.hotkey_stop and self.config.hotkey_stop != self.config.hotkey_toggle:
+                self._stop_hotkey = _GlobalHotkeyThread(self.config.hotkey_stop, lambda: self.cancel_active("hotkey_stop"))
+                self._stop_hotkey.start()
+            if register_hotkey and self.config.hotkey_toggle:
+                self._hotkey_thread = _GlobalHotkeyThread(
+                    self.config.hotkey_toggle, self._on_hotkey_toggle
+                )
+                self._hotkey_thread.start()
 
-        threads.append(threading.Thread(target=_warm_backend, name="warm-backend", daemon=True))
-        threads.append(threading.Thread(target=_warm_capture, name="warm-capture", daemon=True))
-        if self.uia is not None and self.uia.enabled:
-            def _warm_uia() -> None:
-                try:
-                    self.uia.start()
-                except Exception:
-                    pass
+            if start_worker:
+                self.ensure_worker()
 
-            threads.append(threading.Thread(target=_warm_uia, name="warm-uia", daemon=True))
-        if self.voice is not None and self._owns_voice:
-            def _warm_voice() -> None:
-                try:
-                    self.voice.start(warmup=True, open_mic=True)
-                except Exception as exc:
-                    warm_errors.append(f"voice: {sanitize_log_text(str(exc))}")
-
-            threads.append(threading.Thread(target=_warm_voice, name="warm-voice", daemon=True))
-
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=20.0)
-
-        # Start UserOverrideGuard (hooks stay active for emergency stop)
-        guard = getattr(self.engine, "guard", None)
-        if guard is not None:
-            guard.start()
-
-        if register_hotkey and self.config.hotkey_stop and self.config.hotkey_stop != self.config.hotkey_toggle:
-            self._stop_hotkey = _GlobalHotkeyThread(self.config.hotkey_stop, lambda: self.cancel_active("hotkey_stop"))
-            self._stop_hotkey.start()
-        if register_hotkey and self.config.hotkey_toggle:
-            self._hotkey_thread = _GlobalHotkeyThread(
-                self.config.hotkey_toggle, self._on_hotkey_toggle
-            )
-            self._hotkey_thread.start()
-
-        if start_worker:
-            self._worker_thread = threading.Thread(
-                target=self._worker_loop, name="agydive-turn-worker", daemon=True
-            )
-            self._worker_thread.start()
-
-        self._started = True
-        if warm_errors:
-            self._set_state("error", "Ошибка старта: " + warm_errors[0])
-        else:
-            self._set_state("idle", "Готов")
+            with self._lock:
+                self._started = True
+            if warm_errors:
+                self._set_state("error", "Ошибка старта: " + warm_errors[0])
+            else:
+                self._set_state("idle", "Готов")
+        finally:
+            with self._lock:
+                self._starting = False
 
     def stop(self) -> None:
-        """Cleanly shut down hotkeys, worker, voice, guard, overlay, engine, and backend."""
+        """Cleanly shut down hotkeys, worker, guard, overlay, engine, and backend."""
         self._shutdown_event.set()
         self._abort_event.set()
+        with self._lock:
+            self._steer_cond.notify_all()
         self._turn_queue.put(None)
 
         try:
@@ -578,12 +615,6 @@ class AgyDiveApp:
         if self._worker_thread is not None and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=2.0)
         self._worker_thread = None
-
-        if self.voice is not None and self._owns_voice:
-            try:
-                self.voice.stop()
-            except Exception:
-                pass
 
         if self.engine is not None:
             guard = getattr(self.engine, "guard", None)
@@ -615,15 +646,16 @@ class AgyDiveApp:
                 self.uia.stop()
             except Exception:
                 pass
-        uia_exec = getattr(self, "_uia_exec", None)
+        with self._lock:
+            uia_exec = self._uia_exec
+            self._uia_exec = None
+            self._uia_future = None
+            self._started = False
         if uia_exec is not None:
             try:
                 uia_exec.shutdown(wait=False)
             except Exception:
                 pass
-            self._uia_exec = None
-
-        self._started = False
 
     def __enter__(self) -> "AgyDiveApp":
         self.start()
@@ -649,8 +681,13 @@ class AgyDiveApp:
         with self._lock:
             return list(self._last_actions)
 
+    @property
+    def last_confirm_result(self) -> bool | None:
+        with self._lock:
+            return self._last_confirm_ok
+
     def submit(self, text: str, *, mode: Mode | None = None) -> None:
-        """Submit a command or steer/interrupt an active turn immediately (never blocks behind stuck step!)."""
+        """Submit a command or steer/interrupt an active turn atomically (never drops or blocks!)."""
         clean = (text or "").strip()
         if not clean:
             return
@@ -662,30 +699,31 @@ class AgyDiveApp:
             self.cancel_active("user_stop", pause_ui=True, toast="Остановлено")
             return
 
-        # Live mid-flight steering when a turn is currently running!
+        # Atomic steering check under self._lock so commands arriving during turn exit enqueue cleanly!
         with self._lock:
-            active = self._turn_active
-            if active:
+            if self._turn_active and self._accepting_steer:
                 self._steer_queue.append(clean)
                 self._steer_paused = False
-        if active:
+                self._steer_event.set()
+                self._abort_event.set()
+                self._steer_cond.notify_all()
+                steered = True
+            else:
+                self._turn_queue.put((clean, mode))
+                steered = False
+        if steered:
             self._trace("STEER", f"mid-flight steering: {clean!r}")
-            self._steer_event.set()
-            self._abort_event.set()
             try:
                 self.backend.cancel()
             except Exception:
                 pass
             if self.overlay is not None:
                 self.overlay.show_bubble("", status="Уточнение принято", streaming=True, ttl_s=4.0)
-            return
-
-        self._turn_queue.put((clean, mode))
 
     def set_mode(self, mode: Mode) -> None:
         self.safety.mode = mode
         if mode != "pause":
-            self._abort_event.clear()
+            self.safety.clear_emergency_stop()
         if self.overlay is not None:
             self.overlay.set_mode(mode)
         self.bus.emit(HudModeEvent(mode=mode))
@@ -700,6 +738,7 @@ class AgyDiveApp:
             self._last_fg_title = ""
             self._steer_queue.clear()
             self._steer_paused = False
+            self._steer_cond.notify_all()
         try:
             self.backend.cancel()
         except Exception:
@@ -744,8 +783,13 @@ class AgyDiveApp:
                 self.voice.stop_speaking()
             except Exception:
                 pass
-        # Speculative background pre-capture while user is still talking!
-        threading.Thread(target=self._pre_capture_frame, name="agydive-precap", daemon=True).start()
+        # Speculative background pre-capture while user is still talking (skip mid-turn / deduplicate).
+        with self._lock:
+            should_precap = (not self._turn_active) and (not self._precap_running) and (not self._shutdown_event.is_set())
+            if should_precap:
+                self._precap_running = True
+        if should_precap:
+            threading.Thread(target=self._pre_capture_frame, name="agydive-precap", daemon=True).start()
         if self._is_turn_active():
             if self.overlay is not None:
                 self.overlay.set_status("Слушаю уточнение…", action="PAUSE")
@@ -910,15 +954,20 @@ class AgyDiveApp:
                 self._set_state("error", f"Ошибка: {sanitize_log_text(str(exc), 80)}")
 
     def _pre_capture_frame(self) -> None:
-        if self.engine is None or self._shutdown_event.is_set():
-            return
         try:
+            if self.engine is None or self._shutdown_event.is_set() or self._is_turn_active():
+                return
             edge, q = self.config.scout_profile()
             frame = self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
+            fg_title = str(getattr(frame, "foreground_title", "") or "")
             with self._lock:
-                self._pre_captured = (frame, time.monotonic())
+                if not self._turn_active:
+                    self._pre_captured = (frame, time.monotonic(), fg_title)
         except Exception:
             pass
+        finally:
+            with self._lock:
+                self._precap_running = False
 
     def _capture_for_step(
         self,
@@ -943,15 +992,23 @@ class AgyDiveApp:
             kind = "cursor_zoom"
         else:
             want_dense = bool(force_dense or _DENSE_HINT_RE.search(user_prompt))
-            # Reuse speculative pre-capture on step 0 if still fresh and resolution matches
+            # Reuse speculative pre-capture on step 0 only if fresh and foreground window unchanged
             reused: CaptureFrame | None = None
             if step_idx == 0 and not want_dense:
                 with self._lock:
-                    if self._pre_captured is not None:
-                        cand, ts = self._pre_captured
-                        if (time.monotonic() - ts) <= self.config.pre_capture_ttl_s:
+                    pre = self._pre_captured
+                    self._pre_captured = None
+                if pre is not None:
+                    cand, ts, pre_title = pre
+                    if (time.monotonic() - ts) <= self.config.pre_capture_ttl_s:
+                        cur_fg_title = ""
+                        try:
+                            fg = self.input.get_foreground_window()
+                            cur_fg_title = str(getattr(fg, "title", "") or "") if fg is not None else ""
+                        except Exception:
+                            cur_fg_title = pre_title
+                        if not cur_fg_title or not pre_title or cur_fg_title == pre_title:
                             reused = cand
-                        self._pre_captured = None
             if reused is not None:
                 frame = reused
                 kind = "full"
@@ -1046,7 +1103,12 @@ class AgyDiveApp:
         else:
             bits = [f"S{step_idx + 1}"]
             if recent_history and len(recent_history) > 1:
-                bits.append("Hist: " + " | ".join(recent_history[-4:]))
+                # Format history as non-DSL log entries so the model never echoes them inside TYPE
+                clean_h = [
+                    h.replace("TYPE (", "TYPE[").replace(" -> ", ":").replace("; ", ", ")
+                    for h in recent_history[-4:]
+                ]
+                bits.append("Log(read-only): " + " | ".join(clean_h))
             elif prev_action:
                 bits.append(f"Prev: {prev_action}")
             if prev_error:
@@ -1069,6 +1131,7 @@ class AgyDiveApp:
             with self._lock:
                 self._pending_confirm = None
                 self._last_say_text = "Отменено."
+                self._last_confirm_ok = True
             if self.overlay is not None:
                 self.overlay.show_bubble("Отменено.", status="Готов", ttl_s=2.5)
             self._set_state("idle", "Отменено")
@@ -1076,14 +1139,55 @@ class AgyDiveApp:
         if _CONFIRM_YES_RE.match(user_prompt):
             with self._lock:
                 self._pending_confirm = None
-                self._last_say_text = "Подтверждённое действие выполнено."
-            self._abort_event.clear()
+            self.safety.clear_emergency_stop()
             if self.safety.mode == "pause":
                 self.safety.mode = "auto"
                 if self.overlay is not None:
                     self.overlay.set_mode("auto")
-            self._execute_action(pending.action, pending.frame, confirmed=True)
-            self._set_state("idle", "Подтверждённое действие выполнено")
+            exec_frame = pending.frame
+            if self.engine is not None and pending.frame is not None:
+                try:
+                    edge, q = self.config.dense_profile()
+                    fresh = self.engine.capture.capture_full(max_edge=edge, jpeg_quality=q)
+                    if fresh is not None:
+                        exec_frame = fresh
+                except Exception:
+                    pass
+            guard = getattr(self.engine, "guard", None) if self.engine is not None else None
+            armed_here = False
+            if guard is not None:
+                try:
+                    guard.arm()
+                    armed_here = True
+                except Exception:
+                    pass
+            clear_last_input_error()
+            ok = False
+            try:
+                ok = bool(self._execute_action(pending.action, exec_frame, confirmed=True))
+            except Exception as exc:
+                self._trace("ERR", f"confirmed {pending.action.verb} failed: {exc}")
+                ok = False
+            finally:
+                if armed_here and guard is not None:
+                    try:
+                        guard.disarm()
+                    except Exception:
+                        pass
+            inp_err = last_input_error()
+            if ok and inp_err is None:
+                msg = "Подтверждённое действие выполнено."
+                with self._lock:
+                    self._last_say_text = msg
+                    self._last_confirm_ok = True
+                self._set_state("idle", msg)
+            else:
+                err_detail = str(inp_err.get("message") or "") if isinstance(inp_err, dict) else ""
+                msg = f"Не удалось выполнить подтверждённое действие{(': ' + err_detail) if err_detail else '.'}"
+                with self._lock:
+                    self._last_say_text = msg
+                    self._last_confirm_ok = False
+                self._set_state("error", msg)
             return True
         # Any other new instruction supersedes pending confirmation.
         with self._lock:
@@ -1104,6 +1208,8 @@ class AgyDiveApp:
 
         if self._handle_pending_confirmation(clean):
             return None
+        with self._lock:
+            self._last_confirm_ok = None
 
         if mode is not None:
             self.set_mode(mode)
@@ -1128,7 +1234,12 @@ class AgyDiveApp:
                     self.cancel_active("fast_path_stop", pause_ui=True, toast="Остановлено")
                     return None
                 if fp.needs_confirm and fp.confirm_action is not None:
-                    self._handle_ask(fp.confirm_action, None, fp.blocked_reason)
+                    self._handle_ask(
+                        fp.confirm_action,
+                        None,
+                        fp.blocked_reason,
+                        risk=str(getattr(fp, "confirm_risk", "medium")),
+                    )
                     return None
                 if fp.blocked_reason:
                     self._trace("SKIP", f"fast_path blocked: {fp.blocked_reason}")
@@ -1176,15 +1287,15 @@ class AgyDiveApp:
                 return metrics
 
         active_mode = self.safety.mode
-        self._abort_event.clear()
+        self.safety.clear_emergency_stop()
         self._steer_event.clear()
 
         with self._lock:
             self._turn_seq += 1
             turn_id = self._turn_seq
             self._turn_active = True
+            self._accepting_steer = True
             self._active_goal = clean
-            self._steer_queue.clear()
             self._steer_paused = False
             self._last_say_text = ""
             self._last_actions = []
@@ -1224,15 +1335,26 @@ class AgyDiveApp:
         with self._lock:
             self._turn_history = turn_history
         last_action_sig = ""
-        same_noop_streak = 0
         watch_timeout_streak = 0
         done_watch_streak = 0
         clean_progress_streak = 0
         steps_since_rotate = 0
         prev_uia_sig = ""
-        last_screen_wh: tuple[int, int] = (1920, 1080)
+        pending_visual_eval: dict[str, Any] | None = None
+        try:
+            pw, ph = engine_get_primary_screen_size()
+            last_screen_wh: tuple[int, int] = (int(pw), int(ph)) if (pw > 0 and ph > 0) else (1920, 1080)
+        except Exception:
+            last_screen_wh = (1920, 1080)
+        last_screen_origin: tuple[int, int] = (0, 0)
         self._soft_safety_redirects_turn = 0
-        rotate_every = max(4, min(14, int(getattr(self.config, "session_max_images", 12) or 12)))
+        rotate_every = max(
+            1,
+            min(
+                int(getattr(self.config, "session_rotate_turns", 24) or 24),
+                int(getattr(self.config, "session_max_images", 10) or 10),
+            ),
+        )
         goal_wants_dense = bool(_DENSE_HINT_RE.search(clean))
         total_actions = 0
         escalated_any = False
@@ -1308,15 +1430,28 @@ class AgyDiveApp:
                     self._handle_ask(ask_act, frame=None, reason=ask_act.text)
                     break
 
+                def _call_uia_snap(w: int, h: int, ox: int, oy: int) -> str:
+                    assert self.uia is not None
+                    try:
+                        return self.uia.snapshot_text(w, h, origin_left=ox, origin_top=oy)
+                    except TypeError:
+                        return self.uia.snapshot_text(w, h)
+
                 uia_future = None
                 if self.uia is not None and self.uia.enabled and zoom_center is None:
-                    uia_exec = getattr(self, "_uia_exec", None)
-                    if uia_exec is None:
-                        uia_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agydive-uia-par")
-                        self._uia_exec = uia_exec
-                    uia_w, uia_h = last_screen_wh
-                    uia_future = uia_exec.submit(self.uia.snapshot_text, uia_w, uia_h)
+                    with self._lock:
+                        if self._uia_exec is None:
+                            self._uia_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agydive-uia-par")
+                        uia_exec = self._uia_exec
+                        prev_fut = self._uia_future
+                    if prev_fut is None or prev_fut.done():
+                        uia_w, uia_h = last_screen_wh
+                        uia_ox, uia_oy = last_screen_origin
+                        uia_future = uia_exec.submit(_call_uia_snap, uia_w, uia_h, uia_ox, uia_oy)
+                        with self._lock:
+                            self._uia_future = uia_future
 
+                was_dense_capture = bool(dense_mode or escalated_mode or goal_wants_dense)
                 frame, frame_kind = self._capture_for_step(
                     clean,
                     step_idx=step_idx,
@@ -1326,6 +1461,7 @@ class AgyDiveApp:
                 zoom_center = None
                 if frame_kind == "full" and frame.orig_width > 0 and frame.orig_height > 0:
                     last_screen_wh = (frame.orig_width, frame.orig_height)
+                    last_screen_origin = (int(frame.orig_left), int(frame.orig_top))
 
                 uia_block = ""
                 if uia_future is not None:
@@ -1335,13 +1471,85 @@ class AgyDiveApp:
                     except Exception:
                         uia_block = ""
                 elif self.uia is not None and self.uia.enabled:
-                    try:
-                        uia_block = self.uia.snapshot_text(frame.orig_width, frame.orig_height)
-                    except Exception:
-                        uia_block = ""
+                    with self._lock:
+                        prev_fut = self._uia_future
+                    if prev_fut is None or prev_fut.done():
+                        try:
+                            uia_block = self.uia.snapshot_text(
+                                frame.orig_width,
+                                frame.orig_height,
+                                origin_left=int(frame.orig_left),
+                                origin_top=int(frame.orig_top),
+                            )
+                        except TypeError:
+                            try:
+                                uia_block = self.uia.snapshot_text(frame.orig_width, frame.orig_height)
+                            except Exception:
+                                uia_block = ""
+                        except Exception:
+                            uia_block = ""
                 if uia_block:
                     first_ln = uia_block.splitlines()[0][:90]
                     self._trace("UIA", f"{len(uia_block)}c {first_ln}")
+
+                # Evaluate previous step's actual visual/UIA outcome NOW (after capturing resulting frame!)
+                if pending_visual_eval is not None:
+                    uia_changed = bool(uia_block) and (uia_block != prev_uia_sig)
+                    if uia_block:
+                        prev_uia_sig = uia_block
+                    progressed = bool(frame.changed) or uia_changed
+                    status_tag = "err" if pending_visual_eval["had_error"] else ("changed" if progressed else "no-change")
+                    if pending_visual_eval["note"]:
+                        turn_history.append(f"#{pending_visual_eval['step_num']} {pending_visual_eval['note'][:90]} -> {status_tag}")
+                    p_sig = pending_visual_eval["action_sig"]
+                    if p_sig and p_sig == last_action_sig and not progressed:
+                        loop_warning = (
+                            "ПОВТОР БЕЗ ЭФФЕКТА: ты уже делал это действие и экран не изменился — "
+                            "используй ZOOM, другой элемент или другой способ!"
+                        )
+                    else:
+                        loop_warning = ""
+                    last_action_sig = p_sig
+                    if not pending_visual_eval["non_visual"]:
+                        if progressed:
+                            unchanged_streak = 0
+                            if not pending_visual_eval["had_error"] and not pending_visual_eval["no_action"]:
+                                clean_progress_streak += 1
+                                if escalated_mode:
+                                    escalated_mode = False
+                                    self._trace("ESC", f"progress resumed -> returning to {self.config.model}")
+                                if dense_mode and not goal_wants_dense and not is_correction and clean_progress_streak >= 1:
+                                    dense_mode = False
+                                    self._trace("CAP", "progressing smoothly -> decaying capture back to fast scout profile")
+                        else:
+                            unchanged_streak += 1
+                            clean_progress_streak = 0
+                            if not dense_mode:
+                                dense_mode = True
+                            if (
+                                not escalated_mode
+                                and self.config.escalation_model
+                                and unchanged_streak >= esc_unchanged_thr
+                            ):
+                                escalated_mode = True
+                                escalated_any = True
+                                dense_mode = True
+                                self._trace(
+                                    "ESC",
+                                    f"escalating to {self.config.escalation_model} "
+                                    f"(unchanged={unchanged_streak}, errors={error_streak}, empty={empty_retries})",
+                                )
+                    pending_visual_eval = None
+                    # Upgrade frame resolution immediately if this step transitioned scout -> dense/escalated.
+                    if frame_kind == "full" and not was_dense_capture and (dense_mode or escalated_mode):
+                        frame, frame_kind = self._capture_for_step(
+                            clean,
+                            step_idx=step_idx,
+                            zoom_center=None,
+                            force_dense=True,
+                        )
+                elif uia_block:
+                    prev_uia_sig = uia_block
 
                 if self.config.direct_gemini and getattr(self.backend, "name", "") == "gemini_direct":
                     use_model = self.config.direct_gemini_model
@@ -1428,7 +1636,7 @@ class AgyDiveApp:
                         )
                         step_state["say_started"] = True
 
-                def _on_action(action: DslAction) -> None:
+                def _run_parsed_action(action: DslAction) -> None:
                     if step_state["saw_done"]:
                         return
                     self.bus.emit(action)
@@ -1441,16 +1649,43 @@ class AgyDiveApp:
                         step_state["last_say_for_tts"] = action.text
                         return
                     if action.verb == "ZOOM":
-                        p1, _ = resolve_action_coords(action, frame)
+                        p1, _ = resolve_action_coords(action, frame, clamp=False)
+                        dec = self.safety.evaluate(
+                            action,
+                            frame=frame,
+                            screen_point=p1,
+                            active_window_title=getattr(frame, "foreground_title", ""),
+                            last_say=self.last_say,
+                        )
+                        if not dec.allowed:
+                            self._trace("SKIP", f"ZOOM blocked: {dec.reason}")
+                            if self.overlay is not None:
+                                self.overlay.set_status(dec.reason, action="STOP")
+                            return
                         if p1 is not None:
                             step_state["zoom_target"] = p1
                             step_state["force_continue"] = True
                             step_state["non_visual_step"] = True
+                            step_state["last_action_badge"] = "ZOOM"
+                            if action.x is not None and action.y is not None:
+                                step_state["last_target_norm"] = (float(action.x), float(action.y))
+                            self._note_step_action(step_state, f"ZOOM {action.x} {action.y}")
                         return
                     if action.verb == "WAIT":
                         step_state["non_visual_step"] = True
                         step_state["force_continue"] = True
                     if action.verb == "WATCH":
+                        dec = self.safety.evaluate(
+                            action,
+                            frame=frame,
+                            active_window_title=getattr(frame, "foreground_title", ""),
+                            last_say=self.last_say,
+                        )
+                        if not dec.allowed:
+                            self._trace("SKIP", f"WATCH blocked: {dec.reason}")
+                            if self.overlay is not None:
+                                self.overlay.set_status(dec.reason, action="STOP")
+                            return
                         step_state["saw_watch"] = True
                         step_state["watch_ms"] = max(500, int(action.delta or 5000))
                         step_state["non_visual_step"] = True
@@ -1460,7 +1695,8 @@ class AgyDiveApp:
                     if action.verb == "DONE":
                         step_state["saw_done"] = True
                         if action.text:
-                            self._last_say_text = action.text
+                            with self._lock:
+                                self._last_say_text = action.text
                         if action.text and not step_state["last_say_for_tts"]:
                             step_state["last_say_for_tts"] = action.text
                         if not step_state["force_continue"] and not is_continuous and self.overlay is not None:
@@ -1473,7 +1709,7 @@ class AgyDiveApp:
                         return
                     if action.verb == "ASK":
                         step_state["saw_ask"] = True
-                        self._handle_ask(action, frame, action.text)
+                        self._handle_ask(action, frame, action.text, risk="medium")
                         return
                     # Arm physical-mouse override guard right before real OS input starts
                     if (
@@ -1487,14 +1723,16 @@ class AgyDiveApp:
                     ):
                         guard.arm()
                         step_state["guard_armed"] = True
-                    # Brief settle between batched mutating actions; skip sleep between chained KEY/TYPE!
+                    # Brief settle derived from settle_delay_ms; skip sleep between chained KEY/TYPE!
                     prev_verb = step_state.get("last_verb", "")
                     fast_kbd_chain = action.verb in ("KEY", "TYPE") and prev_verb in ("KEY", "TYPE")
-                    if action.verb == "TYPE" and prev_verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK"):
-                        if self._abort_event.wait(0.055):
+                    if action.verb == "TYPE" and prev_verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT"):
+                        click_type_s = min(0.1, (self.config.settle_delay_ms * 1.5) / 1000.0)
+                        if click_type_s > 0 and self._abort_event.wait(click_type_s):
                             return
                     elif step_state["actions"] > 0 and action.verb in _MUTATING_VERBS and not fast_kbd_chain and self.config.settle_delay_ms > 0:
-                        if self._abort_event.wait(0.008):
+                        inter_s = min(0.025, self.config.settle_delay_ms / 4000.0)
+                        if inter_s > 0 and self._abort_event.wait(inter_s):
                             return
                     try:
                         executed = self._execute_action(action, frame, confirmed=False, step_state=step_state)
@@ -1509,15 +1747,49 @@ class AgyDiveApp:
                     if executed:
                         step_state["actions"] += 1
                         step_state["last_verb"] = action.verb
-                        if action.verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG", "MOVE", "POINT", "BOX", "SCROLL", "TYPE", "KEY", "LAUNCH", "FOCUS", "VOL", "CIRCLE", "INFINITY", "PATH"):
+                        if action.verb in (
+                            "CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT",
+                            "DRAG", "MOVE", "POINT", "BOX", "SCROLL", "SCROLL_TO",
+                            "TYPE", "KEY", "LAUNCH", "FOCUS", "VOL",
+                            "CIRCLE", "INFINITY", "PATH",
+                        ):
                             step_state["last_action_badge"] = action.verb
                             if action.x is not None and action.y is not None:
                                 step_state["last_target_norm"] = (float(action.x), float(action.y))
-                            step_state["last_is_click"] = action.verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "DRAG")
+                            step_state["last_is_click"] = action.verb in ("CLICK", "DCLICK", "TCLICK", "RCLICK", "CLICK_TEXT", "DRAG")
                         if action.verb in _MUTATING_VERBS or (action.verb in ("CIRCLE", "INFINITY", "PATH") and action.hold):
                             step_state["mutated"] = True
                     elif self._pending_confirm is not None:
                         step_state["saw_ask"] = True
+
+                # Bounded action worker keeps ACP _reader_thread strictly non-blocking (FIFO order preserved).
+                action_q: queue.Queue[DslAction | None] = queue.Queue(maxsize=64)
+                action_worker_box: dict[str, threading.Thread | None] = {"t": None}
+                action_lock = threading.Lock()
+
+                def _action_worker_loop() -> None:
+                    while True:
+                        item = action_q.get()
+                        if item is None:
+                            break
+                        _run_parsed_action(item)
+
+                def _on_action(action: DslAction) -> None:
+                    with action_lock:
+                        if action_worker_box["t"] is None:
+                            wt = threading.Thread(
+                                target=_action_worker_loop,
+                                name=f"agydive-act-s{step_idx + 1}",
+                                daemon=True,
+                            )
+                            action_worker_box["t"] = wt
+                            wt.start()
+                    while not self._abort_event.is_set() and not self._shutdown_event.is_set():
+                        try:
+                            action_q.put(action, timeout=0.05)
+                            return
+                        except queue.Full:
+                            continue
 
                 parser = StreamingDSLParser(
                     turn_id=turn_id,
@@ -1534,40 +1806,61 @@ class AgyDiveApp:
                             self.overlay.set_model_info(use_model, ttft_now)
                     parser.feed(delta)
 
-                if has_provider:
-                    # Allow bounded mid-task rotation so long 20-80 step tasks never accumulate
-                    # dozens of high-res screenshots and crawl from 2.5s -> 19s per step.
-                    allow_rot_now = (step_idx == 0) or (
-                        steps_since_rotate >= rotate_every
-                        and not prev_error_note
-                        and error_streak == 0
-                        and self._pending_confirm is None
-                    )
-                    result: BackendTurnResult = self.backend.prompt_stream(  # type: ignore[call-arg]
-                        prompt_text,
-                        jpeg_bytes=frame.jpeg_bytes,
-                        model=use_model,
-                        on_chunk=_on_chunk,
-                        abort_event=self._abort_event,
-                        timeout_s=req_timeout_s,
-                        allow_rotate=allow_rot_now,
-                        system_prompt_provider=self._build_system_prompt_block,
-                    )
-                    if getattr(result, "rotated", False):
-                        steps_since_rotate = 0
-                        self._trace("ROTATE", f"mid-task ACP session rotated cleanly at step {step_idx + 1}")
+                try:
+                    if has_provider:
+                        # Allow bounded mid-task rotation so long 20-80 step tasks never accumulate
+                        # dozens of high-res screenshots and crawl from 2.5s -> 19s per step.
+                        allow_rot_now = (step_idx == 0) or (
+                            steps_since_rotate >= rotate_every
+                            and not prev_error_note
+                            and error_streak == 0
+                            and self._pending_confirm is None
+                        )
+                        result: BackendTurnResult = self.backend.prompt_stream(  # type: ignore[call-arg]
+                            prompt_text,
+                            jpeg_bytes=frame.jpeg_bytes,
+                            model=use_model,
+                            on_chunk=_on_chunk,
+                            abort_event=self._abort_event,
+                            timeout_s=req_timeout_s,
+                            allow_rotate=allow_rot_now,
+                            system_prompt_provider=self._build_system_prompt_block,
+                        )
+                        if getattr(result, "rotated", False):
+                            steps_since_rotate = 0
+                            self._trace("ROTATE", f"mid-task ACP session rotated cleanly at step {step_idx + 1}")
+                        else:
+                            steps_since_rotate += 1
                     else:
-                        steps_since_rotate += 1
-                else:
-                    result = self.backend.prompt_stream(
-                        prompt_text,
-                        jpeg_bytes=frame.jpeg_bytes,
-                        model=use_model,
-                        on_chunk=_on_chunk,
-                        abort_event=self._abort_event,
-                        timeout_s=req_timeout_s,
-                    )
-                parser.flush()
+                        result = self.backend.prompt_stream(
+                            prompt_text,
+                            jpeg_bytes=frame.jpeg_bytes,
+                            model=use_model,
+                            on_chunk=_on_chunk,
+                            abort_event=self._abort_event,
+                            timeout_s=req_timeout_s,
+                        )
+                    # Never execute truncated trailing DSL lines after stream error, cancellation, or abort!
+                    if not result.cancelled and not result.error and not self._abort_event.is_set():
+                        parser.flush()
+                finally:
+                    wt = action_worker_box["t"]
+                    if wt is not None:
+                        if self._abort_event.is_set():
+                            # Drop unstarted queued actions immediately on abort so join completes fast.
+                            while True:
+                                try:
+                                    action_q.get_nowait()
+                                except queue.Empty:
+                                    break
+                        while True:
+                            try:
+                                action_q.put(None, timeout=0.05)
+                                break
+                            except queue.Full:
+                                if self._abort_event.is_set() or self._shutdown_event.is_set():
+                                    break
+                        wt.join(timeout=30.0)
 
                 total_actions += int(step_state["actions"])
                 final_metrics = AgentTurnMetrics(
@@ -1840,20 +2133,6 @@ class AgyDiveApp:
                 prev_action_note = "; ".join(exec_hist[-6:]) if exec_hist else step_state["last_action"]
                 prev_error_note = step_state["last_error"]
                 action_sig = ";".join(exec_hist[-4:])
-                status_tag = "err" if prev_error_note else ("changed" if frame.changed else "no-change")
-                if prev_action_note:
-                    turn_history.append(f"#{step_idx + 1} {prev_action_note[:90]} -> {status_tag}")
-                # Loop detector: warn model immediately if it repeats the exact same no-op action!
-                if action_sig and action_sig == last_action_sig and not frame.changed:
-                    same_noop_streak += 1
-                    loop_warning = (
-                        "ПОВТОР БЕЗ ЭФФЕКТА: ты уже делал это действие и экран не изменился — "
-                        "используй ZOOM, другой элемент или другой способ!"
-                    )
-                else:
-                    same_noop_streak = 0
-                    loop_warning = ""
-                last_action_sig = action_sig
 
                 if step_state["zoom_target"] is not None:
                     if guard is not None and step_state["guard_armed"]:
@@ -1861,6 +2140,8 @@ class AgyDiveApp:
                             guard.disarm()
                         except Exception:
                             pass
+                    if prev_action_note:
+                        turn_history.append(f"#{step_idx + 1} {prev_action_note[:90]}")
                     zoom_center = step_state["zoom_target"]
                     step_idx += 1
                     continue
@@ -1870,14 +2151,16 @@ class AgyDiveApp:
                     break
 
                 # Wait for UI settle before next capture (longer for win+d / LAUNCH / FOCUS / DCLICK / TYPE).
-                # Adaptive UIA check verifies typed text landed early (35-120ms) instead of blindly sleeping 160-360ms!
+                # Adaptive UIA check verifies typed text landed relative to pre-TYPE text (no false-match on existing text!).
                 typed_n = int(step_state.get("typed_chars", 0))
                 typed_tail = str(step_state.get("last_typed_tail") or "")
+                pre_type_txt = step_state.get("pre_type_text")
                 type_settle_ms = min(360, max(160, 90 + typed_n * 6)) if typed_n > 0 else 0
                 verified_early = False
                 if (
                     typed_n > 0
                     and typed_tail
+                    and isinstance(pre_type_txt, str)
                     and not step_state["slow_settle"]
                     and self.uia is not None
                     and self.uia.enabled
@@ -1887,13 +2170,22 @@ class AgyDiveApp:
                     for _ in range(3):
                         if self._abort_event.wait(0.035):
                             break
-                        snap_chk = self.uia.snapshot(last_screen_wh[0], last_screen_wh[1], minimal=True)
+                        try:
+                            snap_chk = self.uia.snapshot(
+                                last_screen_wh[0],
+                                last_screen_wh[1],
+                                minimal=True,
+                                origin_left=last_screen_origin[0],
+                                origin_top=last_screen_origin[1],
+                            )
+                        except TypeError:
+                            snap_chk = self.uia.snapshot(last_screen_wh[0], last_screen_wh[1], minimal=True)
                         if not isinstance(snap_chk, dict):
                             break
                         cur_txt = str(snap_chk.get("text") or snap_chk.get("value") or "")
-                        if cur_txt and typed_tail in cur_txt:
+                        if cur_txt != pre_type_txt and cur_txt.count(typed_tail) > pre_type_txt.count(typed_tail):
                             verified_early = True
-                            self._trace("TYPECHK", f"UIA verified '{typed_tail}' in {(time.monotonic()-t_chk0)*1000:.0f}ms")
+                            self._trace("TYPECHK", f"UIA verified '{typed_tail}' delta in {(time.monotonic()-t_chk0)*1000:.0f}ms")
                             break
                 if not verified_early:
                     settle_ms = max(
@@ -1913,26 +2205,15 @@ class AgyDiveApp:
                         guard.disarm()
                     except Exception:
                         pass
-                uia_changed = bool(uia_block) and (uia_block != prev_uia_sig)
-                if uia_block:
-                    prev_uia_sig = uia_block
-                progressed = bool(frame.changed) or uia_changed
-                if not step_state["non_visual_step"]:
-                    if progressed:
-                        unchanged_streak = 0
-                        if not step_state["last_error"] and not no_action_output:
-                            clean_progress_streak += 1
-                            # Recover back to fast gemini-helium-low as soon as real visual/UIA progress resumes!
-                            if escalated_mode:
-                                escalated_mode = False
-                                self._trace("ESC", f"progress resumed -> returning to {self.config.model}")
-                            # Decay dense 1280px back to fast scout 800px promptly after clean progress!
-                            if dense_mode and not goal_wants_dense and not is_correction and clean_progress_streak >= 1:
-                                dense_mode = False
-                                self._trace("CAP", "progressing smoothly -> decaying capture back to fast scout profile")
-                    else:
-                        unchanged_streak += 1
-                        clean_progress_streak = 0
+                # Defer causal progress/stall evaluation until step N+1 captures the resulting frame!
+                pending_visual_eval = {
+                    "step_num": step_idx + 1,
+                    "note": prev_action_note,
+                    "action_sig": action_sig,
+                    "had_error": bool(prev_error_note),
+                    "no_action": bool(no_action_output),
+                    "non_visual": bool(step_state["non_visual_step"]),
+                }
                 step_idx += 1
             else:
                 if not self._abort_event.is_set() and self._pending_confirm is None:
@@ -1954,14 +2235,21 @@ class AgyDiveApp:
                     guard.disarm()
                 except Exception:
                     pass
+            # Atomically stop accepting steering and drain any leftover steered commands into _turn_queue!
             with self._lock:
+                self._accepting_steer = False
                 self._turn_active = False
                 self._watching = False
                 self._active_goal = ""
                 self._last_fg_title = ""
                 self._steer_paused = False
                 self._turn_history = deque()
-            self._steer_event.clear()
+                leftover = list(self._steer_queue)
+                self._steer_queue.clear()
+                self._steer_event.clear()
+                self._steer_cond.notify_all()
+            for cmd in leftover:
+                self._turn_queue.put((cmd, None))
 
     def _watch_for_screen_change(
         self,
@@ -1982,6 +2270,7 @@ class AgyDiveApp:
         self._trace("WATCH", f"entering watch loop (timeout={max_wait_s:.1f}s, poll={poll_s:.2f}s)")
         base_dhash = getattr(baseline_frame, "dhash", None)
         base_title = str(getattr(baseline_frame, "foreground_title", "") or "").strip()
+        base_thumb = self._jpeg_thumb_luma(getattr(baseline_frame, "jpeg_bytes", b""))
         deadline = time.monotonic() + max(0.1, float(max_wait_s))
         eff_poll = max(0.05, min(2.5, float(poll_s)))
         edge, q = self.config.scout_profile()
@@ -2010,19 +2299,24 @@ class AgyDiveApp:
                     continue
                 cur_title = str(getattr(cand, "foreground_title", "") or "").strip()
                 title_changed = bool(not require_hash_jump and base_title and cur_title and cur_title != base_title)
-                if title_changed or bool(getattr(cand, "changed", False)):
-                    d_score = float(getattr(cand, "diff_score", 0.0))
-                    c_hash = getattr(cand, "dhash", None)
-                    hash_jump = (
-                        isinstance(base_dhash, int)
-                        and isinstance(c_hash, int)
-                        and (c_hash ^ base_dhash).bit_count() > 3
-                    )
-                    if title_changed or hash_jump or (not require_hash_jump and d_score > 4.0):
-                        self._trace("WATCH", f"screen changed (mse={d_score:.1f}, hash_jump={hash_jump}, title_changed={title_changed}) — resuming")
-                        if settle_s > 0 and self._abort_event.wait(settle_s):
-                            return bool(self._steer_event.is_set())
-                        return True
+                # Always compare against baseline_frame (never rely on per-poll ScreenCapture._last_sig!).
+                c_hash = getattr(cand, "dhash", None)
+                hash_jump = (
+                    isinstance(base_dhash, int)
+                    and isinstance(c_hash, int)
+                    and (c_hash ^ base_dhash).bit_count() > 3
+                )
+                base_mse = 0.0
+                if base_thumb is not None:
+                    cand_thumb = self._jpeg_thumb_luma(getattr(cand, "jpeg_bytes", b""))
+                    if cand_thumb is not None and len(cand_thumb) == len(base_thumb):
+                        base_mse = sum((a - b) * (a - b) for a, b in zip(base_thumb, cand_thumb)) / float(len(base_thumb))
+                d_score = max(base_mse, float(getattr(cand, "diff_score", 0.0)) if getattr(cand, "changed", False) else 0.0)
+                if title_changed or hash_jump or (not require_hash_jump and d_score > 4.0):
+                    self._trace("WATCH", f"screen changed (mse={d_score:.1f}, base_mse={base_mse:.1f}, hash_jump={hash_jump}, title_changed={title_changed}) — resuming")
+                    if settle_s > 0 and self._abort_event.wait(settle_s):
+                        return bool(self._steer_event.is_set())
+                    return True
             self._trace("WATCH", f"timeout after {max_wait_s:.1f}s with no new screen change")
             return False
         finally:
@@ -2034,20 +2328,42 @@ class AgyDiveApp:
             with self._lock:
                 self._watching = False
 
+    @staticmethod
+    def _jpeg_thumb_luma(jpeg_bytes: bytes | bytearray | None) -> bytes | None:
+        if not jpeg_bytes or len(jpeg_bytes) < 16:
+            return None
+        try:
+            import io
+            from PIL import Image
+
+            with Image.open(io.BytesIO(jpeg_bytes)) as im:
+                return im.convert("L").resize((64, 36), Image.Resampling.BILINEAR).tobytes()
+        except Exception:
+            return None
+
     def _wait_for_steer_final(self, timeout_s: float = 2.5) -> None:
         deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline and not self._shutdown_event.is_set():
-            with self._lock:
-                if self._steer_queue or not self._active_goal:
+        with self._lock:
+            while not self._shutdown_event.is_set() and not self._steer_queue and self._active_goal:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
                     return
-            time.sleep(0.03)
+                self._steer_cond.wait(timeout=rem)
 
     # ── Action execution ──────────────────────────────────────────────────────
 
-    def _handle_ask(self, action: DslAction, frame: CaptureFrame | None, reason: str) -> None:
+    def _handle_ask(
+        self,
+        action: DslAction,
+        frame: CaptureFrame | None,
+        reason: str,
+        *,
+        risk: str = "medium",
+    ) -> None:
+        eff_risk = "high" if risk == "high" else "medium"
         with self._lock:
             self._pending_confirm = _PendingConfirmation(action=action, frame=frame, reason=reason)
-        self.bus.emit(SafetyPromptEvent(action=action, reason=reason, risk="medium"))
+        self.bus.emit(SafetyPromptEvent(action=action, reason=reason, risk=eff_risk))
         if self.overlay is not None:
             self.overlay.set_state("paused", "Нужно подтверждение")
             self.overlay.show_bubble(
@@ -2066,7 +2382,8 @@ class AgyDiveApp:
         confirmed: bool,
         step_state: dict[str, Any] | None = None,
     ) -> bool:
-        p1, p2 = (resolve_action_coords(action, frame) if frame is not None else (None, None))
+        # Resolve unclamped first so SafetyGate.validate_screen_coords() detects out-of-bounds targets!
+        p1, p2 = (resolve_action_coords(action, frame, clamp=False) if frame is not None else (None, None))
         active_title = getattr(frame, "foreground_title", "") if frame is not None else ""
         decision = self.safety.evaluate(
             action,
@@ -2074,7 +2391,7 @@ class AgyDiveApp:
             screen_point=p1,
             screen_point2=p2,
             active_window_title=active_title,
-            last_say=self._last_say_text,
+            last_say=self.last_say,
             confirmed=confirmed,
         )
         if not decision.allowed:
@@ -2097,7 +2414,7 @@ class AgyDiveApp:
                         self._note_step_action(step_state, hint)
                         self._trace("REDIRECT", hint)
                         return False
-                self._handle_ask(action, frame, decision.reason)
+                self._handle_ask(action, frame, decision.reason, risk=decision.risk)
             else:
                 if self.overlay is not None:
                     self.overlay.set_status(decision.reason, action="STOP")
@@ -2449,6 +2766,29 @@ class AgyDiveApp:
         if verb == "TYPE":
             self._set_state("acting", "TYPE")
             self._restore_hud_focus()
+            if (
+                step_state is not None
+                and "pre_type_text" not in step_state
+                and frame is not None
+                and self.uia is not None
+                and self.uia.enabled
+                and getattr(self.uia, "_cooldown_until", 0.0) <= time.monotonic()
+            ):
+                try:
+                    try:
+                        pre_snap = self.uia.snapshot(
+                            frame.orig_width,
+                            frame.orig_height,
+                            minimal=True,
+                            origin_left=int(frame.orig_left),
+                            origin_top=int(frame.orig_top),
+                        )
+                    except TypeError:
+                        pre_snap = self.uia.snapshot(frame.orig_width, frame.orig_height, minimal=True)
+                    if isinstance(pre_snap, dict):
+                        step_state["pre_type_text"] = str(pre_snap.get("text") or pre_snap.get("value") or "")
+                except Exception:
+                    pass
             if self.overlay is not None:
                 self.overlay.set_status("Печатаю", action="TYPE")
             t_summary = self._summarize_typed_text(action.text)
@@ -2481,7 +2821,12 @@ class AgyDiveApp:
                 is_single = "+" not in action.text
                 hold_ms = 0 if is_single else 4
                 delay_ms = 0 if is_single else 4
-                self.input.hotkey(action.text, repeat=reps, hold_ms=hold_ms, delay_ms=delay_ms)
+                for i in range(reps):
+                    if self._abort_event.is_set():
+                        return False
+                    self.input.hotkey(action.text, repeat=1, hold_ms=hold_ms, delay_ms=0)
+                    if delay_ms > 0 and i + 1 < reps and self._abort_event.wait(delay_ms / 1000.0):
+                        return False
             else:
                 for _ in range(reps):
                     if self._abort_event.is_set():
@@ -2609,7 +2954,16 @@ class AgyDiveApp:
             self._set_state("acting", "CLICK_TEXT")
             if self.overlay is not None:
                 self.overlay.set_status(f"Ищу «{action.text[:20]}»", action="CLICK")
-            hit = self.uia.find_text_target(action.text, frame.orig_width, frame.orig_height)
+            try:
+                hit = self.uia.find_text_target(
+                    action.text,
+                    frame.orig_width,
+                    frame.orig_height,
+                    origin_left=int(frame.orig_left),
+                    origin_top=int(frame.orig_top),
+                )
+            except TypeError:
+                hit = self.uia.find_text_target(action.text, frame.orig_width, frame.orig_height)
             if not hit:
                 msg = f"CLICK_TEXT не нашёл «{action.text[:32]}» на экране — попробуй SCROLL_TO или координаты"
                 self._trace("ERR", msg)
@@ -2649,6 +3003,7 @@ class AgyDiveApp:
                     step_state["force_continue"] = True
                 return False
             sx, sy = (p1[0], p1[1]) if p1 is not None else (frame.orig_left + frame.orig_width // 2, frame.orig_top + frame.orig_height // 2)
+            self._dodge_hud_point(sx, sy)
             self._set_state("acting", "SCROLL_TO")
             if self.overlay is not None:
                 self.overlay.set_status(f"Листаю до «{action.text[:18]}»", action="SCROLL")
@@ -2663,16 +3018,48 @@ class AgyDiveApp:
             for attempt in range(7):
                 if self._abort_event.is_set():
                     return False
-                hit = self.uia.find_text_target(action.text, frame.orig_width, frame.orig_height, region=ocr_region)
+                try:
+                    hit = self.uia.find_text_target(
+                        action.text,
+                        frame.orig_width,
+                        frame.orig_height,
+                        region=ocr_region,
+                        origin_left=int(frame.orig_left),
+                        origin_top=int(frame.orig_top),
+                    )
+                except TypeError:
+                    hit = self.uia.find_text_target(
+                        action.text, frame.orig_width, frame.orig_height, region=ocr_region
+                    )
+                if not hit:
+                    # Fall back to full-frame OCR so sidebar/edge text isn't missed!
+                    try:
+                        hit = self.uia.ocr_find_text(
+                            action.text,
+                            frame.orig_width,
+                            frame.orig_height,
+                            region=None,
+                            origin_left=int(frame.orig_left),
+                            origin_top=int(frame.orig_top),
+                        )
+                    except TypeError:
+                        hit = self.uia.ocr_find_text(
+                            action.text, frame.orig_width, frame.orig_height, region=None
+                        )
                 if hit:
                     found_hit = hit
                     break
                 if attempt < 6:
                     self._set_hud_passthrough(True)
+                    clear_last_input_error()
                     try:
                         self.input.scroll(-8, x=sx, y=sy, duration_ms=scroll_ms, abort_event=self._abort_event)
                     finally:
                         self._set_hud_passthrough(False)
+                    inp_err = last_input_error()
+                    if inp_err is not None:
+                        self._surface_input_error("SCROLL_TO", inp_err, step_state)
+                        return False
                     if self._abort_event.wait(0.14):
                         return False
             if found_hit:

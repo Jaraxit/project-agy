@@ -35,12 +35,20 @@ function pruneOldCheckpoints(pluginDir, maxKeep = 40) {
       .map((f) => {
         const full = path.join(dir, f);
         let mtime = 0;
-        try { mtime = fs.statSync(full).mtimeMs; } catch {}
+        try {
+          mtime = fs.statSync(full).mtimeMs;
+        } catch (err) {
+          if (err?.code !== "ENOENT") console.error(`[agy_power] prune stat(${full}): ${err?.message || err}`);
+        }
         return { full, mtime };
       })
       .sort((a, b) => b.mtime - a.mtime);
     for (const old of files.slice(maxKeep)) {
-      try { fs.unlinkSync(old.full); } catch {}
+      try {
+        fs.unlinkSync(old.full);
+      } catch (err) {
+        if (err?.code !== "ENOENT") console.error(`[agy_power] prune unlink(${old.full}): ${err?.message || err}`);
+      }
     }
   } catch {
     // ignore
@@ -304,7 +312,11 @@ export function getTurnDiff(pluginDir, turnId, workspaceDir = "") {
     const currentExists = fs.existsSync(abs);
     let currentContent = "";
     if (currentExists) {
-      try { currentContent = fs.readFileSync(abs, "utf8"); } catch {}
+      try {
+        currentContent = fs.readFileSync(abs, "utf8");
+      } catch (err) {
+        if (err?.code !== "ENOENT") console.error(`[agy_power] diff read(${abs}): ${err?.message || err}`);
+      }
     }
     const diff = computeLineDiff(entry.existed ? entry.originalContent : "", currentExists ? currentContent : "");
     const relPath = workspaceDir && abs.toLowerCase().startsWith(path.resolve(workspaceDir).toLowerCase() + path.sep)
@@ -662,7 +674,9 @@ export function buildAutoRulesSummary(workspaceDir) {
         .join("\n")
         .slice(0, 1100);
       parts.push(`[${path.basename(p)}]:\n${condensed}`);
-    } catch {}
+    } catch (err) {
+      if (err?.code !== "ENOENT") console.error(`[agy_power] context read(${p}): ${err?.message || err}`);
+    }
   }
   return parts.join("\n\n");
 }
@@ -700,7 +714,11 @@ async function connectBrowserCdp(port = 9333) {
       else entry.resolve(msg.result || {});
     } else if (msg.method) {
       for (const fn of eventListeners) {
-        try { fn(msg); } catch {}
+        try {
+          fn(msg);
+        } catch (err) {
+          console.error(`[agy_power] CDP event listener: ${err?.message || err}`);
+        }
       }
     }
   });
@@ -718,7 +736,13 @@ async function connectBrowserCdp(port = 9333) {
     ws,
     call,
     onEvent: (fn) => eventListeners.push(fn),
-    close: () => { try { ws.close(); } catch {} },
+    close: () => {
+      try {
+        ws.close();
+      } catch (err) {
+        console.error(`[agy_power] CDP ws.close: ${err?.message || err}`);
+      }
+    },
   };
 }
 
@@ -952,7 +976,11 @@ export async function executeBrowserAction(args, ctx) {
           (err, _so, se) => resolve(err ? `${err.message} ${String(se || "").slice(0, 200)}` : "")
         );
       });
-      try { fs.rmSync(tmpProf, { recursive: true, force: true }); } catch {}
+      try {
+        fs.rmSync(tmpProf, { recursive: true, force: true });
+      } catch (err) {
+        if (err?.code !== "ENOENT") console.error(`[agy_power] cleanup tmpProf: ${err?.message || err}`);
+      }
       if (fs.existsSync(outPath) && fs.statSync(outPath).size > 200) {
         return { ok: true, text: `Đã chụp ảnh trang web lưu tại: ${outPath}`, resolvedPath: outPath };
       }

@@ -24,7 +24,7 @@ import threading
 import time
 import unittest
 
-from agydive import AgyDiveController, DesktopEngine, DiveConfig, DiveResult
+from agydive import AgyDiveController, DesktopEngine, DiveConfig
 from agydive.agent.acp_client import BackendTurnResult
 from agydive.agent.config import AppConfig
 from agydive.agent.dsl import StreamingDSLParser, parse_dsl_line
@@ -1160,6 +1160,386 @@ class AgyDiveTimelapseAndWatchTests(unittest.TestCase):
         self.assertFalse(t.is_alive())
         self.assertLess(elapsed, 0.8)
         self.assertFalse(app2.is_watching())
+
+
+class AgyDiveAuditRegressionTests(unittest.TestCase):
+    def test_critical_5_com_init_once_per_thread_and_balanced_uninit(self) -> None:
+        from unittest.mock import patch
+        from agydive.engine import _win32
+
+        # Run in fresh thread so TLS starts clean without affecting main thread COM state.
+        results: dict[str, object] = {}
+
+        def _worker(fake_hr: int, key: str) -> None:
+            init_calls = 0
+            uninit_calls = 0
+            cleanup_calls = 0
+
+            def _fake_init(_pv, _flags):
+                nonlocal init_calls
+                init_calls += 1
+                return fake_hr
+
+            def _fake_uninit():
+                nonlocal uninit_calls
+                uninit_calls += 1
+
+            def _cleanup():
+                nonlocal cleanup_calls
+                cleanup_calls += 1
+
+            with (
+                patch.object(_win32.ole32, "CoInitializeEx", side_effect=_fake_init),
+                patch.object(_win32.ole32, "CoUninitialize", side_effect=_fake_uninit),
+            ):
+                ok1 = _win32.ensure_com_initialized()
+                _win32.register_com_thread_cleanup(_cleanup)
+                ok2 = _win32.ensure_com_initialized()
+                ok3 = _win32.ensure_com_initialized()
+                _win32.uninitialize_com_thread()
+                _win32.uninitialize_com_thread()  # idempotent
+            results[key] = (ok1, ok2, ok3, init_calls, uninit_calls, cleanup_calls)
+
+        t1 = threading.Thread(target=_worker, args=(0, "s_ok"))
+        t2 = threading.Thread(target=_worker, args=(0x80010106, "sta"))
+        t1.start()
+        t2.start()
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+
+        # S_OK: CoInitializeEx once, cleanup called once, CoUninitialize called once.
+        self.assertEqual(results["s_ok"], (True, True, True, 1, 1, 1))
+        # RPC_E_CHANGED_MODE (STA): CoInitializeEx once, cleanup called once, NO CoUninitialize.
+        self.assertEqual(results["sta"], (True, True, True, 1, 0, 1))
+
+    def test_vtable_cache_and_release_eviction(self) -> None:
+        import ctypes
+        from agydive.engine import _win32
+
+        calls = {"m3": 0, "rel": 0}
+        m3_proto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
+        rel_proto = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+
+        @m3_proto
+        def _m3(_self):
+            calls["m3"] += 1
+            return 42
+
+        @rel_proto
+        def _rel(_self):
+            calls["rel"] += 1
+            return 0
+
+        vtbl = (ctypes.c_void_p * 4)(0, 0, ctypes.cast(_rel, ctypes.c_void_p), ctypes.cast(_m3, ctypes.c_void_p))
+        vtbl_ptr = ctypes.c_void_p(ctypes.addressof(vtbl))
+        obj = ctypes.c_void_p(ctypes.addressof(vtbl_ptr))
+        ptr_key = int(obj.value)
+
+        self.assertEqual(_win32.com_vcall(obj, 3, ctypes.c_long, []), 42)
+        fn1 = _win32._vtable_cache[ptr_key][(3, ctypes.c_long, ())]
+        self.assertEqual(_win32.com_vcall(obj, 3, ctypes.c_long, []), 42)
+        fn2 = _win32._vtable_cache[ptr_key][(3, ctypes.c_long, ())]
+        self.assertIs(fn1, fn2)
+        self.assertEqual(calls["m3"], 2)
+
+        _win32.com_release(obj)
+        self.assertEqual(calls["rel"], 1)
+        self.assertNotIn(ptr_key, _win32._vtable_cache)
+
+    def test_critical_6_override_guard_stop_race_and_self_join(self) -> None:
+        from unittest.mock import patch
+        from agydive.engine import input_ctl
+
+        guard = UserOverrideGuard(enable_keyboard_hook=True)
+        install_attempts = {"n": 0}
+        unhook_attempts = {"n": 0}
+        getmsg_calls = {"n": 0}
+        entered_thread = threading.Event()
+        release_thread = threading.Event()
+
+        def _fake_get_tid():
+            entered_thread.set()
+            release_thread.wait(timeout=1.0)
+            return 12345
+
+        def _fake_set_hook(*_args):
+            install_attempts["n"] += 1
+            return 999
+
+        def _fake_unhook(_h):
+            unhook_attempts["n"] += 1
+            return 1
+
+        def _fake_get_msg(*_args):
+            getmsg_calls["n"] += 1
+            return 0
+
+        with (
+            patch.object(input_ctl.kernel32, "GetCurrentThreadId", side_effect=_fake_get_tid),
+            patch.object(input_ctl._user32_err, "SetWindowsHookExW", side_effect=_fake_set_hook),
+            patch.object(input_ctl.user32, "UnhookWindowsHookEx", side_effect=_fake_unhook),
+            patch.object(input_ctl.user32, "GetMessageW", side_effect=_fake_get_msg),
+            patch.object(input_ctl.user32, "PostThreadMessageW", return_value=1),
+        ):
+            # Simulate stop() arriving before _thread_main reaches hook installation.
+            guard._stop_event.clear()
+            t = threading.Thread(target=guard._thread_main, daemon=True)
+            t.start()
+            self.assertTrue(entered_thread.wait(timeout=1.0))
+            guard.stop(timeout=0.2)
+            release_thread.set()
+            t.join(timeout=1.0)
+            self.assertFalse(t.is_alive())
+            self.assertFalse(guard.is_running)
+            self.assertEqual(install_attempts["n"], 0, "Must NOT install hooks after stop()")
+            self.assertEqual(getmsg_calls["n"], 0, "Must NOT enter GetMessageW after stop()")
+
+        # Self-join guard: calling guard.stop() from inside callback thread must not raise RuntimeError.
+        err_box: list[BaseException] = []
+        done = threading.Event()
+
+        def _self_stopping_cb(_reason, _info):
+            try:
+                guard2.stop(timeout=0.3)
+            except BaseException as exc:
+                err_box.append(exc)
+            finally:
+                done.set()
+
+        guard2 = UserOverrideGuard(on_override=_self_stopping_cb, enable_keyboard_hook=False)
+        with (
+            patch.object(input_ctl.kernel32, "GetCurrentThreadId", return_value=54321),
+            patch.object(input_ctl._user32_err, "SetWindowsHookExW", return_value=777),
+            patch.object(input_ctl.user32, "UnhookWindowsHookEx", return_value=1),
+            patch.object(input_ctl.user32, "GetMessageW", side_effect=lambda *_: (time.sleep(0.02), 1)[1] if guard2.is_running else 0),
+            patch.object(input_ctl.user32, "PostThreadMessageW", return_value=1),
+        ):
+            self.assertTrue(guard2.start())
+            guard2._enqueue_callback(_self_stopping_cb, "mouse_click", {})
+            self.assertTrue(done.wait(timeout=1.5))
+            self.assertEqual(err_box, [])
+            self.assertFalse(guard2.is_running)
+
+    def test_input_combo_plus_drag_validation_and_surrogates(self) -> None:
+        from unittest.mock import patch
+        from agydive.engine import input_ctl
+
+        self.assertEqual(input_ctl._parse_combo("+"), [0xBB])
+        self.assertEqual(input_ctl._parse_combo("ctrl++"), [0x11, 0xBB])
+        self.assertEqual(input_ctl._parse_combo("ctrl + shift + +"), [0x11, 0x10, 0xBB])
+        with self.assertRaises(ValueError):
+            input_ctl._parse_combo("ctrl+")
+        with self.assertRaises(ValueError):
+            input_ctl._parse_combo("ctrl++c")
+
+        # drag_path must validate button BEFORE moving cursor
+        with patch.object(input_ctl, "move") as mock_move:
+            with self.assertRaises(ValueError):
+                input_ctl.drag_path([(10, 10), (20, 20)], button="bogus")  # type: ignore[arg-type]
+            mock_move.assert_not_called()
+
+        # type_text must skip lone UTF-16 surrogates and abort immediately on UIPI err=5
+        sent_batches: list[int] = []
+
+        def _fake_send(items):
+            sent_batches.append(len(items))
+            return (len(items), 0)
+
+        with patch.object(input_ctl, "_send_inputs_ex", side_effect=_fake_send):
+            input_ctl.type_text("A\ud83dB")
+        self.assertTrue(sent_batches)
+
+        uipi_batches: list[int] = []
+
+        def _fake_uipi(items):
+            uipi_batches.append(len(items))
+            return (0, 5)
+
+        with (
+            patch.object(input_ctl, "_send_inputs_ex", side_effect=_fake_uipi),
+            patch.object(input_ctl.time, "sleep") as mock_sleep,
+        ):
+            input_ctl.type_text("ABCD", delay_ms=10)
+        self.assertEqual(len(uipi_batches), 1, "Should stop sending batches immediately on UIPI err=5")
+        mock_sleep.assert_not_called()
+
+        # last_override returns a copy
+        g = UserOverrideGuard()
+        with g._lock:
+            g._last_override = {"reason": "mouse_click", "x": 10, "y": 20}
+        snap = g.last_override
+        assert snap is not None
+        snap["x"] = 999
+        self.assertEqual(g.last_override["x"], 10)  # type: ignore[index]
+
+    def test_capture_dxgi_skip_bounds_retry_timer_and_black_backoff(self) -> None:
+        from unittest.mock import patch
+        import numpy as np
+        from agydive.engine.capture import ScreenCapture, compute_frame_signature
+
+        cap = ScreenCapture(backend="gdi", max_edge=640)
+        try:
+            # Signature should span edges on odd dimensions (e.g. 1366x768)
+            odd = np.zeros((768, 1366, 4), dtype=np.uint8)
+            odd[:, -1, :] = 255  # rightmost edge
+            sig, h = compute_frame_signature(odd)
+            self.assertEqual(sig.shape, (36, 64))
+            self.assertGreater(int(sig[:, -1].max()), 0)
+            self.assertIsInstance(h, int)
+
+            # DXGI secondary-monitor skip & black-frame backoff
+            class _FakeDxgi:
+                def __init__(self):
+                    self._last_buf = np.zeros((100, 100, 4), dtype=np.uint8)
+                    self.grabs = 0
+                    self.bounds = (0, 0, 100, 100)
+
+                def init(self):
+                    return False
+
+                def grab(self, timeout_ms=8):
+                    self.grabs += 1
+                    return "ok", np.zeros((100, 100, 4), dtype=np.uint8), 0, 0
+
+                def close(self):
+                    pass
+
+            fake_dx = _FakeDxgi()
+            cap.backend_pref = "auto"
+            cap._dxgi = fake_dx  # type: ignore[assignment]
+            cap._dxgi_ready = True
+            cap._gdi.grab = lambda l, t, w, h: np.full((h, w, 4), 80, dtype=np.uint8)  # type: ignore[method-assign]
+
+            # Request outside (0,0,100,100) must skip DXGI grab entirely
+            cap._capture_rect(
+                left=200, top=0, width=100, height=100, max_edge=None, quality=75,
+                cursor_x=250, cursor_y=50, fg_hwnd=0, fg_title="", skip_encode_if_unchanged=False, force_gdi=False,
+            )
+            self.assertEqual(fake_dx.grabs, 0)
+
+            # 3 consecutive black frames inside bounds must back off DXGI with retry_after > 0
+            for _ in range(3):
+                cap._capture_rect(
+                    left=0, top=0, width=100, height=100, max_edge=None, quality=75,
+                    cursor_x=50, cursor_y=50, fg_hwnd=0, fg_title="", skip_encode_if_unchanged=False, force_gdi=False,
+                )
+            self.assertFalse(cap._dxgi_ready)
+            self.assertGreater(cap._dxgi_retry_after, 0.0)
+
+            # reset_diff clears _last_jpeg_params
+            cap.reset_diff()
+            self.assertIsNone(cap._last_jpeg_params)
+
+            # Transient lost failure when _try_init_dxgi returns False must schedule retry_after
+            cap._dxgi_ready = True
+            cap._dxgi_failures = 0
+            cap._dxgi_retry_after = 0.0
+            fake_dx.grab = lambda timeout_ms=8: ("lost", None, 0, 0)  # type: ignore[method-assign]
+            with patch.object(cap, "_try_init_dxgi", return_value=False):
+                cap._capture_rect(
+                    left=0, top=0, width=100, height=100, max_edge=None, quality=75,
+                    cursor_x=50, cursor_y=50, fg_hwnd=0, fg_title="", skip_encode_if_unchanged=False, force_gdi=False,
+                )
+            self.assertGreater(cap._dxgi_retry_after, 0.0)
+        finally:
+            cap.close()
+
+    def test_open_path_uri_allowlist_explorer_regex_and_cwd_shadow(self) -> None:
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from agydive.engine import windows_audio as wa
+
+        # Unbalanced quote must NOT match _EXPLORER_CMD_RE
+        self.assertIsNone(wa._EXPLORER_CMD_RE.match('explorer" C:\\foo'))
+        self.assertIsNotNone(wa._EXPLORER_CMD_RE.match('"explorer.exe" C:\\foo'))
+
+        # Dangerous URI schemes and explorer switch injection must be blocked
+        for bad in (
+            "file:///C:/Windows/System32/cmd.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "javascript:alert(1)",
+            "shell:Downloads /root,C:\\",
+        ):
+            res = wa.open_path_verified(bad)
+            self.assertFalse(res["ok"], f"{bad!r} must be blocked")
+            self.assertEqual(res["kind"], "blocked_uri")
+
+        res_launch = wa.launch("ms-msdt:/id PCWDiagnostic")
+        self.assertFalse(res_launch["ok"])
+
+        # Bare CWD filename must NOT shadow PATH/App Paths lookup
+        with tempfile.TemporaryDirectory() as td:
+            shadow = Path(td) / "chrome"
+            shadow.write_text("fake", encoding="utf-8")
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(td)
+                with (
+                    patch.object(wa, "resolve_desktop_item", return_value=None),
+                    patch.object(wa.shutil, "which", return_value=r"C:\Program Files\Chrome\chrome.exe"),
+                    patch.object(wa.shell32, "ShellExecuteW", return_value=42),
+                ):
+                    r = wa.open_path_verified("chrome")
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["kind"], "exe")
+                self.assertEqual(r["target"], r"C:\Program Files\Chrome\chrome.exe")
+            finally:
+                os.chdir(old_cwd)
+
+    def test_renderer_wrap_truncation_toast_and_theme_switch(self) -> None:
+        from agydive.overlay.renderer import CursorSpriteRenderer, render_hud_bar, wrap_compact_text
+        from agydive.overlay.theme import ACTION_COLORS, DIVE_THEME, MODE_COLORS, STATE_SECONDARY_COLORS, load_font, set_overlay_theme
+
+        font = load_font("semibold", 16)
+        # Exact overflow across 3 lines must ellipsize
+        lines = wrap_compact_text("ab\ncd\nef\ng", font, max_width_px=200, max_lines=3)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[-1].endswith("…"))
+
+        # Huge single word truncated to max_lines=1 must not emit extra lines
+        lines2 = wrap_compact_text("X" * 200 + " trailing word", font, max_width_px=120, max_lines=1)
+        self.assertEqual(len(lines2), 1)
+        self.assertTrue(lines2[0].endswith("…"))
+
+        # Huge paste + long toast must render fast without clipping or freezing
+        t0 = time.perf_counter()
+        hud = render_hud_bar(
+            scale=1.0,
+            input_text="Привет мир " * 200,
+            input_focused=True,
+            caret_pos=500,
+            caret_on=True,
+            override_toast="Очень длинное уведомление о перехвате управления " * 5,
+            override_alpha=1.0,
+        )
+        self.assertLess(time.perf_counter() - t0, 1.0)
+        self.assertIsNotNone(hud.image.getbbox())
+
+        # Theme switch must update secondary maps and rebuild cursor sprite cache
+        orig = set_overlay_theme("agy")
+        try:
+            r = CursorSpriteRenderer(scale=1.0)
+            old_arrow = r._base_arrow
+            old_ver = r._theme_version
+            self.assertEqual(set_overlay_theme("agystorm"), "agystorm")
+            self.assertEqual(DIVE_THEME.cursor_stroke_inner, (122, 20, 255, 235))
+            self.assertEqual(STATE_SECONDARY_COLORS[next(iter(STATE_SECONDARY_COLORS))], DIVE_THEME.indigo)
+            self.assertEqual(MODE_COLORS[next(iter(MODE_COLORS))], DIVE_THEME.cyan)
+            self.assertEqual(ACTION_COLORS["CLICK"], DIVE_THEME.cyan)
+            r.render(next(iter(STATE_SECONDARY_COLORS)), 0.1)
+            self.assertNotEqual(r._theme_version, old_ver)
+            self.assertIsNot(r._base_arrow, old_arrow)
+        finally:
+            set_overlay_theme(orig)
+
+    def test_layered_dib_bucketing_helper(self) -> None:
+        from agydive.overlay.win32_layered import _round_dib_dim
+
+        self.assertEqual(_round_dib_dim(1), 64)
+        self.assertEqual(_round_dib_dim(65), 128)
+        self.assertEqual(_round_dib_dim(511), 512)
+        self.assertEqual(_round_dib_dim(513), 640)
 
 
 if __name__ == "__main__":

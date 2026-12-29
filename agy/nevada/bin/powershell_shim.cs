@@ -1,8 +1,9 @@
 // Authenticated desktop PowerShell shim for Project AGY / Nevada.
 // Compatible with .NET Framework 4.0 csc.exe (C# 5 syntax only).
 // Reads NEVADA_BRIDGE_PORT and NEVADA_BRIDGE_TOKEN from environment, sends
-// "<token>\n<base64_utf8_script>\n" to 127.0.0.1:<port>, writes decoded
-// stdout/stderr in UTF-8, and returns the remote exit code.
+// "<token>\nCWD:<b64_cwd>\n<base64_utf8_script | FILE:b64_path>\n" to
+// 127.0.0.1:<port>, writes decoded stdout/stderr in UTF-8, and returns the
+// remote exit code.
 
 using System;
 using System.Diagnostics;
@@ -16,9 +17,21 @@ namespace NevadaBridgeShim
     {
         private const string DefaultRealPowerShell = @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
         private const int MaxScriptBytes = 512 * 1024;
+        private const int MaxExitCodeChars = 64;
+        private const int MaxOutputB64Chars = 8 * 1024 * 1024;
 
         private static int Main(string[] args)
         {
+            UTF8Encoding utf8 = new UTF8Encoding(false);
+            try
+            {
+                Console.OutputEncoding = utf8;
+            }
+            catch
+            {
+                // Ignore when stdout is redirected without a console handle.
+            }
+
             string portStr = Environment.GetEnvironmentVariable("NEVADA_BRIDGE_PORT");
             string token = Environment.GetEnvironmentVariable("NEVADA_BRIDGE_TOKEN");
             string realPs = Environment.GetEnvironmentVariable("NEVADA_REAL_POWERSHELL");
@@ -27,8 +40,9 @@ namespace NevadaBridgeShim
                 realPs = DefaultRealPowerShell;
             }
 
-            string script;
-            bool shouldBridge = TryExtractScript(args, out script);
+            string mode;
+            string payload;
+            bool shouldBridge = TryExtractCommand(args, out mode, out payload);
 
             int port;
             if (!shouldBridge ||
@@ -40,15 +54,25 @@ namespace NevadaBridgeShim
                 return RunDirect(realPs, args);
             }
 
-            byte[] scriptBytes = Encoding.UTF8.GetBytes(script);
-            if (scriptBytes.Length > MaxScriptBytes)
+            string payloadLine;
+            if (mode == "FILE")
             {
-                Console.Error.WriteLine("Nevada bridge error: script exceeds limit.");
-                return 1;
+                byte[] pathBytes = utf8.GetBytes(payload);
+                payloadLine = "FILE:" + Convert.ToBase64String(pathBytes);
+            }
+            else
+            {
+                byte[] scriptBytes = utf8.GetBytes(payload);
+                if (scriptBytes.Length > MaxScriptBytes)
+                {
+                    Console.Error.WriteLine("Nevada bridge error: script exceeds limit.");
+                    return 1;
+                }
+                payloadLine = Convert.ToBase64String(scriptBytes);
             }
 
-            string b64Script = Convert.ToBase64String(scriptBytes);
-            UTF8Encoding utf8 = new UTF8Encoding(false);
+            string cwd = Environment.CurrentDirectory ?? string.Empty;
+            string cwdLine = "CWD:" + Convert.ToBase64String(utf8.GetBytes(cwd));
 
             try
             {
@@ -64,10 +88,11 @@ namespace NevadaBridgeShim
                     {
                         writer.NewLine = "\n";
                         writer.WriteLine(token);
-                        writer.WriteLine(b64Script);
+                        writer.WriteLine(cwdLine);
+                        writer.WriteLine(payloadLine);
                         writer.Flush();
 
-                        string codeLine = reader.ReadLine();
+                        string codeLine = ReadLineBounded(reader, MaxExitCodeChars);
                         if (codeLine == null)
                         {
                             Console.Error.WriteLine("Nevada bridge error: connection closed or rejected.");
@@ -81,17 +106,8 @@ namespace NevadaBridgeShim
                             return 1;
                         }
 
-                        string stdoutB64 = reader.ReadLine() ?? string.Empty;
-                        string stderrB64 = reader.ReadLine() ?? string.Empty;
-
-                        try
-                        {
-                            Console.OutputEncoding = utf8;
-                        }
-                        catch
-                        {
-                            // Ignore when stdout is redirected without a console handle.
-                        }
+                        string stdoutB64 = ReadLineBounded(reader, MaxOutputB64Chars) ?? string.Empty;
+                        string stderrB64 = ReadLineBounded(reader, MaxOutputB64Chars) ?? string.Empty;
 
                         if (stdoutB64.Length > 0)
                         {
@@ -118,9 +134,43 @@ namespace NevadaBridgeShim
             }
         }
 
-        private static bool TryExtractScript(string[] args, out string script)
+        private static string ReadLineBounded(StreamReader reader, int maxChars)
         {
-            script = string.Empty;
+            StringBuilder sb = new StringBuilder();
+            char[] buf = new char[1];
+            while (true)
+            {
+                int n = reader.Read(buf, 0, 1);
+                if (n <= 0)
+                {
+                    if (sb.Length == 0)
+                    {
+                        return null;
+                    }
+                    break;
+                }
+                char c = buf[0];
+                if (c == '\n')
+                {
+                    break;
+                }
+                if (c == '\r')
+                {
+                    continue;
+                }
+                if (sb.Length >= maxChars)
+                {
+                    throw new IOException("Bridge response line exceeds limit.");
+                }
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static bool TryExtractCommand(string[] args, out string mode, out string payload)
+        {
+            mode = "SCRIPT";
+            payload = string.Empty;
             if (args == null || args.Length == 0)
             {
                 return false;
@@ -137,17 +187,18 @@ namespace NevadaBridgeShim
                     {
                         return false;
                     }
-                    StringBuilder sb = new StringBuilder();
-                    for (int j = i + 1; j < args.Length; j++)
+                    if (args.Length - (i + 1) == 1)
                     {
-                        if (j > i + 1)
-                        {
-                            sb.Append(' ');
-                        }
-                        sb.Append(args[j]);
+                        payload = args[i + 1] ?? string.Empty;
+                        return payload.Length > 0 && payload != "-";
                     }
-                    script = sb.ToString();
-                    return script != "-";
+                    string rawTail;
+                    if (!TryGetRawArgTail(Environment.CommandLine, i + 1, out rawTail))
+                    {
+                        return false;
+                    }
+                    payload = rawTail;
+                    return payload.Length > 0 && payload != "-";
                 }
 
                 if (low == "-encodedcommand" || low == "-ec" || low == "-enc" || low == "-e")
@@ -159,7 +210,7 @@ namespace NevadaBridgeShim
                     try
                     {
                         byte[] raw = Convert.FromBase64String(args[i + 1]);
-                        script = Encoding.Unicode.GetString(raw);
+                        payload = Encoding.Unicode.GetString(raw);
                         return true;
                     }
                     catch
@@ -174,17 +225,119 @@ namespace NevadaBridgeShim
                     {
                         return false;
                     }
-                    string path = args[i + 1];
-                    if (File.Exists(path))
+                    // Fall back to real powershell.exe when script arguments are passed,
+                    // preserving $args, named parameters, encoding, and $PSScriptRoot.
+                    if (i + 2 < args.Length)
                     {
-                        script = File.ReadAllText(path, Encoding.UTF8);
+                        return false;
+                    }
+                    string path = args[i + 1];
+                    if (string.IsNullOrEmpty(path))
+                    {
+                        return false;
+                    }
+                    try
+                    {
+                        FileInfo fi = new FileInfo(path);
+                        if (!fi.Exists || fi.Length > MaxScriptBytes)
+                        {
+                            return false;
+                        }
+                        mode = "FILE";
+                        payload = fi.FullName;
                         return true;
                     }
-                    return false;
+                    catch
+                    {
+                        return false;
+                    }
                 }
             }
 
             return false;
+        }
+
+        // Returns the raw substring of cmdLine immediately following argv[tokenIndex]
+        // (tokenIndex 0 is the executable path), preserving quotes for multi-token -Command.
+        private static bool TryGetRawArgTail(string cmdLine, int tokenIndex, out string tail)
+        {
+            tail = string.Empty;
+            if (string.IsNullOrEmpty(cmdLine))
+            {
+                return false;
+            }
+            int len = cmdLine.Length;
+            int pos = 0;
+            for (int t = 0; t <= tokenIndex; t++)
+            {
+                while (pos < len && (cmdLine[pos] == ' ' || cmdLine[pos] == '\t'))
+                {
+                    pos++;
+                }
+                if (pos >= len)
+                {
+                    return false;
+                }
+                if (t == 0 && cmdLine[pos] == '"')
+                {
+                    pos++;
+                    while (pos < len && cmdLine[pos] != '"')
+                    {
+                        pos++;
+                    }
+                    if (pos < len)
+                    {
+                        pos++;
+                    }
+                }
+                else
+                {
+                    bool inQuotes = false;
+                    while (pos < len)
+                    {
+                        char c = cmdLine[pos];
+                        if (c == '\\')
+                        {
+                            int bs = 0;
+                            while (pos < len && cmdLine[pos] == '\\')
+                            {
+                                bs++;
+                                pos++;
+                            }
+                            if (pos < len && cmdLine[pos] == '"')
+                            {
+                                if (bs % 2 == 0)
+                                {
+                                    inQuotes = !inQuotes;
+                                }
+                                pos++;
+                            }
+                            continue;
+                        }
+                        if (c == '"')
+                        {
+                            inQuotes = !inQuotes;
+                            pos++;
+                            continue;
+                        }
+                        if (!inQuotes && (c == ' ' || c == '\t'))
+                        {
+                            break;
+                        }
+                        pos++;
+                    }
+                }
+            }
+            while (pos < len && (cmdLine[pos] == ' ' || cmdLine[pos] == '\t'))
+            {
+                pos++;
+            }
+            if (pos >= len)
+            {
+                return false;
+            }
+            tail = cmdLine.Substring(pos);
+            return true;
         }
 
         private static int RunDirect(string realPs, string[] args)
@@ -203,6 +356,8 @@ namespace NevadaBridgeShim
             psi.FileName = realPs;
             psi.Arguments = argBuf.ToString();
             psi.UseShellExecute = false;
+            psi.EnvironmentVariables.Remove("NEVADA_BRIDGE_TOKEN");
+            psi.EnvironmentVariables.Remove("NEVADA_BRIDGE_PORT");
 
             using (Process p = Process.Start(psi))
             {
@@ -225,7 +380,7 @@ namespace NevadaBridgeShim
             for (int i = 0; i < arg.Length; i++)
             {
                 char c = arg[i];
-                if (c == ' ' || c == '\t' || c == '"')
+                if (c == ' ' || c == '\t' || c == '"' || c == '\r' || c == '\n' || c == '\v' || c == '\f')
                 {
                     needsQuote = true;
                     break;

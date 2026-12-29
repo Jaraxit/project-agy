@@ -1,8 +1,11 @@
 (() => {
   'use strict';
 
-  const POLL_MS = 220;
+  const POLL_MS = 300;
   const IDLE_POLL_MS = 900;
+  const BACKLOG_MAX_QUEUE = 60;
+  const BACKLOG_MAX_CHARS = 1500;
+  const BACKLOG_KEEP_ANIM = 24;
   const PAGE_SIZE = 12;
   const ACTIVE_HOLD_MS = 6500;
   const EXIT_ANIM_MS = 260;
@@ -72,6 +75,8 @@
     modeResolved: 'solo',
     lastPollOk: false,
     inFlight: false,
+    lastPollMs: 0,
+    accentColor: '#22f58a',
     epoch: 0,
     pendingRepoll: false,
     buildVersion: '',
@@ -245,7 +250,7 @@
     const h = sparkCanvas.height;
     sparkCtx.clearRect(0, 0, w, h);
 
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#22f58a';
+    const accent = state.accentColor || '#22f58a';
     const maxVal = Math.max(6, ...state.buckets);
     const stepX = w / (SPARK_BUCKETS - 1);
 
@@ -368,8 +373,14 @@
     cursorLabel.className = 'cursor-label';
     cursorRow.append(cursorBlock, cursorLabel);
 
+    const tailBtn = document.createElement('button');
+    tailBtn.type = 'button';
+    tailBtn.className = 'tile-tail-btn hidden';
+    tailBtn.textContent = '↓';
+    tailBtn.title = 'Jump to live tail';
+
     body.append(emptyHint, stream, cursorRow);
-    el.append(head, sparkBar, body);
+    el.append(head, sparkBar, body, tailBtn);
 
     const view = {
       id,
@@ -385,6 +396,7 @@
       zoomBtn,
       sparkBar,
       body,
+      tailBtn,
       stream,
       emptyHint,
       cursorBlock,
@@ -393,10 +405,20 @@
       patchRev: 0,
       initialized: false,
       stick: true,
+      suppressScrollUntil: 0,
+      lastScrollTop: 0,
+      lastSparkScale: -1,
+      appliedState: '',
+      appliedLed: '',
+      appliedTagCls: '',
+      appliedTagText: '',
+      appliedOrder: -1,
       queue: [],          // typewriter task queue
       activeTask: null,   // currently typing/deleting task
       cmdNodes: new Map(), // seq -> { block, exitEl, outEl }
       flashTimer: 0,
+      flashRaf: 0,
+      enterRaf: 0,
       recentEnergy: 0,
       lastState: 'waiting',
       lastActivityAt: 0,
@@ -411,12 +433,50 @@
       exitTimer: 0,
     };
 
-    body.addEventListener('scroll', () => {
-      const dist = body.scrollHeight - body.scrollTop - body.clientHeight;
-      view.stick = dist < 36;
+    tailBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      view.stick = true;
+      tailBtn.classList.add('hidden');
+      scrollToBottom(view);
     });
 
+    body.addEventListener('scroll', () => {
+      if (performance.now() < view.suppressScrollUntil) return;
+      const dist = body.scrollHeight - body.scrollTop - body.clientHeight;
+      view.lastScrollTop = body.scrollTop;
+      const stickNow = dist < 48;
+      if (stickNow !== view.stick) {
+        view.stick = stickNow;
+        tailBtn.classList.toggle('hidden', stickNow);
+      }
+    }, { passive: true });
+
     return view;
+  }
+
+  function scrollToBottom(view) {
+    view.suppressScrollUntil = performance.now() + 120;
+    const target = view.body.scrollHeight;
+    view.body.scrollTop = target;
+    view.lastScrollTop = view.body.scrollTop;
+    view.tailBtn.classList.add('hidden');
+  }
+
+  function preserveScrollAround(fn) {
+    const saved = [];
+    for (const v of state.panes.values()) {
+      saved.push([v, v.stick, v.body.scrollTop]);
+      v.suppressScrollUntil = performance.now() + 150;
+    }
+    fn();
+    for (const [v, wasStick, top] of saved) {
+      if (wasStick) {
+        v.body.scrollTop = v.body.scrollHeight;
+      } else {
+        v.body.scrollTop = top;
+      }
+      v.lastScrollTop = v.body.scrollTop;
+    }
   }
 
   function createStandbyEl(slotNum) {
@@ -455,25 +515,30 @@
 
   function syncZoomClasses() {
     const hasZoom = Boolean(state.zoomId && state.panes.has(state.zoomId));
+    const toScroll = [];
     stageEl.classList.toggle('has-zoom', hasZoom);
     for (const view of state.panes.values()) {
       const isZ = hasZoom && view.id === state.zoomId;
       view.el.classList.toggle('zoomed', isZ);
       view.zoomBtn.textContent = isZ ? '⤡' : '⤢';
-      if (isZ && view.stick) {
-        view.body.scrollTop = view.body.scrollHeight;
-      }
+      if (isZ && view.stick) toScroll.push(view);
+    }
+    for (const view of toScroll) {
+      scrollToBottom(view);
     }
   }
 
   function flashTile(view, cls) {
-    view.el.classList.remove('flash-add', 'flash-cmd', 'flash-read', 'flash-err');
-    void view.el.offsetWidth;
-    view.el.classList.add(cls);
+    view.el.classList.remove('flash-add', 'flash-cmd', 'flash-read', 'flash-think', 'flash-wait', 'flash-err');
+    if (view.flashRaf) cancelAnimationFrame(view.flashRaf);
     clearTimeout(view.flashTimer);
-    view.flashTimer = setTimeout(() => {
-      view.el.classList.remove(cls);
-    }, 520);
+    view.flashRaf = requestAnimationFrame(() => {
+      view.flashRaf = 0;
+      view.el.classList.add(cls);
+      view.flashTimer = setTimeout(() => {
+        view.el.classList.remove(cls);
+      }, 520);
+    });
   }
 
   function trimStream(view) {
@@ -667,7 +732,7 @@
         playTick(ev.removed > ev.added ? 'del' : 'add');
       }
       trimStream(view);
-      if (view.stick) view.body.scrollTop = view.body.scrollHeight;
+      if (view.stick) scrollToBottom(view);
       return;
     }
 
@@ -841,7 +906,7 @@
     }
 
     trimStream(view);
-    if (view.stick) view.body.scrollTop = view.body.scrollHeight;
+    if (view.stick) scrollToBottom(view);
   }
 
   function applyPatch(view, p) {
@@ -876,24 +941,65 @@
     if (Array.isArray(p.preview) && p.preview.length) {
       node.outEl.textContent = p.preview.join('\n');
       node.outEl.classList.remove('hidden');
-      if (view.stick) view.body.scrollTop = view.body.scrollHeight;
+      if (view.stick) scrollToBottom(view);
     }
   }
 
   // ---------- 60fps Letter-by-Letter Typewriter & Backspace Loop ----------
-  function queuedCharCount(view) {
+  function queuedCharCount(view, cap = Infinity) {
     let total = view.activeTask ? (view.activeTask.type === 'del' ? view.activeTask.pos : (view.activeTask.chars.length - view.activeTask.pos)) : 0;
-    for (let i = 0; i < Math.min(40, view.queue.length); i++) {
+    const lim = Math.min(cap, view.queue.length);
+    for (let i = 0; i < lim; i++) {
       const q = view.queue[i];
       total += Array.isArray(q.chars) ? q.chars.length : 0;
     }
     return total;
   }
 
-  function renderTypedPrefix(codeEl, chars, count, ext) {
-    const slice = chars.slice(0, count).join('');
+  function flushBacklogIfNeeded(view) {
+    if (view.queue.length <= BACKLOG_MAX_QUEUE && queuedCharCount(view) <= BACKLOG_MAX_CHARS) {
+      return false;
+    }
+    let flushed = 0;
+    while (
+      view.queue.length > BACKLOG_KEEP_ANIM ||
+      (view.queue.length > 0 && queuedCharCount(view) > BACKLOG_MAX_CHARS)
+    ) {
+      const q = view.queue.shift();
+      flushed++;
+      if (q.type === 'instant') {
+        q.run();
+      } else if (q.type === 'type') {
+        view.stream.appendChild(buildDiffLineEl(q.line, q.ext, false));
+        if (q.kind === 'add') recordLineBurst(1);
+      } else if (q.type === 'del') {
+        // Line is being removed anyway — skip animating deleted backlog
+        recordLineBurst(1);
+      } else if (q.type === 'evtype') {
+        appendNonDiffEventNoScroll(view, q.ev);
+      }
+      if (view.queue.length <= BACKLOG_KEEP_ANIM && queuedCharCount(view) <= BACKLOG_MAX_CHARS) {
+        break;
+      }
+    }
+    if (flushed > 0) {
+      trimStream(view);
+      return true;
+    }
+    return false;
+  }
+
+  function appendNonDiffEventNoScroll(view, ev) {
+    const prevStick = view.stick;
+    view.stick = false;
+    appendNonDiffEvent(view, ev, false);
+    view.stick = prevStick;
+  }
+
+  function renderFinalHighlighted(codeEl, chars, ext) {
+    const full = chars.join('');
     codeEl.replaceChildren();
-    if (slice) appendHighlightedCode(codeEl, slice, ext);
+    if (full) appendHighlightedCode(codeEl, full, ext);
   }
 
   function startTask(view, task) {
@@ -917,7 +1023,7 @@
       const codeEl = document.createElement('span');
       codeEl.className = 'dl-code';
       if (task.type === 'del') {
-        renderTypedPrefix(codeEl, task.chars, task.chars.length, task.ext);
+        renderFinalHighlighted(codeEl, task.chars, task.ext);
       }
 
       row.append(ln, sig, codeEl);
@@ -981,10 +1087,10 @@
   }
 
   function stepViewTypewriter(view, dtSec) {
-    let didWork = false;
+    let didWork = flushBacklogIfNeeded(view);
     let soundKind = null;
     const speedMult = SPEEDS[state.speedIdx] || 1;
-    const backlog = queuedCharCount(view);
+    const backlog = queuedCharCount(view, 40);
 
     // Adaptive chars-per-second: human-crisp when idle, ramps smoothly on giant dumps!
     let baseCps = 95;
@@ -1028,18 +1134,17 @@
         t.acc -= take;
         budget -= take / delRate;
         t.pos = Math.max(0, t.pos - take);
-        renderTypedPrefix(t.codeEl, t.chars, t.pos, t.ext);
+        t.codeEl.textContent = t.chars.slice(0, t.pos).join('');
         soundKind = 'del';
         view.recentEnergy = Math.min(100, view.recentEnergy + 8);
         if (t.pos <= 0) {
           t.row.classList.remove('typing');
-          t.row.style.maxHeight = `${t.row.offsetHeight}px`;
-          void t.row.offsetHeight;
+          t.row.style.maxHeight = '2.4em';
           t.row.classList.add('collapsing');
           const deadRow = t.row;
           setTimeout(() => {
             deadRow.remove();
-            if (view.stick) view.body.scrollTop = view.body.scrollHeight;
+            if (view.stick) scrollToBottom(view);
           }, 160);
           recordLineBurst(1);
           view.activeTask = null;
@@ -1057,17 +1162,18 @@
         t.acc -= take;
         budget -= take / Math.max(0.5, rate);
         t.pos = Math.min(t.chars.length, t.pos + Math.max(take, t.chars.length === 0 ? 1 : 0));
-        renderTypedPrefix(t.codeEl, t.chars, t.pos, t.ext);
         if (t.kind === 'add') {
           soundKind = 'add';
           view.recentEnergy = Math.min(100, view.recentEnergy + 6);
         }
         if (t.pos >= t.chars.length) {
+          renderFinalHighlighted(t.codeEl, t.chars, t.ext);
           t.row.classList.remove('typing', 'typing-empty');
           if (t.kind === 'add') recordLineBurst(1);
           view.activeTask = null;
           if (t.chars.length > 0 && !t.fast && backlog < 300) break;
         } else {
+          t.codeEl.textContent = t.chars.slice(0, t.pos).join('');
           break;
         }
       }
@@ -1104,14 +1210,22 @@
     lastFrameNow = now;
 
     let anyQueued = false;
+    const dirtyScrollViews = [];
     for (const view of state.panes.values()) {
       if (view.recentEnergy > 0.2) {
         view.recentEnergy *= 0.94;
-        view.sparkBar.style.width = `${Math.min(100, view.recentEnergy).toFixed(0)}%`;
-        view.sparkBar.style.opacity = String(Math.min(0.95, view.recentEnergy / 60));
-      } else if (view.sparkBar.style.width !== '0%') {
+        const scale = Math.min(1, view.recentEnergy / 100);
+        const rounded = Math.round(scale * 100) / 100;
+        if (rounded !== view.lastSparkScale) {
+          view.lastSparkScale = rounded;
+          view.sparkBar.style.transform = `scaleX(${rounded})`;
+          view.sparkBar.style.opacity = String(Math.min(0.95, view.recentEnergy / 60).toFixed(2));
+        }
+      } else if (view.lastSparkScale !== 0) {
         view.recentEnergy = 0;
-        view.sparkBar.style.width = '0%';
+        view.lastSparkScale = 0;
+        view.sparkBar.style.transform = 'scaleX(0)';
+        view.sparkBar.style.opacity = '0';
       }
 
       const busy = Boolean(view.activeTask || view.queue.length);
@@ -1123,8 +1237,12 @@
       if (changed) {
         view.lastActivityAt = performance.now();
         trimStream(view);
-        if (view.stick) view.body.scrollTop = view.body.scrollHeight;
+        if (view.stick) dirtyScrollViews.push(view);
       }
+    }
+    // Batch all scrollTop = scrollHeight writes AFTER every pane's DOM writes
+    for (const view of dirtyScrollViews) {
+      scrollToBottom(view);
     }
 
     if (now - state.lastActiveEval >= 380 && state.lastSnapshot && (state.mode === 'active' || state.loungeVisible)) {
@@ -1210,50 +1328,105 @@
     return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
   }
 
+  const bgTaskRows = new Map(); // id -> { row, titleEl, pctEl, fill, meta, count }
+  let bgTasksHeadEl = null;
+  let bgTasksLastCount = 0;
+
   function renderBgTasks(tasks) {
     const bar = $('bg-tasks-bar');
     if (!bar) return;
     const list = Array.isArray(tasks) ? tasks : [];
     if (!list.length) {
-      bar.classList.add('hidden');
-      bar.replaceChildren();
+      if (bgTasksLastCount !== 0 || !bar.classList.contains('hidden')) {
+        bar.classList.add('hidden');
+        bar.replaceChildren();
+        bgTaskRows.clear();
+        bgTasksHeadEl = null;
+        bgTasksLastCount = 0;
+      }
       return;
     }
-    bar.classList.remove('hidden');
-    bar.replaceChildren();
+    if (bar.classList.contains('hidden')) bar.classList.remove('hidden');
 
-    const head = document.createElement('div');
-    head.className = 'bg-tasks-head';
-    head.textContent = `⟳ BACKGROUND TASKS (${list.length} RUNNING)`;
-    bar.appendChild(head);
+    if (!bgTasksHeadEl) {
+      bgTasksHeadEl = document.createElement('div');
+      bgTasksHeadEl.className = 'bg-tasks-head';
+      bar.appendChild(bgTasksHeadEl);
+    }
+    if (bgTasksLastCount !== list.length) {
+      bgTasksHeadEl.textContent = `⟳ BACKGROUND TASKS (${list.length} RUNNING)`;
+      bgTasksLastCount = list.length;
+    }
+
+    const activeIds = new Set(list.map((tk) => tk.id));
+    for (const [id, rec] of bgTaskRows.entries()) {
+      if (!activeIds.has(id)) {
+        rec.row.remove();
+        bgTaskRows.delete(id);
+      }
+    }
 
     for (const tk of list) {
-      const row = document.createElement('div');
-      row.className = 'bg-task-row';
+      let rec = bgTaskRows.get(tk.id);
+      if (!rec) {
+        const row = document.createElement('div');
+        row.className = 'bg-task-row';
+        row.dataset.taskId = tk.id;
 
-      const top = document.createElement('div');
-      top.className = 'bg-task-top';
-      const idEl = document.createElement('span');
-      idEl.className = 'bg-task-id';
-      idEl.textContent = tk.id;
-      const titleEl = document.createElement('span');
-      titleEl.className = 'bg-task-title';
-      titleEl.textContent = tk.title || tk.id;
-      const pctEl = document.createElement('span');
-      pctEl.className = 'bg-task-pct';
+        const top = document.createElement('div');
+        top.className = 'bg-task-top';
+        const idEl = document.createElement('span');
+        idEl.className = 'bg-task-id';
+        idEl.textContent = tk.id;
+        const titleEl = document.createElement('span');
+        titleEl.className = 'bg-task-title';
+        const pctEl = document.createElement('span');
+        pctEl.className = 'bg-task-pct';
+        top.append(idEl, titleEl, pctEl);
+
+        const track = document.createElement('div');
+        track.className = 'bg-task-track';
+        const fill = document.createElement('div');
+        fill.className = 'bg-task-fill';
+        track.appendChild(fill);
+
+        const meta = document.createElement('div');
+        meta.className = 'bg-task-meta';
+
+        row.append(top, track, meta);
+        bar.appendChild(row);
+        rec = { row, titleEl, pctEl, fill, meta, title: '', pctText: '', fillCls: '', fillScale: '', metaText: '' };
+        bgTaskRows.set(tk.id, rec);
+      }
+
+      const nextTitle = tk.title || tk.id;
+      if (rec.title !== nextTitle) {
+        rec.title = nextTitle;
+        rec.titleEl.textContent = nextTitle;
+      }
       const hasPct = typeof tk.pct === 'number' && Number.isFinite(tk.pct);
-      pctEl.textContent = hasPct ? `${tk.pct.toFixed(1)}%` : '…';
-      top.append(idEl, titleEl, pctEl);
+      const nextPctText = hasPct ? `${tk.pct.toFixed(1)}%` : '…';
+      if (rec.pctText !== nextPctText) {
+        rec.pctText = nextPctText;
+        rec.pctEl.textContent = nextPctText;
+      }
+      const nextFillCls = hasPct ? 'bg-task-fill' : 'bg-task-fill indeterminate';
+      if (rec.fillCls !== nextFillCls) {
+        rec.fillCls = nextFillCls;
+        rec.fill.className = nextFillCls;
+        if (!hasPct) {
+          rec.fillScale = '';
+          rec.fill.style.transform = '';
+        }
+      }
+      if (hasPct) {
+        const scaleStr = `scaleX(${(Math.max(1.5, Math.min(100, tk.pct)) / 100).toFixed(4)})`;
+        if (rec.fillScale !== scaleStr) {
+          rec.fillScale = scaleStr;
+          rec.fill.style.transform = scaleStr;
+        }
+      }
 
-      const track = document.createElement('div');
-      track.className = 'bg-task-track';
-      const fill = document.createElement('div');
-      fill.className = hasPct ? 'bg-task-fill' : 'bg-task-fill indeterminate';
-      if (hasPct) fill.style.width = `${Math.max(1.5, Math.min(100, tk.pct))}%`;
-      track.appendChild(fill);
-
-      const meta = document.createElement('div');
-      meta.className = 'bg-task-meta';
       const parts = [];
       if (tk.currentBytes != null && tk.totalBytes != null) {
         parts.push(`${formatBytesShort(tk.currentBytes)} / ${formatBytesShort(tk.totalBytes)}`);
@@ -1266,10 +1439,11 @@
       if (tk.eta) parts.push(`ETA ${tk.eta}`);
       if (tk.elapsedMs > 0) parts.push(`elapsed ${formatElapsedShort(tk.elapsedMs)}`);
       if (tk.detail) parts.push(tk.detail);
-      meta.textContent = parts.join('  ·  ') || 'running…';
-
-      row.append(top, track, meta);
-      bar.appendChild(row);
+      const nextMeta = parts.join('  ·  ') || 'running…';
+      if (rec.metaText !== nextMeta) {
+        rec.metaText = nextMeta;
+        rec.meta.textContent = nextMeta;
+      }
     }
   }
 
@@ -1419,11 +1593,14 @@
         }
         v.el.classList.remove('anim-exit');
         if (!v.shown || v.el.classList.contains('tile-hidden')) {
-          v.el.classList.remove('tile-hidden');
-          v.el.classList.remove('anim-enter');
-          void v.el.offsetWidth;
-          v.el.classList.add('anim-enter');
-          setTimeout(() => v.el.classList.remove('anim-enter'), 380);
+          v.el.classList.remove('tile-hidden', 'anim-enter');
+          if (v.enterRaf) cancelAnimationFrame(v.enterRaf);
+          v.enterRaf = requestAnimationFrame(() => {
+            v.enterRaf = 0;
+            v.el.classList.add('anim-enter');
+            if (v.stick) scrollToBottom(v);
+            setTimeout(() => v.el.classList.remove('anim-enter'), 380);
+          });
           v.shown = true;
           anyChanged = true;
         }
@@ -1470,15 +1647,16 @@
         if (Math.abs(dx) < 2 && Math.abs(dy) < 2 && Math.abs(sx - 1) < 0.02 && Math.abs(sy - 1) < 0.02) continue;
         v.el.style.transition = 'none';
         v.el.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
-        void v.el.offsetWidth;
-        v.el.style.transition = 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.25s ease';
-        v.el.style.transform = '';
-        setTimeout(() => {
-          if (v.el) {
-            v.el.style.transition = '';
-            v.el.style.transform = '';
-          }
-        }, 360);
+        requestAnimationFrame(() => {
+          v.el.style.transition = 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.25s ease';
+          v.el.style.transform = '';
+          setTimeout(() => {
+            if (v.el) {
+              v.el.style.transition = '';
+              v.el.style.transform = '';
+            }
+          }, 360);
+        });
       }
     }
   }
@@ -1550,16 +1728,20 @@
     for (const [id, view] of state.panes.entries()) {
       if (!activeIds.has(id)) {
         if (view.exitTimer) clearTimeout(view.exitTimer);
+        if (view.flashTimer) clearTimeout(view.flashTimer);
+        if (view.flashRaf) cancelAnimationFrame(view.flashRaf);
+        if (view.enterRaf) cancelAnimationFrame(view.enterRaf);
         view.el.remove();
         state.panes.delete(id);
       }
     }
 
     const perfNow = performance.now();
-    // Only reconcile DOM order when pane set/order actually changed —
-    // calling appendChild() on an already-mounted element resets scrollTop to 0 in Chromium!
-    const desiredEls = [];
-    for (const p of data.panes) {
+    // Never detach/re-insert mounted .tile nodes (which resets scrollTop to 0 in Chromium!).
+    // Append new panes only once and order visually via CSS `order`.
+    const dirtyScroll = [];
+    for (let idx = 0; idx < data.panes.length; idx++) {
+      const p = data.panes[idx];
       let view = state.panes.get(p.id);
       if (!view) {
         view = createPaneView(p.id);
@@ -1568,8 +1750,12 @@
           view.el.classList.add('tile-hidden');
         }
         state.panes.set(p.id, view);
+        stageEl.appendChild(view.el);
       }
-      desiredEls.push(view.el);
+      if (view.appliedOrder !== idx) {
+        view.appliedOrder = idx;
+        view.el.style.order = String(idx);
+      }
 
       // Header metadata
       view.metaName = p.name;
@@ -1579,25 +1765,45 @@
       view.lastServerEventAt = p.lastEventAt || view.lastServerEventAt || 0;
       view.recentThoughts = Array.isArray(p.recentThoughts) ? p.recentThoughts : view.recentThoughts;
       view.recentDialog = Array.isArray(p.recentDialog) ? p.recentDialog : view.recentDialog;
-      view.nameEl.textContent = p.name;
-      view.roleEl.textContent = p.isSelf ? 'you' : (p.role || 'agent');
+      if (view.nameEl.textContent !== p.name) view.nameEl.textContent = p.name;
+      const roleTxt = p.isSelf ? 'you' : (p.role || 'agent');
+      if (view.roleEl.textContent !== roleTxt) view.roleEl.textContent = roleTxt;
       view.roleEl.classList.toggle('self', Boolean(p.isSelf));
-      view.modelEl.textContent = p.model || '';
-      view.dAdd.textContent = `+${p.added || 0}`;
-      view.dDel.textContent = `-${p.removed || 0}`;
+      const modelTxt = p.model || '';
+      if (view.modelEl.textContent !== modelTxt) view.modelEl.textContent = modelTxt;
+      const addTxt = `+${p.added || 0}`;
+      const delTxt = `-${p.removed || 0}`;
+      if (view.dAdd.textContent !== addTxt) view.dAdd.textContent = addTxt;
+      if (view.dDel.textContent !== delTxt) view.dDel.textContent = delTxt;
 
       const st = p.state || 'waiting';
       view.lastState = st;
-      view.led.className = `tile-led ${st}`;
-      view.stateTag.className = `tile-state-tag ${st}`;
-      view.stateTag.textContent = st === 'waiting' ? 'idle' : st;
-      view.el.className = view.el.className.replace(/\bstate-[a-z]+\b/g, '').trim();
-      view.el.classList.add(`state-${st}`);
-      if (state.zoomId === p.id) view.el.classList.add('zoomed');
+      if (view.appliedState !== st) {
+        if (view.appliedState) view.el.classList.remove(`state-${view.appliedState}`);
+        view.el.classList.add(`state-${st}`);
+        view.appliedState = st;
+      }
+      const ledCls = `tile-led ${st}`;
+      if (view.appliedLed !== ledCls) {
+        view.appliedLed = ledCls;
+        view.led.className = ledCls;
+      }
+      const tagCls = `tile-state-tag ${st}`;
+      if (view.appliedTagCls !== tagCls) {
+        view.appliedTagCls = tagCls;
+        view.stateTag.className = tagCls;
+      }
+      const tagTxt = st === 'waiting' ? 'idle' : st;
+      if (view.appliedTagText !== tagTxt) {
+        view.appliedTagText = tagTxt;
+        view.stateTag.textContent = tagTxt;
+      }
+      view.el.classList.toggle('zoomed', state.zoomId === p.id);
 
       const active = st !== 'waiting' && st !== 'killed';
       view.cursorBlock.classList.toggle('idle', !active);
-      view.cursorLabel.textContent = active ? (p.tokPerSec ? `${p.tokPerSec} t/s` : st) : '';
+      const curLbl = active ? (p.tokPerSec ? `${p.tokPerSec} t/s` : st) : '';
+      if (view.cursorLabel.textContent !== curLbl) view.cursorLabel.textContent = curLbl;
 
       // Events / reset
       if (p.reset) {
@@ -1606,6 +1812,7 @@
         view.queue.length = 0;
         view.activeTask = null;
         view.stick = true;
+        view.tailBtn.classList.add('hidden');
         view.emptyHint.classList.remove('hidden');
       }
 
@@ -1616,6 +1823,7 @@
         for (const ev of p.events) {
           appendEventImmediate(view, ev, animate);
         }
+        if (animate && flushBacklogIfNeeded(view) && view.stick) dirtyScroll.push(view);
         if (animate || active) view.lastActivityAt = perfNow;
       }
       if (hasNewPatches) {
@@ -1638,24 +1846,20 @@
       for (const s of state.standbyEls) s.remove();
       state.standbyEls = [];
       for (let i = data.panes.length; i < PAGE_SIZE && wantStandby > 0; i++) {
-        state.standbyEls.push(createStandbyEl(i + 1));
+        const sb = createStandbyEl(i + 1);
+        sb.style.order = String(i);
+        state.standbyEls.push(sb);
+        stageEl.appendChild(sb);
       }
-    }
-    for (const sb of state.standbyEls) desiredEls.push(sb);
-
-    // Move only elements that are actually missing or out of order.
-    for (let i = 0; i < desiredEls.length; i++) {
-      const target = desiredEls[i];
-      if (stageEl.children[i] !== target) {
-        stageEl.insertBefore(target, stageEl.children[i] || null);
+    } else {
+      for (let i = 0; i < state.standbyEls.length; i++) {
+        const ord = String(data.panes.length + i);
+        if (state.standbyEls[i].style.order !== ord) state.standbyEls[i].style.order = ord;
       }
-    }
-    while (stageEl.children.length > desiredEls.length) {
-      stageEl.removeChild(stageEl.lastElementChild);
     }
 
     if (isActiveMode) {
-      reconcileActiveVisibility(data, perfNow);
+      preserveScrollAround(() => reconcileActiveVisibility(data, perfNow));
     } else {
       const allViews = data.panes.map((p) => state.panes.get(p.id)).filter(Boolean);
       for (const v of allViews) {
@@ -1670,11 +1874,11 @@
       renderIdleLounge(data, false);
     }
 
-    // Keep newly created / updated panes pinned when stick=true
+    // Batch scroll pinning once after all DOM updates
     for (const p of data.panes) {
       const view = state.panes.get(p.id);
-      if (view && view.stick && !view.activeTask && !view.queue.length) {
-        view.body.scrollTop = view.body.scrollHeight;
+      if (view && view.stick && ((!view.activeTask && !view.queue.length) || dirtyScroll.includes(view))) {
+        scrollToBottom(view);
       }
     }
 
@@ -1718,10 +1922,12 @@
     }
   }
 
+  const statBumpFlip = new WeakMap();
   function bumpStat(el) {
-    el.classList.remove('bump');
-    void el.offsetWidth;
-    el.classList.add('bump');
+    const nextA = !statBumpFlip.get(el);
+    statBumpFlip.set(el, nextA);
+    el.classList.remove('bump', 'bump-a', 'bump-b');
+    el.classList.add(nextA ? 'bump-a' : 'bump-b');
   }
 
   function renderTickerItem() {
@@ -1744,6 +1950,7 @@
     }
     state.inFlight = true;
     const myEpoch = state.epoch;
+    const pollStart = performance.now();
     try {
       const convId = window.sidecar?.conversationId || urlParams.get('conversationId') || '';
       const cursors = [];
@@ -1777,6 +1984,7 @@
     } catch {
       state.lastPollOk = false;
     } finally {
+      state.lastPollMs = performance.now() - pollStart;
       state.inFlight = false;
       if (state.pendingRepoll && !state.paused && !state.demo) {
         state.pendingRepoll = false;
@@ -1786,7 +1994,10 @@
   }
 
   function schedulePoll() {
-    const ms = document.hidden ? IDLE_POLL_MS : POLL_MS;
+    let ms = document.hidden ? IDLE_POLL_MS : POLL_MS;
+    if (!document.hidden && state.lastPollMs > 80) {
+      ms = Math.min(1200, Math.max(POLL_MS, Math.round(state.lastPollMs * 2)));
+    }
     setTimeout(async () => {
       await pollOnce();
       schedulePoll();
@@ -1808,6 +2019,9 @@
     state.epoch++;
     for (const view of state.panes.values()) {
       if (view.exitTimer) clearTimeout(view.exitTimer);
+      if (view.flashTimer) clearTimeout(view.flashTimer);
+      if (view.flashRaf) cancelAnimationFrame(view.flashRaf);
+      if (view.enterRaf) cancelAnimationFrame(view.enterRaf);
       view.el.remove();
     }
     for (const s of state.standbyEls) s.remove();
@@ -2151,6 +2365,7 @@
     document.documentElement.setAttribute('data-theme', t.id);
     $('btn-theme').textContent = t.label;
     savePref('theme', t.id);
+    state.accentColor = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#22f58a';
     drawSparkline();
   }
 
@@ -2229,7 +2444,7 @@
         if (view.activeTask) {
           const t = view.activeTask;
           if (t.type === 'type') {
-            renderTypedPrefix(t.codeEl, t.chars, t.chars.length, t.ext);
+            renderFinalHighlighted(t.codeEl, t.chars, t.ext);
             t.row.classList.remove('typing', 'typing-empty');
           } else if (t.type === 'del') {
             t.row.remove();
@@ -2243,9 +2458,10 @@
           const q = view.queue.shift();
           if (q.type === 'instant') q.run();
           else if (q.type === 'type') view.stream.appendChild(buildDiffLineEl(q.line, q.ext, false));
-          else if (q.type === 'evtype') appendNonDiffEvent(view, q.ev, false);
+          else if (q.type === 'evtype') appendNonDiffEventNoScroll(view, q.ev);
         }
-        if (view.stick) view.body.scrollTop = view.body.scrollHeight;
+        trimStream(view);
+        if (view.stick) scrollToBottom(view);
       }
     }
     savePref('stream', state.streamAnim ? '1' : '0');
@@ -2324,8 +2540,10 @@
     } else if (/^[1-90\-=]$/.test(e.key)) {
       const idx = e.key === '0' ? 9 : e.key === '-' ? 10 : e.key === '=' ? 11 : Number(e.key) - 1;
       const panesByElement = new Map([...state.panes].map(([id, view]) => [view.el, id]));
-      const list = [...stageEl.children].filter(el => panesByElement.has(el) && !el.classList.contains('tile-hidden'))
-        .map(el => panesByElement.get(el));
+      const list = [...stageEl.children]
+        .filter((el) => panesByElement.has(el) && !el.classList.contains('tile-hidden'))
+        .sort((a, b) => (Number(a.style.order) || 0) - (Number(b.style.order) || 0))
+        .map((el) => panesByElement.get(el));
       if (list[idx]) toggleZoom(list[idx]);
     }
   });

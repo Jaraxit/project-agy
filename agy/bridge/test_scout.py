@@ -326,6 +326,8 @@ class BridgeRoundTrip(unittest.TestCase):
                 log_ev = await receive(hub, "scout_log")
                 self.assertEqual(log_ev["entry"]["kind"], "delegate")
                 st = await receive(phone, "scout_status")
+                while st.get("pendingDelegations", 0) == 0:
+                    st = await receive(phone, "scout_status")
                 self.assertEqual(st["pendingDelegations"], 1)
                 did = st["delegations"][0]["id"]
                 await phone.send(json.dumps(dict(type="scout_delegation_decision", id=did, decision="approve")))

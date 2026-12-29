@@ -16,11 +16,14 @@ Security guarantees:
 
 from __future__ import annotations
 
+import copy
 import email
 import email.header
 import hashlib
 import imaplib
+import ipaddress
 import json
+import logging
 import re
 import secrets
 import threading
@@ -35,15 +38,74 @@ from typing import Any, Callable
 from core.ssl_utils import get_ssl_context
 from .storage import _atomic_write_json, _read_json
 
+LOG = logging.getLogger(__name__)
 CONNECTOR_TYPES = ("rss", "ics", "imap", "telegram", "discord")
 MAX_CONNECTORS = 25
+_MAX_RSS_BYTES = 1_000_000
+_MAX_ICS_BYTES = 1_500_000
+_XML_DANGEROUS_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_WINDOWS_TZ_TO_IANA: dict[str, str] = {
+    "russian standard time": "Europe/Moscow",
+    "fle standard time": "Europe/Kyiv",
+    "e. europe standard time": "Europe/Chisinau",
+    "belarus standard time": "Europe/Minsk",
+    "central european standard time": "Europe/Berlin",
+    "w. europe standard time": "Europe/Berlin",
+    "romance standard time": "Europe/Paris",
+    "gmt standard time": "Europe/London",
+    "utc": "UTC",
+    "eastern standard time": "America/New_York",
+    "central standard time": "America/Chicago",
+    "mountain standard time": "America/Denver",
+    "pacific standard time": "America/Los_Angeles",
+    "china standard time": "Asia/Shanghai",
+    "tokyo standard time": "Asia/Tokyo",
+    "india standard time": "Asia/Kolkata",
+    "israel standard time": "Asia/Jerusalem",
+    "turkey standard time": "Europe/Istanbul",
+    "west asia standard time": "Asia/Tashkent",
+    "central asia standard time": "Asia/Almaty",
+}
+
+try:
+    import defusedxml.ElementTree as _defused_et  # type: ignore
+except Exception:
+    _defused_et = None
+
+
+def safe_xml_fromstring(raw: bytes) -> ET.Element:
+    """Parse external XML safely against entity-expansion / DTD attacks (works with or without defusedxml)."""
+    if _defused_et is not None:
+        return _defused_et.fromstring(raw)
+    # Reject DTD/ENTITY declarations in ASCII/UTF-8 and UTF-16 encodings before invoking Expat.
+    if _XML_DANGEROUS_RE.search(raw):
+        raise ValueError("DTD/entity declarations are forbidden in external XML")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            decoded_u16 = raw.decode("utf-16")
+            if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", decoded_u16, re.IGNORECASE):
+                raise ValueError("DTD/entity declarations are forbidden in external XML")
+        except UnicodeDecodeError:
+            raise ValueError("Invalid UTF-16 XML payload")
+    parser = ET.XMLParser()
+    expat = getattr(parser, "parser", None)
+    if expat is not None:
+        def _forbid(*_args: Any, **_kwargs: Any) -> None:
+            raise ValueError("DTD/entity declarations are forbidden in external XML")
+        if hasattr(expat, "SetParamEntityParsing"):
+            expat.SetParamEntityParsing(0)
+        expat.StartDoctypeDeclHandler = _forbid
+        expat.EntityDeclHandler = _forbid
+        expat.UnparsedEntityDeclHandler = _forbid
+        expat.ExternalEntityRefHandler = _forbid
+    parser.feed(raw)
+    return parser.close()
 
 
 def _safe_text(value: Any, limit: int = 160) -> str:
+    from .scout_reader import redact_text
     text = " ".join(str(value or "").split())
-    if re.search(r"(?i)парол|секрет|токен|\b(?:token|secret|password|api[_ -]?key|bearer|private key)\b|[A-Za-z0-9_=-]{40,}", text):
-        return "[redacted]"
-    return text[:limit]
+    return redact_text(text, limit=limit)
 
 
 def _decode_mime_header(raw: str) -> str:
@@ -61,17 +123,31 @@ def _decode_mime_header(raw: str) -> str:
     return _safe_text("".join(parts), 180)
 
 
-def _valid_http_url(url: str) -> str:
+def _valid_http_url(url: str, *, require_public: bool = True) -> str:
     clean = str(url or "").strip()
     parsed = urllib.parse.urlparse(clean)
-    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+    if parsed.scheme not in ("https", "http") or not parsed.netloc or not parsed.hostname:
         raise ValueError("URL must start with https:// or http://")
+    if require_public:
+        host = parsed.hostname.strip().lower()
+        if host in ("localhost", "ip6-localhost") or host.endswith(".local"):
+            raise ValueError("Localhost/private URLs are forbidden")
+        try:
+            ip = ipaddress.ip_address(host.strip("[]"))
+            mapped = getattr(ip, "ipv4_mapped", None)
+            if mapped is not None:
+                ip = mapped
+            if not ip.is_global:
+                raise ValueError(f"Non-public IP URL forbidden ({ip})")
+        except ValueError as exc:
+            if "forbidden" in str(exc).lower():
+                raise
     return clean
 
 
 def _parse_feed_bytes(raw: bytes, limit: int = 5) -> list[dict[str, str]]:
     """Parse both RSS 2.0 (<item>) and Atom (<entry>) feeds safely."""
-    root = ET.fromstring(raw)
+    root = safe_xml_fromstring(raw)
     items: list[dict[str, str]] = []
     # RSS 2.0
     rss_items = root.findall(".//item")
@@ -94,20 +170,23 @@ def _parse_feed_bytes(raw: bytes, limit: int = 5) -> list[dict[str, str]]:
     # Atom
     ns = {"a": "http://www.w3.org/2005/Atom"}
     entries = root.findall(".//a:entry", ns) or root.findall(".//{*}entry")
+    skip_rels = {"self", "edit", "hub", "replies", "enclosure"}
     for ent in entries[:limit]:
         title_el = ent.find("a:title", ns)
         if title_el is None:
             title_el = ent.find("{*}title")
+        if title_el is None:
+            title_el = ent.find("title")
         title = ("".join(title_el.itertext()) if title_el is not None else "") or ""
         link = ""
-        link_el = ent.find("a:link", ns)
+        links = ent.findall("a:link", ns) or ent.findall("{*}link") or ent.findall("link")
+        link_el = next((el for el in links if str(el.get("rel") or "alternate").lower() == "alternate"), None)
         if link_el is None:
-            link_el = ent.find("{*}link")
-        link_el = next((el for el in ent.findall("{*}link") if el.get("rel", "alternate") == "alternate"), link_el)
+            link_el = next((el for el in links if str(el.get("rel") or "").lower() not in skip_rels), None)
         if link_el is not None:
             link = str(link_el.attrib.get("href") or (link_el.text or "")).strip()
         pub_el = None
-        for tag in ("a:updated", "{*}updated", "a:published", "{*}published"):
+        for tag in ("a:updated", "{*}updated", "updated", "a:published", "{*}published", "published"):
             cand = ent.find(tag, ns) if tag.startswith("a:") else ent.find(tag)
             if cand is not None:
                 pub_el = cand
@@ -116,7 +195,7 @@ def _parse_feed_bytes(raw: bytes, limit: int = 5) -> list[dict[str, str]]:
         title = title.strip()
         if not title:
             continue
-        identity = (ent.findtext("{*}id") or "").strip() or f"{title}|{link}"
+        identity = (ent.findtext("a:id", namespaces=ns) or ent.findtext("{*}id") or ent.findtext("id") or "").strip() or f"{title}|{link}"
         uid = hashlib.sha1(identity.encode("utf-8", errors="ignore")).hexdigest()[:12]
         items.append({
             "id": uid,
@@ -145,10 +224,13 @@ def _parse_ics_dt(val: str, tzid: str = "") -> datetime | None:
         return None
     tz_obj = timezone.utc
     if tzid and not s.endswith("Z"):
+        clean_tz = tzid.strip('"').strip()
+        mapped_tz = _WINDOWS_TZ_TO_IANA.get(clean_tz.lower(), clean_tz)
         try:
             from zoneinfo import ZoneInfo
-            tz_obj = ZoneInfo(tzid.strip('"'))
+            tz_obj = ZoneInfo(mapped_tz)
         except Exception:
+            LOG.warning("Unknown ICS TZID %r; falling back to UTC", clean_tz)
             tz_obj = timezone.utc
     for fmt in ("%Y%m%dT%H%M%SZ", "%Y%m%dT%H%M%S", "%Y%m%d"):
         try:
@@ -161,33 +243,88 @@ def _parse_ics_dt(val: str, tzid: str = "") -> datetime | None:
     return None
 
 
+def _parse_ics_duration(raw: str) -> timedelta | None:
+    m = re.fullmatch(r"P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", str(raw or "").strip().upper())
+    if not m or not any(m.groups()):
+        return None
+    weeks, days, hours, mins, secs = (int(x or 0) for x in m.groups())
+    return timedelta(weeks=weeks, days=days, hours=hours, minutes=mins, seconds=secs)
+
+
+def _next_rrule_occurrence(dt: datetime, rrule: str, win_start: datetime, win_end: datetime) -> datetime | None:
+    """Resolve simple DAILY/WEEKLY RRULE occurrences inside the window."""
+    parts = dict(kv.split("=", 1) for kv in rrule.upper().split(";") if "=" in kv)
+    freq = parts.get("FREQ", "")
+    try:
+        interval = max(1, int(parts.get("INTERVAL", "1")))
+    except ValueError:
+        interval = 1
+    step = timedelta(days=interval) if freq == "DAILY" else (timedelta(weeks=interval) if freq == "WEEKLY" else None)
+    if step is None:
+        return None
+    until_dt = _parse_ics_dt(parts["UNTIL"]) if parts.get("UNTIL") else None
+    cur = dt
+    if cur < win_start:
+        delta_s = (win_start - cur).total_seconds()
+        jumps = int(delta_s // step.total_seconds())
+        cur = cur + step * jumps
+    for _ in range(4):
+        if until_dt and cur > until_dt:
+            return None
+        if win_start <= cur <= win_end:
+            return cur
+        if cur > win_end:
+            return None
+        cur += step
+    return None
+
+
 def _parse_ics_upcoming(raw_text: str, *, hours: int = 48, limit: int = 8) -> list[dict[str, str]]:
-    """Lightweight read-only parser for upcoming VEVENT items (skips nested VALARM)."""
+    """Lightweight read-only parser for upcoming/in-progress VEVENT items (skips nested VALARM)."""
     unfolded = re.sub(r"\r?\n[ \t]", "", raw_text)
-    now = datetime.now(timezone.utc) - timedelta(hours=1)
-    cutoff = datetime.now(timezone.utc) + timedelta(hours=hours)
+    now_ref = datetime.now(timezone.utc)
+    win_start = now_ref - timedelta(hours=1)
+    cutoff = now_ref + timedelta(hours=hours)
     events: list[tuple[datetime, dict[str, str]]] = []
     in_ev = False
     in_alarm = False
     cur: dict[str, str] = {}
     dt_tz = ""
-    for line in unfolded.splitlines():
-        if line.upper() == "BEGIN:VEVENT":
+    end_tz = ""
+    for raw_line in unfolded.splitlines():
+        line = raw_line.strip()
+        upper = line.upper()
+        if upper == "BEGIN:VEVENT":
             in_ev = True
             in_alarm = False
             cur = {}
             dt_tz = ""
-        elif line.upper() == "BEGIN:VALARM" and in_ev:
+            end_tz = ""
+        elif upper == "BEGIN:VALARM" and in_ev:
             in_alarm = True
-        elif line.upper() == "END:VALARM" and in_ev:
+        elif upper == "END:VALARM" and in_ev:
             in_alarm = False
-        elif line.upper() == "END:VEVENT" and in_ev:
+        elif upper == "END:VEVENT" and in_ev:
             in_ev = False
             in_alarm = False
             dt = _parse_ics_dt(cur.get("DTSTART", ""), tzid=dt_tz)
             summary = _safe_text(cur.get("SUMMARY", ""), 140)
-            if cur.get("STATUS", "").upper() != "CANCELLED" and dt and summary and now <= dt <= cutoff:
-                uid = hashlib.sha1(f"{summary}|{dt.isoformat()}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+            if cur.get("STATUS", "").upper() == "CANCELLED" or not dt or not summary:
+                continue
+            dt_end = _parse_ics_dt(cur.get("DTEND", ""), tzid=end_tz) if cur.get("DTEND") else None
+            if dt_end is None and cur.get("DURATION"):
+                dur = _parse_ics_duration(cur["DURATION"])
+                if dur is not None:
+                    dt_end = dt + dur
+            if dt < win_start and cur.get("RRULE"):
+                occ = _next_rrule_occurrence(dt, cur["RRULE"], win_start, cutoff)
+                if occ is not None:
+                    dt = occ
+            in_progress = bool(dt_end is not None and dt < now_ref <= dt_end)
+            if (win_start <= dt <= cutoff) or in_progress:
+                raw_uid = cur.get("UID", "").strip()
+                identity = f"{raw_uid}|{dt.isoformat()}" if raw_uid else f"{summary}|{dt.isoformat()}"
+                uid = hashlib.sha1(identity.encode("utf-8", errors="ignore")).hexdigest()[:12]
                 events.append((dt, {
                     "id": uid,
                     "title": summary,
@@ -201,36 +338,71 @@ def _parse_ics_upcoming(raw_text: str, *, hours: int = 48, limit: int = 8) -> li
                 m_tz = re.search(r"(?:^|;)TZID=([^;:]+)", key, re.I)
                 dt_tz = m_tz.group(1) if m_tz else ""
                 cur[base_key] = val.strip()
+            elif base_key == "DTEND":
+                m_tz = re.search(r"(?:^|;)TZID=([^;:]+)", key, re.I)
+                end_tz = m_tz.group(1) if m_tz else ""
+                cur[base_key] = val.strip()
+            elif base_key in ("DURATION", "RRULE", "UID"):
+                cur[base_key] = val.strip()
             elif base_key in ("SUMMARY", "LOCATION", "STATUS"):
-                cur[base_key] = re.sub(r"\\([\\,;nN])", lambda m: "\n" if m[1].lower()=="n" else m[1], val.strip())
+                cur[base_key] = re.sub(r"\\([\\,;nN])", lambda m: "\n" if m[1].lower() == "n" else m[1], val.strip())
     events.sort(key=lambda pair: pair[0])
     return [ev for _, ev in events[:limit]]
 
 
+def _open_public_url(url: str, opener: Callable[..., Any], *, timeout: int = 10) -> Any:
+    """Validate public target and redirect hops on real network fetches (preserve injected test openers)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.5"})
+    if opener is urllib.request.urlopen:
+        from .scout_reader import open_public_url
+        return open_public_url(req, timeout=timeout, max_hops=5)
+    return opener(req, timeout=timeout, context=get_ssl_context())
+
+
+def _read_bounded_exact(res: Any, limit: int) -> bytes:
+    raw = res.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"Feed response exceeded {limit} bytes (truncated)")
+    return raw
+
+
 def _fetch_rss(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str, str]]:
     url = _valid_http_url(cfg.get("url", ""))
-    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.4"})
-    with opener(req, timeout=10, context=get_ssl_context()) as res:
-        raw = res.read(1_000_000)
+    with _open_public_url(url, opener, timeout=10) as res:
+        raw = _read_bounded_exact(res, _MAX_RSS_BYTES)
     return _parse_feed_bytes(raw, limit=5)
 
 
 def _fetch_ics(cfg: dict[str, Any], opener: Callable[..., Any]) -> list[dict[str, str]]:
     url = _valid_http_url(cfg.get("url", ""))
-    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.4"})
-    with opener(req, timeout=10, context=get_ssl_context()) as res:
-        raw = res.read(1_500_000).decode("utf-8", errors="replace")
+    with _open_public_url(url, opener, timeout=10) as res:
+        raw = _read_bounded_exact(res, _MAX_ICS_BYTES).decode("utf-8", errors="replace")
     return _parse_ics_upcoming(raw, hours=48, limit=8)
 
 
-def _fetch_imap_headers(cfg: dict[str, Any], imap_cls: Any = None) -> list[dict[str, str]]:
+def _validate_imap_cfg(cfg: dict[str, Any]) -> tuple[str, int, str, str, str]:
     host = str(cfg.get("host") or "").strip()
-    port = int(cfg.get("port") or 993)
     username = str(cfg.get("username") or "").strip()
     password = str(cfg.get("password") or "")
     mailbox = str(cfg.get("mailbox") or "INBOX").strip() or "INBOX"
     if not host or not username or not password:
         raise ValueError("IMAP host, username, and password are required")
+    for label, val in (("host", host), ("username", username), ("mailbox", mailbox)):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+            raise ValueError(f"Invalid control character in IMAP {label}")
+    port = int(cfg.get("port") or 993)
+    if not (1 <= port <= 65535):
+        raise ValueError("IMAP port must be between 1 and 65535")
+    return host, port, username, password, mailbox
+
+
+def _imap_quote_mailbox(name: str) -> str:
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _fetch_imap_headers(cfg: dict[str, Any], imap_cls: Any = None) -> list[dict[str, str]]:
+    host, port, username, password, mailbox = _validate_imap_cfg(cfg)
     cls = imap_cls or imaplib.IMAP4_SSL
     if imap_cls is None:
         conn = cls(host, port, ssl_context=get_ssl_context(), timeout=15)
@@ -238,7 +410,8 @@ def _fetch_imap_headers(cfg: dict[str, Any], imap_cls: Any = None) -> list[dict[
         conn = cls(host, port, ssl_context=get_ssl_context())
     try:
         conn.login(username, password)
-        sel_typ, _ = conn.select(mailbox, readonly=True)
+        sel_target = mailbox if (imap_cls is not None and re.fullmatch(r"[A-Za-z0-9_.-]+", mailbox)) else _imap_quote_mailbox(mailbox)
+        sel_typ, _ = conn.select(sel_target, readonly=True)
         if sel_typ != "OK":
             raise RuntimeError(f"IMAP select failed for {mailbox}")
         typ, data = conn.search(None, "UNSEEN")
@@ -294,7 +467,7 @@ def _push_discord(cfg: dict[str, Any], text: str, opener: Callable[..., Any]) ->
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.4"},
+        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.5"},
         method="POST",
     )
     with opener(req, timeout=10, context=get_ssl_context()) as res:
@@ -361,10 +534,11 @@ class ConnectorStore:
         if ct in ("rss", "ics"):
             clean_cfg["url"] = _valid_http_url(clean_cfg.get("url", ""))
         elif ct == "imap":
-            if not clean_cfg.get("host") or not clean_cfg.get("username") or not clean_cfg.get("password"):
-                raise ValueError("IMAP host, username, and password are required")
-            clean_cfg["port"] = int(clean_cfg.get("port") or 993)
-            clean_cfg["mailbox"] = str(clean_cfg.get("mailbox") or "INBOX").strip() or "INBOX"
+            host, port, username, _password, mailbox = _validate_imap_cfg(clean_cfg)
+            clean_cfg["host"] = host
+            clean_cfg["port"] = port
+            clean_cfg["username"] = username
+            clean_cfg["mailbox"] = mailbox
         elif ct == "telegram":
             if not clean_cfg.get("botToken") or not clean_cfg.get("chatId"):
                 raise ValueError("Telegram botToken and chatId are required")
@@ -417,8 +591,9 @@ class ConnectorStore:
         """Poll all enabled read-only connectors (RSS/Atom, ICS, IMAP headers)."""
         opener = urlopen_fn or urllib.request.urlopen
         with self._lock:
-            targets = [dict(r) for r in self.items if r.get("enabled") and r.get("type") in ("rss", "ics", "imap")]
+            targets = [copy.deepcopy(r) for r in self.items if r.get("enabled") and r.get("type") in ("rss", "ics", "imap")]
         digest: list[dict[str, Any]] = []
+        updates: list[tuple[str, str, list[dict[str, str]]]] = []
         for rec in targets:
             ct = rec["type"]
             cid = rec["id"]
@@ -437,17 +612,7 @@ class ConnectorStore:
                 rows = []
                 new_rows = []
                 status = f"error:{type(exc).__name__}"
-            with self._lock:
-                for orig in self.items:
-                    if orig.get("id") == cid:
-                        orig["lastCheck"] = int(time.time())
-                        orig["lastStatus"] = status
-                        if status == "ok" and new_rows:
-                            cur_seen = set(orig.get("lastSeenIds") or [])
-                            new_rows = [x for x in new_rows if x.get("id") not in cur_seen]
-                            if new_rows:
-                                orig["lastSeenIds"] = (list(orig.get("lastSeenIds") or []) + [x["id"] for x in new_rows])[-80:]
-                self._save()
+            updates.append((cid, status, new_rows))
             digest.append({
                 "id": cid,
                 "type": ct,
@@ -456,6 +621,28 @@ class ConnectorStore:
                 "newCount": len(new_rows),
                 "items": new_rows or rows[:5],
             })
+        if updates:
+            mutated = False
+            now_ts = int(time.time())
+            with self._lock:
+                by_id = {orig.get("id"): orig for orig in self.items}
+                for idx, (cid, status, new_rows) in enumerate(updates):
+                    orig = by_id.get(cid)
+                    if orig is None:
+                        continue
+                    orig["lastCheck"] = now_ts
+                    orig["lastStatus"] = status
+                    if status == "ok" and new_rows:
+                        cur_list = list(orig.get("lastSeenIds") or [])
+                        cur_seen = set(cur_list)
+                        fresh = [x for x in new_rows if x.get("id") not in cur_seen]
+                        if fresh:
+                            orig["lastSeenIds"] = (cur_list + [x["id"] for x in fresh])[-80:]
+                            digest[idx]["newCount"] = len(fresh)
+                            digest[idx]["items"] = fresh
+                    mutated = True
+                if mutated:
+                    self._save()
         return digest
 
     def broadcast_push(
@@ -469,7 +656,7 @@ class ConnectorStore:
         opener = urlopen_fn or urllib.request.urlopen
         allowed = {t.lower() for t in types} if types is not None else {"telegram", "discord"}
         with self._lock:
-            targets = [dict(r) for r in self.items if r.get("enabled") and r.get("type") in allowed and r.get("type") in ("telegram", "discord")]
+            targets = [copy.deepcopy(r) for r in self.items if r.get("enabled") and r.get("type") in allowed and r.get("type") in ("telegram", "discord")]
         results: list[dict[str, str]] = []
         for rec in targets:
             cid = rec["id"]
@@ -482,11 +669,19 @@ class ConnectorStore:
                 st = "ok"
             except Exception as exc:
                 st = f"error:{type(exc).__name__}"
-            with self._lock:
-                for orig in self.items:
-                    if orig.get("id") == cid:
-                        orig["lastCheck"] = int(time.time())
-                        orig["lastStatus"] = st
-                self._save()
             results.append({"id": cid, "type": ct, "status": st})
+        if results:
+            mutated = False
+            now_ts = int(time.time())
+            with self._lock:
+                by_id = {orig.get("id"): orig for orig in self.items}
+                for item in results:
+                    orig = by_id.get(item["id"])
+                    if orig is None:
+                        continue
+                    orig["lastCheck"] = now_ts
+                    orig["lastStatus"] = item["status"]
+                    mutated = True
+                if mutated:
+                    self._save()
         return results

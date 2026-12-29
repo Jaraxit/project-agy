@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import logging
 import re
 import time
 import wave
@@ -24,10 +25,38 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from .agy_runner import AgyJob, clean_text_for_speech
 from .storage import BridgeStorage, make_id
 
+LOG = logging.getLogger(__name__)
+MAX_PENDING_UTTERANCES = 16
+
+
+def normalize_tts_meta(raw_meta: Any, default_provider: str = "local_piper") -> tuple[str, str]:
+    """Normalize VoiceEngine synthesize_wav_bytes metadata into ``(mime_type, provider_name)``."""
+    meta = str(raw_meta or "")
+    if meta and "/" in meta:
+        return meta, default_provider
+    return "audio/wav", (meta or default_provider)
+
+
+def _format_call_chain(actor: str, *, parent: Optional[str] = None, silent: bool = False) -> str:
+    try:
+        from core.identity import format_chain_label
+        return format_chain_label(actor, parent=parent, silent=silent)
+    except Exception:
+        lbl = f"{parent.upper()} → {actor.upper()}" if parent else ("AGYQUICKTASK" if (actor == "nevada" and silent) else actor.upper())
+        if silent and "ТИХО" not in lbl and lbl != "AGYQUICKTASK":
+            lbl = f"{lbl} (ТИХО)"
+        return lbl
+
+
 # Fixed Cyrillic-safe boundaries (JS \b only matches ASCII \w!)
 CANCEL_RE = re.compile(
     r"(?<![А-Яа-яЁёA-Za-z0-9])"
-    r"(стоп|отмен[аиу]?|хватит|прекрати|стой|сбрось\s+задачу|не\s+надо|забудь)"
+    r"(?:"
+    r"стоп|отмен[аиу]?|прекрати|сбрось\s+задачу"
+    r"|хватит(?!\s+(?:ли|мне|нам|тебе|его|е[её]|их|этого|времени|места|денег|памяти|ресурсов|сил)\b)"
+    r"|стой(?=\s*(?:$|[.!?,…;:]|\s+(?:погоди|подожди|остановись|стоп|хватит)))"
+    r"|(?:^|[.!?,;:]\s*|(?:ну|ой|вс[её]|ладно|пожалуйста)\s+)(?:не\s+надо|забудь)(?!\s+ли\b)(?=\s*(?:$|[.!?,…;:]|\s+(?:это|об\s+этом|про\s+это|задачу|вс[её])))"
+    r")"
     r"(?![А-Яа-яЁёA-Za-z0-9])",
     re.IGNORECASE,
 )
@@ -89,17 +118,21 @@ class ActiveCall:
     parent: Optional[str] = None
     silent: bool = False
     target: str = "antigravity"
+    chain_label: Optional[str] = None
     started_at: int = field(default_factory=_now_ms)
     answered_at: Optional[int] = None
     transcript: List[Dict[str, Any]] = field(default_factory=list)
     ring_task: Optional["asyncio.Task[None]"] = None
     progress_task: Optional["asyncio.Task[None]"] = None
     hangup_task: Optional["asyncio.Task[None]"] = None
+    hangup_utterance_id: Optional[str] = None
     last_status_label: str = ""
     current_job: Optional[AgyJob] = None
+    busy_turn: bool = False
     wait_future: Optional["asyncio.Future[Dict[str, Any]]"] = None
     target_client_id: Optional[str] = None
     pending_utterances: Dict[str, "asyncio.Event"] = field(default_factory=dict)
+    interrupted_utterances: set[str] = field(default_factory=set)
 
     def to_presence(self) -> Dict[str, Any]:
         return {
@@ -128,7 +161,6 @@ class CallManager:
         synthesize_fn: Callable[[str], Awaitable[tuple[bytes, str]]],
         on_presence_changed: Callable[[], Awaitable[None]],
         record_message_fn: Callable[..., Dict[str, Any]],
-        run_bg_task_fn: Optional[Callable[[Dict[str, Any]], Awaitable[str]]] = None,
         send_to_client: Optional[Callable[[str, Dict[str, Any]], Awaitable[bool]]] = None,
     ) -> None:
         self.storage = storage
@@ -138,17 +170,37 @@ class CallManager:
         self.synthesize_fn = synthesize_fn
         self.on_presence_changed = on_presence_changed
         self.record_message = record_message_fn
-        self.run_bg_task_fn = run_bg_task_fn
         self.send_to_client = send_to_client
 
         self.active_call: Optional[ActiveCall] = None
         self.pending_ask: Optional[PendingAsk] = None
         self._scheduled_handles: Dict[str, "asyncio.Task[None]"] = {}
+        self._bg_tasks: set["asyncio.Task[Any]"] = set()
+        self._replay_lock = asyncio.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stopped = False
+
+    def _track_task(self, coro: Awaitable[Any], *, name: str = "call-mgr") -> "asyncio.Task[Any]":
+        task = asyncio.create_task(coro, name=name)  # type: ignore[arg-type]
+        self._bg_tasks.add(task)
+
+        def _done(t: "asyncio.Task[Any]") -> None:
+            self._bg_tasks.discard(t)
+            if not t.cancelled():
+                exc = t.exception()
+                if exc is not None:
+                    LOG.warning("Background task %s failed: %s", name, exc)
+
+        task.add_done_callback(_done)
+        return task
 
     def restore_persistent_schedules(self) -> int:
         """Re-arm any scheduled calls that survived a process restart."""
         self._stopped = False
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         restored = 0
         now = time.time()
         for rec in self.storage.list_scheduled_calls():
@@ -156,8 +208,7 @@ class CallManager:
             due_at = float(rec.get("dueAt", 0))
             if not sid or rec.get("status") in ("completed", "cancelled"):
                 continue
-            delay = max(1.0, due_at - now)
-            self._spawn_schedule_task(sid, delay, rec)
+            self._spawn_schedule_task(sid, max(1.0, due_at - now), rec)
             restored += 1
         return restored
 
@@ -166,6 +217,9 @@ class CallManager:
         for task in list(self._scheduled_handles.values()):
             task.cancel()
         self._scheduled_handles.clear()
+        for task in list(self._bg_tasks):
+            task.cancel()
+        self._bg_tasks.clear()
         if self.active_call is not None:
             await self.finalize_active_call("server_shutdown", "Сервер остановлен", abort_job=True)
         if self.pending_ask is not None:
@@ -215,7 +269,7 @@ class CallManager:
                 self.pending_ask = None
                 if not fut.done():
                     fut.set_result({"answered": False, "reason": "timeout"})
-                asyncio.create_task(self.on_presence_changed())
+                self._track_task(self.on_presence_changed(), name="ask-timeout-presence")
 
         timer = loop.call_later(clamped, _on_timeout)
         self.pending_ask = PendingAsk(
@@ -275,6 +329,8 @@ class CallManager:
         for ev in call.pending_utterances.values():
             ev.set()
         call.pending_utterances.clear()
+        call.interrupted_utterances.clear()
+        call.hangup_utterance_id = None
 
         if abort_job and call.current_job is not None:
             try:
@@ -283,7 +339,6 @@ class CallManager:
                 pass
             call.current_job = None
 
-        prev_state = call.state
         call.state = "ended"
         await self.broadcast_all(
             {
@@ -306,7 +361,6 @@ class CallManager:
             "endedAt": _now_ms(),
             "transcript": call.transcript,
         }
-        _ = prev_state
         self.storage.add_call_summary(entry)
         await self.broadcast_all({"type": "call_history_updated", "call": entry})
         await self.on_presence_changed()
@@ -321,6 +375,8 @@ class CallManager:
                     "transcript": call.transcript,
                 }
             )
+        if not self._stopped and status != "replaced" and self.get_phones():
+            self._track_task(self.replay_queued_calls_if_ready(), name="replay-after-finalize")
 
     def start_progress_ticker(self, call: ActiveCall, status_fn: Callable[[], str], interval_s: float = 8.0) -> None:
         """Emit soft ``call_status`` updates while a task runs — NEVER kills Android mic!"""
@@ -358,11 +414,16 @@ class CallManager:
         if call is None or (call_id and call.call_id != call_id):
             return False
         if utterance_id and utterance_id in call.pending_utterances:
-            call.pending_utterances[utterance_id].set()
+            ev = call.pending_utterances[utterance_id]
+            ev.set()
+            if call.hangup_utterance_id != utterance_id:
+                call.pending_utterances.pop(utterance_id, None)
             return True
         if not utterance_id and call.pending_utterances:
-            for ev in call.pending_utterances.values():
+            for uid, ev in list(call.pending_utterances.items()):
                 ev.set()
+                if call.hangup_utterance_id != uid:
+                    call.pending_utterances.pop(uid, None)
             return True
         return False
 
@@ -370,9 +431,16 @@ class CallManager:
         call = self.active_call
         if call is None or (call_id and call.call_id != call_id):
             return False
+        # Cancel any scheduled graceful hangup so barge-in during goodbye does not hang up prematurely.
+        if call.hangup_task is not None and not call.hangup_task.done():
+            call.hangup_task.cancel()
+        call.hangup_task = None
+        call.hangup_utterance_id = None
         hit = False
-        for ev in list(call.pending_utterances.values()):
+        for uid, ev in list(call.pending_utterances.items()):
+            call.interrupted_utterances.add(uid)
             ev.set()
+            call.pending_utterances.pop(uid, None)
             hit = True
         return hit
 
@@ -412,13 +480,8 @@ class CallManager:
         try:
             raw_wav, raw_meta = await self.synthesize_fn(spoken_text)
             wav_bytes = raw_wav or b""
-            # VoiceEngine.synthesize_wav_bytes returns (wav_bytes, provider_used);
-            # always report actual audio MIME type ("audio/wav"), never provider name!
-            if raw_meta and "/" in str(raw_meta):
-                mime = str(raw_meta)
-            else:
-                tts_provider = str(raw_meta or "")
-                mime = "audio/wav"
+            # Always report actual audio MIME type ("audio/wav"), never provider name!
+            mime, tts_provider = normalize_tts_meta(raw_meta, default_provider="local_piper")
         except Exception:
             wav_bytes = b""
 
@@ -427,6 +490,11 @@ class CallManager:
 
         utterance_id = make_id("utt")
         done_event = asyncio.Event()
+        while len(call.pending_utterances) >= MAX_PENDING_UTTERANCES:
+            old_uid = next(iter(call.pending_utterances))
+            old_ev = call.pending_utterances.pop(old_uid, None)
+            if old_ev is not None:
+                old_ev.set()
         call.pending_utterances[utterance_id] = done_event
         duration_s = compute_wav_duration_s(wav_bytes, default_text=spoken_text)
         b64 = base64.b64encode(wav_bytes).decode("ascii") if wav_bytes else None
@@ -449,14 +517,18 @@ class CallManager:
         }
         if chain_label:
             payload["chain_label"] = chain_label
-        # For user-initiated dashboard Web Calls, send audio ONLY to that dashboard client (do not hijack phones!).
-        sent_to_dash = False
+        # Route strictly to target_client_id first (dashboard Web Call or specific phone);
+        # never hijack unrelated phones when target client is reachable.
+        sent_to_target = False
         if call.target_client_id and self.send_to_client is not None:
-            phone_ids = {str(p.get("id")) for p in self.get_phones()}
-            if call.target_client_id not in phone_ids:
-                await self.send_to_client(call.target_client_id, payload)
-                sent_to_dash = (call.direction == "user_to_agent")
-        if not sent_to_dash:
+            sent_to_target = bool(await self.send_to_client(call.target_client_id, payload))
+            if not sent_to_target and call.direction == "user_to_agent":
+                phone_ids = {str(p.get("id")) for p in self.get_phones()}
+                if call.target_client_id not in phone_ids:
+                    LOG.warning("Dashboard Web Call client %s disconnected; dropping call audio", call.target_client_id)
+                    call.pending_utterances.pop(utterance_id, None)
+                    return None
+        if not sent_to_target:
             await self.broadcast_phones(payload)
 
         if end_after_audio and self.active_call is not None and self.active_call.call_id == call.call_id:
@@ -475,6 +547,7 @@ class CallManager:
         """Wait for exact ``call_audio_done`` ack OR WAV duration + 1.5s margin (max 30s)."""
         if call.hangup_task is not None and not call.hangup_task.done():
             call.hangup_task.cancel()
+        call.hangup_utterance_id = utterance_id
 
         async def _wait_and_end() -> None:
             wait_cap = min(max(duration_s + 1.5, 2.0), 30.0)
@@ -483,17 +556,24 @@ class CallManager:
                 if ev is not None:
                     try:
                         await asyncio.wait_for(ev.wait(), timeout=wait_cap)
+                        if utterance_id in call.interrupted_utterances:
+                            return
                         await asyncio.sleep(0.35)
                     except asyncio.TimeoutError:
                         pass
                 else:
                     await asyncio.sleep(wait_cap)
+                if utterance_id in call.interrupted_utterances:
+                    return
                 if self.active_call is not None and self.active_call.call_id == call.call_id:
                     await self.finalize_active_call(status, reason)
             except asyncio.CancelledError:
                 pass
             finally:
                 call.pending_utterances.pop(utterance_id, None)
+                call.interrupted_utterances.discard(utterance_id)
+                if call.hangup_utterance_id == utterance_id:
+                    call.hangup_utterance_id = None
 
         call.hangup_task = asyncio.create_task(_wait_and_end())
 
@@ -629,6 +709,7 @@ class CallManager:
             parent=parent,
             silent=bool(silent),
             target=target,
+            chain_label=chain_label or _format_call_chain(actor, parent=parent, silent=bool(silent)),
             wait_future=wait_fut,
         )
         self.active_call = call
@@ -680,7 +761,19 @@ class CallManager:
                 "actor": actor,
             }
 
-        outcome = await wait_fut
+        wait_cap_s = max(ring_s + 45.0, 120.0)
+        try:
+            outcome = await asyncio.wait_for(wait_fut, timeout=wait_cap_s)
+        except asyncio.TimeoutError:
+            if self.active_call is not None and self.active_call.call_id == cid:
+                await self.finalize_active_call("timeout", "Таймаут ожидания ответа", abort_job=True)
+            return {
+                "ok": False,
+                "status": "timeout",
+                "callId": cid,
+                "actor": actor,
+                "message": "Истёк таймаут ожидания ответа пользователя.",
+            }
         return {
             "ok": outcome.get("status") in ("answered", "completed"),
             "actor": actor,
@@ -697,7 +790,7 @@ class CallManager:
         call.state = "active"
         call.answered_at = _now_ms()
         call.target_client_id = client_id
-        self.storage.ack_pending([call.call_id])
+        self.storage.ack_pending([call.call_id], match_call_id=True)
 
         await self.broadcast_all(
             {
@@ -735,12 +828,12 @@ class CallManager:
         call = self.active_call
         if call is None or (call_id and call.call_id != call_id):
             return False
-        self.storage.ack_pending([call.call_id])
+        self.storage.ack_pending([call.call_id], match_call_id=True)
         missed = call.opening_message or call.reason
         actor = call.actor
         parent = call.parent
         silent = call.silent
-        chain_label = f"{parent.upper()} → {actor.upper()}" if parent else actor.upper()
+        chain_label = call.chain_label or _format_call_chain(actor, parent=parent, silent=silent)
         await self.finalize_active_call("declined", "Звонок отклонён пользователем")
         if missed:
             self.record_message(
@@ -758,31 +851,35 @@ class CallManager:
     # -------- Offline Queue Replay --------
 
     async def replay_queued_calls_if_ready(self) -> Optional[Dict[str, Any]]:
-        if self.active_call is not None or not self.get_phones():
+        async with self._replay_lock:
+            if self._stopped or self.active_call is not None or not self.get_phones():
+                return None
+            queued = self.storage.get_pending(only_type="incoming_call", max_age_s=3600.0)
+            if not queued:
+                return None
+            for item in queued:
+                res = await self.start_agent_call(
+                    reason=item.get("reason", "Пропущенный запрос"),
+                    opening_message=item.get("openingMessage", ""),
+                    wait_for_answer=False,
+                    continue_conversation=bool(item.get("continueConversation", True)),
+                    ring_timeout_seconds=float(item.get("ringTimeoutSeconds", 45.0)),
+                    queue_if_offline=False,
+                    actor=item.get("actor", "antigravity"),
+                    parent=item.get("parent"),
+                    silent=bool(item.get("silent", False)),
+                    target=item.get("target", "antigravity"),
+                    chain_label=item.get("chain_label"),
+                )
+                if isinstance(res, dict) and (
+                    res.get("ok") or res.get("status") in ("ringing", "answered", "completed")
+                ):
+                    self.storage.ack_pending([item["id"], item.get("callId", "")], match_call_id=True)
+                    await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
+                    return res
+                if isinstance(res, dict) and res.get("status") == "line_busy":
+                    return res
             return None
-        queued = self.storage.get_pending(only_type="incoming_call", max_age_s=3600.0)
-        if not queued:
-            return None
-        item = queued[0]
-        res = await self.start_agent_call(
-            reason=item.get("reason", "Пропущенный запрос"),
-            opening_message=item.get("openingMessage", ""),
-            wait_for_answer=False,
-            continue_conversation=bool(item.get("continueConversation", True)),
-            ring_timeout_seconds=float(item.get("ringTimeoutSeconds", 45.0)),
-            queue_if_offline=False,
-            actor=item.get("actor", "antigravity"),
-            parent=item.get("parent"),
-            silent=bool(item.get("silent", False)),
-            target=item.get("target", "antigravity"),
-            chain_label=item.get("chain_label"),
-        )
-        if isinstance(res, dict) and (
-            res.get("ok") or res.get("status") in ("ringing", "answered", "completed")
-        ):
-            self.storage.ack_pending([item["id"], item.get("callId", "")])
-            await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
-        return res
 
     # -------- Persistent Scheduled Calls --------
 
@@ -810,13 +907,29 @@ class CallManager:
             "status": "scheduled",
         }
         self.storage.upsert_scheduled_call(rec)
-        self._spawn_schedule_task(sid, delay, rec)
+        try:
+            running_loop = asyncio.get_running_loop()
+            self._loop = running_loop
+            self._spawn_schedule_task(sid, delay, rec)
+        except RuntimeError:
+            loop = self._loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._spawn_schedule_task, sid, delay, rec)
+            else:
+                LOG.warning("No running loop to arm schedule %s; persisted for restore", sid)
         return sid
 
     def _spawn_schedule_task(self, sid: str, delay: float, rec: Dict[str, Any]) -> None:
+        due_at = float(rec.get("dueAt") or (time.time() + delay))
+
         async def _run() -> None:
             try:
-                await asyncio.sleep(delay)
+                # Poll wall clock in bounded slices so PC sleep/hibernate does not drift past dueAt.
+                while not self._stopped:
+                    remaining = due_at - time.time()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(remaining, 15.0))
                 retries = 40
                 while not self._stopped and self.active_call is not None and retries > 0:
                     await asyncio.sleep(3.0)

@@ -17,6 +17,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 import io
+import logging
 import threading
 import time
 from typing import Literal
@@ -34,14 +35,17 @@ from ._win32 import (
     ensure_dpi_aware,
     gdi32,
     get_cursor_pos,
+    get_extended_window_rect,
     get_primary_screen_size,
     get_virtual_screen_rect,
     get_window_exclude_from_capture,
-    get_window_rect,
     get_window_text,
     set_window_exclude_from_capture,
     user32,
 )
+
+_log = logging.getLogger("project_agy.agydive.capture")
+_last_dxgi_log_ts = 0.0
 
 __all__ = [
     "CaptureFrame",
@@ -113,6 +117,39 @@ _D3D11_MAP_READ = 1
 
 _DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
 _DXGI_ERROR_ACCESS_LOST = 0x887A0026
+_DXGI_ERROR_NOT_FOUND = 0x887A0002
+_DXGI_MODE_ROTATION_IDENTITY = 1
+_MONITOR_DEFAULTTONEAREST = 2
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+
+
+def _get_monitor_rect_at(x: int, y: int) -> tuple[int, int, int, int]:
+    pt = wintypes.POINT(int(x), int(y))
+    mon = user32.MonitorFromPoint(pt, _MONITOR_DEFAULTTONEAREST)
+    info = _MONITORINFO()
+    info.cbSize = ctypes.sizeof(_MONITORINFO)
+    if mon and user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+        r = info.rcMonitor
+        w = int(r.right - r.left)
+        h = int(r.bottom - r.top)
+        if w > 0 and h > 0:
+            return int(r.left), int(r.top), w, h
+    sw, sh = get_primary_screen_size()
+    return 0, 0, sw, sh
 
 _IID_IDXGIDevice = GUID.from_str("54ec77fa-1377-44e6-8c32-88fd5f44c84c")
 _IID_IDXGIOutput1 = GUID.from_str("00cddea8-939b-4b83-a340-a685226666cc")
@@ -234,40 +271,35 @@ class CaptureFrame:
         return max(0, min(1000, int(round(nx)))), max(0, min(1000, int(round(ny))))
 
 
+def _pack_dhash_64(diff_bool: np.ndarray) -> int:
+    return int.from_bytes(np.packbits(diff_bool.astype(np.uint8, copy=False)).tobytes(), "big")
+
+
 def compute_frame_signature(
     bgra: np.ndarray, thumb_w: int = 64, thumb_h: int = 36
 ) -> tuple[np.ndarray, int]:
     """Compute a tiny grayscale thumbnail array and 64-bit dHash directly from BGRA pixels.
 
-    Uses fast integer strided sampling (< 0.2 ms even on 2560x1440 frames!).
+    Uses full-extent linspace sampling so edges are never cropped on odd resolutions.
     """
     h, w = bgra.shape[:2]
-    sy = max(1, h // thumb_h)
-    sx = max(1, w // thumb_w)
-    sub = bgra[::sy, ::sx, :3]
-    # Fast luma approximation from BGR: (B + 2*G + R) >> 2 (stays in uint16 to avoid overflow)
-    gray = (
-        sub[:, :, 0].astype(np.uint16)
-        + (sub[:, :, 1].astype(np.uint16) << 1)
-        + sub[:, :, 2].astype(np.uint16)
-    ) >> 2
-    gray_u8 = gray[:thumb_h, :thumb_w].astype(np.uint8)
+    ys = np.linspace(0, max(0, h - 1), thumb_h, dtype=np.intp)
+    xs = np.linspace(0, max(0, w - 1), thumb_w, dtype=np.intp)
+    sub = bgra[ys][:, xs, :3]
+    # Single uint16 accumulator for luma: (B + 2*G + R) >> 2
+    gray = sub[:, :, 1].astype(np.uint16)
+    gray <<= 1
+    gray += sub[:, :, 0]
+    gray += sub[:, :, 2]
+    gray >>= 2
+    gray_u8 = gray.astype(np.uint8)
 
-    # 9x8 grid for 64-bit horizontal difference hash
-    gy = max(1, gray_u8.shape[0] // 8)
-    gx = max(1, gray_u8.shape[1] // 9)
-    small = gray_u8[::gy, ::gx]
-    if small.shape[0] < 8 or small.shape[1] < 9:
-        # Tiny crop fallback via PIL
-        pil_g = Image.fromarray(gray_u8).resize((9, 8), Image.Resampling.BILINEAR)
-        small = np.asarray(pil_g, dtype=np.uint8)
-    else:
-        small = small[:8, :9]
+    # 9x8 grid spanning the full thumbnail for 64-bit horizontal difference hash
+    gys = np.linspace(0, max(0, gray_u8.shape[0] - 1), 8, dtype=np.intp)
+    gxs = np.linspace(0, max(0, gray_u8.shape[1] - 1), 9, dtype=np.intp)
+    small = gray_u8[gys][:, gxs]
     diff = (small[:, 1:] > small[:, :-1]).ravel()
-    dhash = 0
-    for bit in diff:
-        dhash = (dhash << 1) | int(bit)
-    return gray_u8, dhash
+    return gray_u8, _pack_dhash_64(diff)
 
 
 def compute_dhash(image_or_bgra: np.ndarray | Image.Image) -> int:
@@ -275,10 +307,7 @@ def compute_dhash(image_or_bgra: np.ndarray | Image.Image) -> int:
     if isinstance(image_or_bgra, Image.Image):
         arr = np.asarray(image_or_bgra.convert("L").resize((9, 8), Image.Resampling.BILINEAR))
         diff = (arr[:, 1:] > arr[:, :-1]).ravel()
-        h = 0
-        for bit in diff:
-            h = (h << 1) | int(bit)
-        return h
+        return _pack_dhash_64(diff)
     _, dhash = compute_frame_signature(image_or_bgra)
     return dhash
 
@@ -297,9 +326,11 @@ def frame_mse(sig_a: np.ndarray, sig_b: np.ndarray) -> float:
 
 
 def _is_likely_black(bgra: np.ndarray) -> bool:
-    """Fast sampled check to detect black/empty DXGI or protected frames."""
+    """Fast 32x32 sampled check to detect completely zeroed DXGI or protected frames."""
     h, w = bgra.shape[:2]
-    sample = bgra[:: max(1, h // 16), :: max(1, w // 16), :3]
+    ys = np.linspace(0, max(0, h - 1), min(32, max(1, h)), dtype=np.intp)
+    xs = np.linspace(0, max(0, w - 1), min(32, max(1, w)), dtype=np.intp)
+    sample = bgra[ys][:, xs, :3]
     return int(sample.max()) == 0
 
 
@@ -310,32 +341,21 @@ def _target_size(src_w: int, src_h: int, max_edge: int | None) -> tuple[int, int
     return max(1, int(round(src_w * scale))), max(1, int(round(src_h * scale)))
 
 
-def _fast_downscale_to_pil(bgra: np.ndarray, dst_w: int, dst_h: int) -> Image.Image:
-    """Convert BGRA buffer to RGB PIL image resized to (dst_w, dst_h) as fast as possible."""
+def _fast_downscale_to_pil(bgra: np.ndarray, dst_w: int, dst_h: int, *, copy: bool = True) -> Image.Image:
+    """Convert BGRA buffer to RGB PIL image resized to (dst_w, dst_h) without text aliasing."""
     src_h, src_w = bgra.shape[:2]
     if not bgra.flags.c_contiguous:
         bgra = np.ascontiguousarray(bgra)
     if dst_w == src_w and dst_h == src_h:
-        return Image.frombuffer("RGB", (src_w, src_h), bgra, "raw", "BGRX", 0, 1).copy()
-
-    # Exact or near-2x integer downsample via fast numpy stride + RGB flip (~6ms vs ~35ms PIL!)
-    rx = src_w / dst_w
-    ry = src_h / dst_h
-    if abs(rx - 2.0) < 0.02 and abs(ry - 2.0) < 0.02 and src_w >= 2 * dst_w and src_h >= 2 * dst_h:
-        sub = np.ascontiguousarray(bgra[: dst_h * 2 : 2, : dst_w * 2 : 2, 2::-1])
-        return Image.fromarray(sub, mode="RGB")
-
-    # Fixed 2x stride pre-reduction avoids >2x point-skip aliasing on thin UI text
-    # (640x360: MAE 2.83 & 22KB vs MAE 9.05 & 32KB at step=4) while staying ~12-14ms.
-    if rx >= 1.9 and ry >= 1.9:
-        pre = np.ascontiguousarray(bgra[::2, ::2, 2::-1])
-        img = Image.fromarray(pre, mode="RGB")
-        if img.size != (dst_w, dst_h):
-            img = img.resize((dst_w, dst_h), Image.Resampling.BILINEAR)
-        return img
+        img = Image.frombuffer("RGB", (src_w, src_h), bgra, "raw", "BGRX", 0, 1)
+        return img.copy() if copy else img
 
     img = Image.frombuffer("RGB", (src_w, src_h), bgra, "raw", "BGRX", 0, 1)
-    return img.resize((dst_w, dst_h), Image.Resampling.BILINEAR)
+    rx = src_w / float(dst_w)
+    ry = src_h / float(dst_h)
+    # BOX filter preserves thin 1px UI text/borders cleanly on >=1.8x downscales in fast C code.
+    resample = Image.Resampling.BOX if (rx >= 1.8 and ry >= 1.8) else Image.Resampling.BILINEAR
+    return img.resize((dst_w, dst_h), resample)
 
 
 class _DxgiDuplicator:
@@ -351,15 +371,21 @@ class _DxgiDuplicator:
         self._fmt = 0
         self._left = 0
         self._top = 0
-        self._row_pitch = 0
         self._last_buf: np.ndarray | None = None
         self._initialized = False
+
+    @property
+    def bounds(self) -> tuple[int, int, int, int]:
+        return (self._left, self._top, self._left + self._width, self._top + self._height)
 
     def init(self) -> bool:
         self.close()
         dxgi_dev = ctypes.c_void_p()
         adapter = ctypes.c_void_p()
         output = ctypes.c_void_p()
+        fallback_output = ctypes.c_void_p()
+        fallback_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+        chosen_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
         out1 = ctypes.c_void_p()
         try:
             fl = wintypes.UINT(0)
@@ -389,25 +415,59 @@ class _DxgiDuplicator:
                 self.close()
                 return False
 
-            hr = com_vcall(
-                adapter,
-                7,
-                ctypes.c_long,
-                [wintypes.UINT, ctypes.POINTER(ctypes.c_void_p)],
-                0,
-                ctypes.byref(output),
-            )
-            if hr != 0:
+            # Enumerate outputs to select an attached, unrotated primary monitor (covering 0,0).
+            idx = 0
+            while idx < 16:
+                cand = ctypes.c_void_p()
+                hr = com_vcall(
+                    adapter,
+                    7,
+                    ctypes.c_long,
+                    [wintypes.UINT, ctypes.POINTER(ctypes.c_void_p)],
+                    idx,
+                    ctypes.byref(cand),
+                )
+                idx += 1
+                if (hr & 0xFFFFFFFF) == _DXGI_ERROR_NOT_FOUND or hr != 0 or not cand.value:
+                    com_release(cand)
+                    break
+                desc = _DXGI_OUTPUT_DESC()
+                d_hr = com_vcall(cand, 7, ctypes.c_long, [ctypes.POINTER(_DXGI_OUTPUT_DESC)], ctypes.byref(desc))
+                if d_hr != 0 or not desc.AttachedToDesktop:
+                    com_release(cand)
+                    continue
+                if int(desc.Rotation) != _DXGI_MODE_ROTATION_IDENTITY:
+                    _log.debug("Skipping rotated DXGI output %d (rotation=%s)", idx - 1, desc.Rotation)
+                    com_release(cand)
+                    continue
+                l = int(desc.DesktopCoordinates.left)
+                t = int(desc.DesktopCoordinates.top)
+                r = int(desc.DesktopCoordinates.right)
+                b = int(desc.DesktopCoordinates.bottom)
+                w, h = r - l, b - t
+                if w <= 0 or h <= 0:
+                    com_release(cand)
+                    continue
+                if l <= 0 < r and t <= 0 < b:
+                    output = cand
+                    chosen_rect = (l, t, w, h)
+                    break
+                if not fallback_output.value:
+                    fallback_output = cand
+                    fallback_rect = (l, t, w, h)
+                else:
+                    com_release(cand)
+
+            if not output.value and fallback_output.value:
+                output = fallback_output
+                fallback_output = ctypes.c_void_p()
+                chosen_rect = fallback_rect
+
+            if not output.value:
                 self.close()
                 return False
 
-            desc = _DXGI_OUTPUT_DESC()
-            hr = com_vcall(output, 7, ctypes.c_long, [ctypes.POINTER(_DXGI_OUTPUT_DESC)], ctypes.byref(desc))
-            if hr == 0:
-                self._left = int(desc.DesktopCoordinates.left)
-                self._top = int(desc.DesktopCoordinates.top)
-                self._width = int(desc.DesktopCoordinates.right - desc.DesktopCoordinates.left)
-                self._height = int(desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top)
+            self._left, self._top, self._width, self._height = chosen_rect
 
             hr, out1 = com_qi(output, _IID_IDXGIOutput1)
             if hr != 0:
@@ -428,11 +488,13 @@ class _DxgiDuplicator:
 
             self._initialized = True
             return True
-        except Exception:
+        except Exception as exc:
+            _log.debug("DXGI init failed: %s", exc)
             self.close()
             return False
         finally:
             com_release(out1)
+            com_release(fallback_output)
             com_release(output)
             com_release(adapter)
             com_release(dxgi_dev)
@@ -571,7 +633,12 @@ class _DxgiDuplicator:
                 np.copyto(self._last_buf, src[:, : w * 4].reshape((h, w, 4)))
 
             return "ok", self._last_buf, self._left, self._top
-        except Exception:
+        except Exception as exc:
+            global _last_dxgi_log_ts
+            now_m = time.monotonic()
+            if now_m - _last_dxgi_log_ts >= 5.0:
+                _last_dxgi_log_ts = now_m
+                _log.debug("DXGI grab failed: %s", exc)
             return "error", None, self._left, self._top
         finally:
             if mapped:
@@ -620,6 +687,10 @@ class _GdiCapturer:
             gdi32.SelectObject(self._hdc_mem, self._old_obj)
             gdi32.DeleteObject(self._hdib)
             self._hdib = 0
+            self._old_obj = 0
+            self._buf = None
+            self._w = 0
+            self._h = 0
 
         bmi = BITMAPINFO()
         bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
@@ -651,11 +722,9 @@ class _GdiCapturer:
             self._hdc_mem, 0, 0, width, height, self._hdc_screen, left, top, _SRCCOPY
         )
         if not ok:
-            # Refresh screen DC once (recovers from display mode switch / monitor reconnect).
-            if self._hdc_screen:
-                user32.ReleaseDC(0, self._hdc_screen)
-                self._hdc_screen = 0
-            self._hdc_screen = user32.GetDC(0)
+            # Refresh screen/mem DC once (recovers from display mode switch / monitor reconnect).
+            self.close()
+            buf = self._ensure(width, height)
             ok = gdi32.BitBlt(
                 self._hdc_mem, 0, 0, width, height, self._hdc_screen, left, top, _SRCCOPY
             )
@@ -670,6 +739,8 @@ class _GdiCapturer:
         self._hdib = 0
         self._old_obj = 0
         self._buf = None
+        self._w = 0
+        self._h = 0
         if self._hdc_mem:
             gdi32.DeleteDC(self._hdc_mem)
             self._hdc_mem = 0
@@ -711,7 +782,9 @@ class ScreenCapture:
         self._dxgi: _DxgiDuplicator | None = None
         self._dxgi_ready = False
         self._dxgi_failures = 0
+        self._dxgi_black_frames = 0
         self._dxgi_retry_after = 0.0
+        self._jpeg_buf = io.BytesIO()
 
         self._last_sig: np.ndarray | None = None
         self._last_dhash: int | None = None
@@ -720,12 +793,15 @@ class ScreenCapture:
         self._last_jpeg_params: tuple[int, int, int | None, int] | None = None
 
         if backend in ("auto", "dxgi"):
-            self._try_init_dxgi()
+            if not self._try_init_dxgi():
+                self._dxgi_retry_after = time.monotonic() + 30.0
 
     def _try_init_dxgi(self) -> bool:
         if self._dxgi is None:
             self._dxgi = _DxgiDuplicator()
         self._dxgi_ready = self._dxgi.init()
+        if self._dxgi_ready:
+            self._dxgi_black_frames = 0
         return self._dxgi_ready
 
     @property
@@ -744,6 +820,7 @@ class ScreenCapture:
         jpeg_quality: int | None = None,
         skip_encode_if_unchanged: bool = False,
         force_gdi: bool = False,
+        monitor: Literal["primary", "cursor"] = "primary",
     ) -> CaptureFrame:
         """Capture the screen according to `mode` and return a `CaptureFrame`.
 
@@ -756,6 +833,7 @@ class ScreenCapture:
             skip_encode_if_unchanged: if True and frame matches previous frame geometry
                 and content, reuse previous JPEG bytes (or empty bytes if none).
             force_gdi: bypass DXGI for this call.
+            monitor: for mode=="full", "primary" (default) or "cursor" monitor.
         """
         eff_max_edge = self.max_edge if max_edge == -1 else max_edge
         eff_quality = self.jpeg_quality if jpeg_quality is None else int(jpeg_quality)
@@ -769,10 +847,13 @@ class ScreenCapture:
         fg_title = get_window_text(fg_hwnd) if fg_hwnd else ""
 
         if mode == "full":
-            left, top, width, height = 0, 0, sw, sh
+            if monitor == "cursor":
+                left, top, width, height = _get_monitor_rect_at(cx, cy)
+            else:
+                left, top, width, height = 0, 0, sw, sh
         elif mode == "active_window":
             if fg_hwnd:
-                l, t, r, b = get_window_rect(fg_hwnd)
+                l, t, r, b = get_extended_window_rect(fg_hwnd)
                 l = max(vleft, l)
                 t = max(vtop, t)
                 r = min(vright, r)
@@ -908,7 +989,8 @@ class ScreenCapture:
         ):
             self._dxgi_retry_after = 0.0
             self._dxgi_failures = 0
-            self._try_init_dxgi()
+            if not self._try_init_dxgi():
+                self._dxgi_retry_after = time.monotonic() + 30.0
 
         use_dxgi = (
             not force_gdi
@@ -916,12 +998,20 @@ class ScreenCapture:
             and self._dxgi_ready
             and self._dxgi is not None
         )
+        # Skip DXGI GPU copy+memcpy entirely when requested rect falls outside cached DXGI bounds.
+        if use_dxgi and self._dxgi is not None:
+            dl, dt, dr, db = self._dxgi.bounds
+            if dr > dl and db > dt and not (
+                left >= dl and top >= dt and left + width <= dr and top + height <= db
+            ):
+                use_dxgi = False
+
         if use_dxgi and self._dxgi is not None:
             eff_timeout = self.dxgi_timeout_ms if self._dxgi._last_buf is not None else max(self.dxgi_timeout_ms, 50)
             status, full_buf, dx_left, dx_top = self._dxgi.grab(timeout_ms=eff_timeout)
             if status in ("ok", "unchanged") and full_buf is not None:
                 fh, fw = full_buf.shape[:2]
-                # Slice region out of DXGI full frame if coordinates lie within primary output.
+                # Slice region out of DXGI full frame if coordinates lie within captured output.
                 if (
                     left >= dx_left
                     and top >= dx_top
@@ -934,23 +1024,32 @@ class ScreenCapture:
                         candidate = full_buf
                     else:
                         candidate = np.ascontiguousarray(full_buf[rt : rt + height, rl : rl + width])
-                    # Guard against black frames returned right after mode switch or protected surfaces.
+                    # Guard against black frames (DRM/mode-switch) and back off after consecutive hits.
                     if status == "unchanged" or not _is_likely_black(candidate):
                         bgra = candidate
                         backend_used = "dxgi-cached" if status == "unchanged" else "dxgi"
                         dxgi_unchanged = status == "unchanged"
                         self._dxgi_failures = 0
+                        self._dxgi_black_frames = 0
+                    else:
+                        self._dxgi_black_frames += 1
+                        if self._dxgi_black_frames >= 3:
+                            self._dxgi_ready = False
+                            self._dxgi_retry_after = time.monotonic() + 30.0
+                            self._dxgi_black_frames = 0
             elif status == "lost":
                 self._dxgi_ready = False
                 self._dxgi_failures += 1
                 if self._dxgi_failures <= 3:
-                    self._try_init_dxgi()
+                    if not self._try_init_dxgi():
+                        self._dxgi_retry_after = time.monotonic() + 30.0
                 else:
                     self._dxgi_retry_after = time.monotonic() + 30.0
             else:
                 self._dxgi_failures += 1
                 if self.backend_pref == "dxgi" and self._dxgi_failures <= 3:
-                    self._try_init_dxgi()
+                    if not self._try_init_dxgi():
+                        self._dxgi_retry_after = time.monotonic() + 30.0
                 elif self._dxgi_failures >= 5:
                     # Avoid paying 50ms DXGI timeout on every frame when locked/unavailable.
                     self._dxgi_ready = False
@@ -994,9 +1093,11 @@ class ScreenCapture:
             t3 = t2
             t4 = t2
         else:
-            img = _fast_downscale_to_pil(bgra, dst_w, dst_h)
+            img = _fast_downscale_to_pil(bgra, dst_w, dst_h, copy=False)
             t3 = time.perf_counter()
-            bio = io.BytesIO()
+            bio = self._jpeg_buf
+            bio.seek(0)
+            bio.truncate(0)
             img.save(bio, format="JPEG", quality=quality, subsampling="4:2:0")
             jpeg_bytes = bio.getvalue()
             t4 = time.perf_counter()
@@ -1005,8 +1106,8 @@ class ScreenCapture:
 
         scale_x = width / float(dst_w)
         scale_y = height / float(dst_h)
-        c_ix = int(round((cursor_x - left) / scale_x))
-        c_iy = int(round((cursor_y - top) / scale_y))
+        c_ix = max(0, min(max(0, dst_w - 1), int(round((cursor_x - left) / scale_x))))
+        c_iy = max(0, min(max(0, dst_h - 1), int(round((cursor_y - top) / scale_y))))
         c_nx = max(0, min(1000, int(round((cursor_x - left) / width * 1000.0))))
         c_ny = max(0, min(1000, int(round((cursor_y - top) / height * 1000.0))))
 
@@ -1047,6 +1148,7 @@ class ScreenCapture:
             self._last_dhash = None
             self._last_geom = None
             self._last_jpeg = None
+            self._last_jpeg_params = None
 
     def close(self) -> None:
         with self._lock:

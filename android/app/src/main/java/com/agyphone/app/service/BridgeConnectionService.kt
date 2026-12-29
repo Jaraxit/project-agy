@@ -1,7 +1,6 @@
 package com.agyphone.app.service
 
 import android.Manifest
-import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -21,6 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
@@ -38,6 +38,7 @@ import com.agyphone.app.data.CallPhase
 import com.agyphone.app.data.ChatAttachment
 import com.agyphone.app.data.ChatMessage
 import com.agyphone.app.data.ChatMessageAction
+import com.agyphone.app.data.CleartextPolicy
 import com.agyphone.app.data.ConnectionState
 import com.agyphone.app.data.PrefsStore
 import com.agyphone.app.data.ScoutDelegation
@@ -66,6 +67,7 @@ import java.util.concurrent.TimeUnit
 
 class BridgeConnectionService : Service() {
     companion object {
+        private const val TAG = "BridgeConnectionService"
         const val NOTIF_ID_SERVICE = 1001
         const val NOTIF_ID_MESSAGE = 1002
         const val NOTIF_ID_INCOMING_CALL = 1003
@@ -211,12 +213,14 @@ class BridgeConnectionService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val okHttpClient = OkHttpClient.Builder()
+        .addInterceptor(CleartextPolicy.okhttpInterceptor)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private val pollHttpClient = OkHttpClient.Builder()
+        .addInterceptor(CleartextPolicy.okhttpInterceptor)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(7, TimeUnit.SECONDS)
         .writeTimeout(7, TimeUnit.SECONDS)
@@ -596,7 +600,8 @@ class BridgeConnectionService : Service() {
             }
             networkCallback = cb
             cm.registerNetworkCallback(req, cb)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register network callback", e)
         }
     }
 
@@ -605,7 +610,8 @@ class BridgeConnectionService : Service() {
         val cb = networkCallback ?: return
         try {
             cm.unregisterNetworkCallback(cb)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to unregister network callback", e)
         }
         networkCallback = null
     }
@@ -617,7 +623,8 @@ class BridgeConnectionService : Service() {
         mainHandler.removeCallbacks(heartbeatRunnable)
         try {
             webSocket?.close(1000, "Reconnecting")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to close WebSocket", e)
         }
         webSocket = null
     }
@@ -887,7 +894,8 @@ class BridgeConnectionService : Service() {
                 .post(bodyJson.toString().toRequestBody(JSON_MEDIA))
                 .build()
             pollHttpClient.newCall(req).execute().close()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to post pending ack for ${ids.size} items", e)
         }
     }
 
@@ -1413,14 +1421,16 @@ class BridgeConnectionService : Service() {
                 setReferenceCounted(false)
                 acquire(timeoutMs)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to acquire wake lock", e)
         }
     }
 
     private fun releaseWakeLock() {
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release wake lock", e)
         }
         wakeLock = null
     }
@@ -1497,7 +1507,8 @@ class BridgeConnectionService : Service() {
                                 putExtra("callId", callId)
                             }
                         )
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to open MainActivity from incoming call overlay", e)
                     }
                 },
                 onDecline = {
@@ -1521,7 +1532,8 @@ class BridgeConnectionService : Service() {
                 putExtra("chainLabel", effectiveChain)
             }
             startActivity(actIntent)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start IncomingCallActivity", e)
         }
     }
 
@@ -1994,7 +2006,8 @@ class BridgeConnectionService : Service() {
 
         try {
             notificationManager.notify(NOTIF_ID_INCOMING_CALL, notif)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to post incoming call notification", e)
         }
     }
 

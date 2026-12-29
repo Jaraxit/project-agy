@@ -5,11 +5,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import android.util.Log
 import com.agyphone.app.data.BridgeRepository
 import com.agyphone.app.data.PrefsStore
 
 class AgyPhoneApp : Application() {
     companion object {
+        private const val TAG = "AgyPhoneApp"
         const val CHANNEL_SERVICE = "agy_bridge_service"
         const val CHANNEL_MESSAGES = "agy_bridge_messages_v2"
         // v3 channel ID so Pixel/Android 14-16 picks up fresh HIGH-importance heads-up behavior.
@@ -31,7 +33,8 @@ class AgyPhoneApp : Application() {
             nm.deleteNotificationChannel("agy_bridge_incoming_calls")
             nm.deleteNotificationChannel("agy_bridge_incoming_calls_v2")
             nm.deleteNotificationChannel("agy_bridge_messages")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to delete legacy notification channels", e)
         }
 
         val serviceChannel = NotificationChannel(

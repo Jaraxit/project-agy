@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from typing import Any, Callable
 import urllib.request
 
@@ -35,6 +36,7 @@ class CloudflareTunnelManager:
         self.local_port = int(local_port)
         self.on_url = on_url
         self._lock = threading.RLock()
+        self._cb_lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self._cancel_event = threading.Event()
         self._run_gen: int = 0
@@ -42,25 +44,74 @@ class CloudflareTunnelManager:
         self._url: str = ""
         self._error: str = ""
         self._last_emitted_url: str = ""
+        self._bin_cache: tuple[float, Path | None] = (0.0, None)
 
     @staticmethod
     def _bin_path() -> Path:
         local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(local_app) / "Project AGY" / "bin" / "cloudflared.exe"
 
-    def _find_binary(self) -> Path | None:
+    def _find_binary(self, *, force: bool = False) -> Path | None:
+        now = time.monotonic()
+        cached_ts, cached_path = self._bin_cache
+        if not force and cached_ts > 0.0 and (now - cached_ts) < 10.0:
+            return cached_path
         found = shutil.which("cloudflared")
+        res: Path | None = None
         if found:
-            return Path(found)
-        cand = self._bin_path()
-        return cand if cand.is_file() and cand.stat().st_size > 1_000_000 else None
+            res = Path(found)
+        else:
+            cand = self._bin_path()
+            try:
+                if cand.is_file() and cand.stat().st_size > 1_000_000:
+                    res = cand
+            except OSError:
+                res = None
+        self._bin_cache = (now, res)
+        return res
+
+    @staticmethod
+    def _verify_authenticode_cloudflare(exe_path: Path) -> None:
+        if os.name != "nt":
+            return
+        escaped = str(exe_path).replace("'", "''")
+        for q in ("\u2018", "\u2019", "\u201a", "\u201b"):
+            escaped = escaped.replace(q, q + q)
+        ps = (
+            f"$s = Get-AuthenticodeSignature -LiteralPath '{escaped}'; "
+            "$subj = if ($s.SignerCertificate) { [string]$s.SignerCertificate.Subject } else { '' }; "
+            "if ($s.Status -ne 'Valid' -or $subj -notmatch 'Cloudflare') { "
+            "Write-Error ('Invalid signature: ' + $s.Status + ' / ' + $subj); exit 1 }"
+        )
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15.0,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"cloudflared Authenticode verification failed: {(proc.stderr or proc.stdout).strip()[:240]}"
+            )
 
     @staticmethod
     def _kill_proc(proc: subprocess.Popen[str] | None) -> None:
         if proc is None or proc.poll() is not None:
             return
         try:
-            proc.terminate()
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=4.0,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+            else:
+                proc.terminate()
             proc.wait(timeout=3.0)
         except Exception:
             try:
@@ -69,8 +120,9 @@ class CloudflareTunnelManager:
                 pass
 
     def status(self) -> dict[str, Any]:
+        installed = self._find_binary() is not None
         with self._lock:
-            alive = self._proc is not None and self._proc.poll() is not None and False or (self._proc is not None and self._proc.poll() is None)
+            alive = self._proc is not None and self._proc.poll() is None
             if self._state == "running" and not alive:
                 self._state = "stopped"
                 self._url = ""
@@ -79,10 +131,11 @@ class CloudflareTunnelManager:
                 "running": alive and bool(self._url),
                 "url": self._url,
                 "error": self._error,
-                "installed": self._find_binary() is not None,
+                "installed": installed,
             }
 
     def start(self) -> dict[str, Any]:
+        has_bin = self._find_binary() is not None
         with self._lock:
             if self._proc is not None and self._proc.poll() is None and self._state in ("starting", "running"):
                 return {"ok": True, **self.status()}
@@ -94,7 +147,7 @@ class CloudflareTunnelManager:
             gen = self._run_gen
             self._error = ""
             self._url = ""
-            self._state = "starting" if self._find_binary() else "downloading"
+            self._state = "starting" if has_bin else "downloading"
 
         t = threading.Thread(
             target=self._worker,
@@ -109,6 +162,7 @@ class CloudflareTunnelManager:
         with self._lock:
             self._cancel_event.set()
             self._run_gen += 1
+            stop_gen = self._run_gen
             proc = self._proc
             self._proc = None
             prev_url = self._last_emitted_url or self._url
@@ -119,26 +173,25 @@ class CloudflareTunnelManager:
         self._kill_proc(proc)
         # Only notify clear if this manager actually emitted a trycloudflare URL!
         if prev_url and self.on_url:
-            try:
+            with self._cb_lock:
                 with self._lock:
-                    cb_lock = getattr(self, "_cb_lock", None)
-                    if cb_lock is None:
-                        cb_lock = self._cb_lock = threading.Lock()
-                with cb_lock:
-                    self.on_url("")
-            except Exception:
-                pass
+                    should_clear = (self._run_gen == stop_gen and not self._last_emitted_url)
+                if should_clear:
+                    try:
+                        self.on_url("")
+                    except Exception:
+                        log.debug("Tunnel on_url('') callback failed on stop", exc_info=True)
         return {"ok": True, **self.status()}
 
     def _ensure_binary(self, cancel_ev: threading.Event, gen: int = 0) -> Path:
-        exe = self._find_binary()
+        exe = self._find_binary(force=True)
         if exe is not None:
             return exe
         dest = self._bin_path()
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(f".{gen}.{os.getpid()}.part")
         log.info("Downloading cloudflared to %s ...", dest)
-        req = urllib.request.Request(_CF_URL, headers={"User-Agent": "ProjectAGY/2.2"})
+        req = urllib.request.Request(_CF_URL, headers={"User-Agent": "ProjectAGY/2.4"})
         try:
             from core.ssl_utils import get_ssl_context
 
@@ -153,7 +206,9 @@ class CloudflareTunnelManager:
                         out.write(chunk)
             if cancel_ev.is_set():
                 raise InterruptedError("Tunnel start cancelled during download")
+            self._verify_authenticode_cloudflare(tmp)
             os.replace(tmp, dest)
+            self._bin_cache = (time.monotonic(), dest)
             return dest
         except Exception:
             tmp.unlink(missing_ok=True)
@@ -221,18 +276,14 @@ class CloudflareTunnelManager:
                         emit_url = found_url
                     log.info("Cloudflare Tunnel live: %s", emit_url)
                     if self.on_url and not cancel_ev.is_set():
-                        with self._lock:
-                            cb_lock = getattr(self, "_cb_lock", None)
-                            if cb_lock is None:
-                                cb_lock = self._cb_lock = threading.Lock()
-                        with cb_lock:
+                        with self._cb_lock:
                             with self._lock:
                                 still_live = (self._run_gen == gen and self._url == emit_url and not cancel_ev.is_set())
                             if still_live:
                                 try:
                                     self.on_url(emit_url)
                                 except Exception:
-                                    pass
+                                    log.debug("Tunnel on_url callback failed", exc_info=True)
 
             if watchdog is not None:
                 watchdog.cancel()
@@ -243,13 +294,14 @@ class CloudflareTunnelManager:
             with self._lock:
                 if self._run_gen == gen and self._proc is proc:
                     self._proc = None
-                    was_running = self._state == "running"
+                    was_running = self._state == "running" and bool(self._last_emitted_url)
                     if cancel_ev.is_set():
                         self._state = "stopped"
                         self._url = ""
                     elif was_running:
                         self._state = "stopped"
                         self._url = ""
+                        self._last_emitted_url = ""
                         clear_cb = True
                     elif rc != 0:
                         self._state = "error"
@@ -258,10 +310,14 @@ class CloudflareTunnelManager:
                         self._state = "stopped"
                         self._url = ""
             if clear_cb and self.on_url:
-                try:
-                    self.on_url("")
-                except Exception:
-                    pass
+                with self._cb_lock:
+                    with self._lock:
+                        still_clear = (self._run_gen == gen and not self._last_emitted_url)
+                    if still_clear:
+                        try:
+                            self.on_url("")
+                        except Exception:
+                            log.debug("Tunnel on_url('') callback failed on exit", exc_info=True)
         except InterruptedError:
             with self._lock:
                 if self._run_gen == gen:

@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import inspect
 import os
 from pathlib import Path
+import queue
+import re
 import signal
 import subprocess
 import sys
@@ -25,6 +28,14 @@ if str(PROJECT_ROOT) not in sys.path:
 
 # Lightweight core stdlib-only imports FIRST.
 from core import __version__, chimes, config, events, identity, load_monitor, state
+
+_NEV_FALLBACK_INTERRUPT_RE = re.compile(
+    r"^\s*(?:(?:эй|слушай|окей|ок)[\s,]+)?невад[аоуеыи]?(?:[\s,:;—-]+(.*))?$",
+    re.IGNORECASE,
+)
+_NEV_PUNCT_RE = re.compile(r"[,.!?;:«»\"'—–-]+")
+_NEV_TOKEN_RE = re.compile(r"^(?:невад[аоуеыи]?|неван[ао]?|невар[ао]?|небад[ао]?|nevada)$", re.IGNORECASE)
+_NEV_FILLERS = frozenset({"эй", "ну", "слушай", "окей", "ок", "hey", "ok"})
 
 
 def _ensure_stdio_for_pythonw() -> None:
@@ -149,12 +160,14 @@ def _inspect_models(models_dir: Path) -> dict[str, Any]:
     gigaam_tokens = models_dir / "gigaam" / "tokens.txt"
     piper_exe = models_dir / "piper" / "piper.exe"
     piper_dll = models_dir / "piper" / "espeak-ng.dll"
-    vits_model = models_dir / "vits-piper-ru_RU-dmitri-medium" / "ru_RU-dmitri-medium.onnx"
+    vits_irina = models_dir / "vits-piper-ru_RU-irina-medium" / "ru_RU-irina-medium.onnx"
+    vits_dmitri = models_dir / "vits-piper-ru_RU-dmitri-medium" / "ru_RU-dmitri-medium.onnx"
     return {
         "models_dir": str(models_dir),
         "gigaam_ready": gigaam_model.exists() and gigaam_tokens.exists(),
         "piper_dir_ready": piper_exe.exists() or piper_dll.exists(),
-        "vits_dmitri_ready": vits_model.exists(),
+        "vits_irina_ready": vits_irina.exists(),
+        "vits_dmitri_ready": vits_dmitri.exists(),
     }
 
 
@@ -375,10 +388,13 @@ class ProjectAgyApp:
         self._stop_event = threading.Event()
         self._restart_requested = False
         self._started = False
+        self._state_lock = threading.RLock()
         self._last_level_emit = 0.0
         self._pending_wake_actor: tuple[str, float] | None = None
-        self._syncing_mode = False
-        self._runtime_refresh_timer: threading.Timer | None = None
+        self._sync_local = threading.local()
+        self._runtime_refresh_thread: threading.Thread | None = None
+        self._voice_queue: queue.Queue[str | None] = queue.Queue()
+        self._voice_worker_thread: threading.Thread | None = None
         self._bare_nevada_lock = threading.Lock()
         self._bare_nevada_hits: deque[float] = deque(maxlen=10)
         self._last_wake_counted_ts: float = 0.0
@@ -399,6 +415,37 @@ class ProjectAgyApp:
             exit_margin_pct=15.0,
         )
 
+    def _is_syncing_mode(self) -> bool:
+        return getattr(self._sync_local, "depth", 0) > 0
+
+    def _enter_sync_mode(self) -> None:
+        self._sync_local.depth = getattr(self._sync_local, "depth", 0) + 1
+
+    def _exit_sync_mode(self) -> None:
+        self._sync_local.depth = max(0, getattr(self._sync_local, "depth", 1) - 1)
+
+    @staticmethod
+    def _call_phone_fn(fn: Any, message: str, actor: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        try:
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if has_var_kw:
+                return fn(message=message, actor=actor, **kwargs)
+            call_kw: dict[str, Any] = {}
+            if "message" in params:
+                call_kw["message"] = message
+            if "actor" in params:
+                call_kw["actor"] = actor
+            for k, v in kwargs.items():
+                if k in params:
+                    call_kw[k] = v
+            if "message" in call_kw:
+                return fn(**call_kw)
+            return fn(message)
+        except (ValueError, TypeError):
+            return fn(message)
+
     def _phone_callback(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Forward Nevada/timer outbound call requests into BridgeServer."""
         if self.bridge is None:
@@ -412,19 +459,13 @@ class ProjectAgyApp:
         for attr in ("trigger_agent_call", "agent_call", "start_agent_call"):
             fn = getattr(self.bridge, attr, None)
             if callable(fn):
-                try:
-                    return fn(message=message, actor=actor, **kwargs)
-                except TypeError:
-                    return fn(message)
+                return self._call_phone_fn(fn, message, actor, kwargs)
         call_mgr = getattr(self.bridge, "call_manager", None)
         if call_mgr is not None:
             for attr in ("start_agent_call", "agent_call"):
                 fn = getattr(call_mgr, attr, None)
                 if callable(fn):
-                    try:
-                        return fn(message=message, actor=actor, **kwargs)
-                    except TypeError:
-                        return fn(message)
+                    return self._call_phone_fn(fn, message, actor, kwargs)
         return {"ok": False, "error": "call_api_unavailable"}
 
     def _wire_callbacks(self) -> None:
@@ -445,10 +486,10 @@ class ProjectAgyApp:
 
         # 1b. Sync voice-initiated Nevada mode changes (silent/gaming) into config, chimes, AgyDive & tray
         def _on_nevada_silent(_topic: str, payload: dict[str, Any]) -> None:
-            if self._syncing_mode or "silent" not in payload:
+            if self._is_syncing_mode() or "silent" not in payload:
                 return
             eff = bool(payload["silent"])
-            self._syncing_mode = True
+            self._enter_sync_mode()
             try:
                 self.cfg.update({"nevadaSilent": eff}, persist=True)
                 self.chimes.set_silent(eff)
@@ -456,24 +497,24 @@ class ProjectAgyApp:
                     try:
                         self.agydive.set_silent(eff)
                     except Exception:
-                        pass
+                        self.logger.debug("AgyDive set_silent failed", exc_info=True)
                 if self.tray is not None:
                     self.tray.update_state(silent=eff)
             finally:
-                self._syncing_mode = False
+                self._exit_sync_mode()
 
         def _on_nevada_gaming(_topic: str, payload: dict[str, Any]) -> None:
-            if self._syncing_mode or "gaming_mode" not in payload:
+            if self._is_syncing_mode() or "gaming_mode" not in payload:
                 return
             eff = bool(payload["gaming_mode"])
-            self._syncing_mode = True
+            self._enter_sync_mode()
             try:
                 self.load_monitor.notify_manual_override(eff)
                 self.cfg.update({"gamingMode": eff}, persist=True)
                 if self.tray is not None:
                     self.tray.update_state(gaming=eff)
             finally:
-                self._syncing_mode = False
+                self._exit_sync_mode()
 
         self.bus.subscribe(_on_nevada_silent, topic="nevada.silent")
         self.bus.subscribe(_on_nevada_gaming, topic="nevada.gaming")
@@ -486,7 +527,8 @@ class ProjectAgyApp:
                         return
                 wake_actor = str(getattr(result, "actor", "") or "nevada").strip().lower()
                 wake_cmd = str(getattr(result, "command", "") or "").strip()
-                self._pending_wake_actor = (wake_actor, time.monotonic())
+                with self._state_lock:
+                    self._pending_wake_actor = (wake_actor, time.monotonic())
                 self.logger.info("Voice wake: actor=%s cmd=%r", wake_actor, wake_cmd)
 
                 if wake_actor == "nevada":
@@ -549,7 +591,8 @@ class ProjectAgyApp:
                 self.bus.emit("voice.wake", {"actor": wake_actor, "has_command": bool(wake_cmd)})
 
             def _on_listen_timeout() -> None:
-                self._pending_wake_actor = None
+                with self._state_lock:
+                    self._pending_wake_actor = None
                 self.logger.info("Voice listen window timed out; resetting identity to idle")
                 snap = self.identity.snapshot()
                 if snap.get("state") == "listening":
@@ -587,12 +630,7 @@ class ProjectAgyApp:
                     return
                 self.logger.info("Voice command received: %r", clean)
                 self.bus.emit("voice.final", {"received": True, "length": len(clean)})
-                threading.Thread(
-                    target=self._handle_voice_text,
-                    args=(clean,),
-                    name="project-agy-voice-turn",
-                    daemon=True,
-                ).start()
+                self._enqueue_voice_text(clean)
 
             def _on_level(level: float) -> None:
                 if self._in_agydive_session() and hasattr(self.agydive, "on_voice_level"):
@@ -626,7 +664,7 @@ class ProjectAgyApp:
                 ("on_interrupt", _on_interrupt),
             ):
                 attr = getattr(self.voice, setter_name, None)
-                if callable(attr) and not setter_name.startswith("set_"):
+                if callable(attr):
                     try:
                         # Support both callback-setter methods and assignable attributes.
                         attr(handler)
@@ -702,13 +740,7 @@ class ProjectAgyApp:
         except Exception:
             pass
         # Fallback if voice.wake helper unavailable (e.g., isolated unit test).
-        import re
-
-        m = re.match(
-            r"^\s*(?:(?:эй|слушай|окей|ок)[\s,]+)?невад[аоуеыи]?(?:[\s,:;—-]+(.*))?$",
-            str(text or "").strip(),
-            re.IGNORECASE,
-        )
+        m = _NEV_FALLBACK_INTERRUPT_RE.match(str(text or "").strip())
         if m:
             tail = str(m.group(1) or "").strip(" ,.!?:;-–—")
             return True, tail
@@ -818,15 +850,11 @@ class ProjectAgyApp:
         except Exception:
             pass
         # Safe fallback matching utterances composed solely of Nevada wake tokens.
-        import re
-
-        cleaned = re.sub(r"[,.!?;:«»\"'—–-]+", " ", str(text or "")).strip()
+        cleaned = _NEV_PUNCT_RE.sub(" ", str(text or "")).strip()
         if not cleaned:
             return 0
-        fillers = {"эй", "ну", "слушай", "окей", "ок", "hey", "ok"}
-        nev_re = re.compile(r"^(?:невад[аоуеыи]?|неван[ао]?|невар[ао]?|небад[ао]?|nevada)$", re.I)
-        tokens = [t for t in cleaned.split() if t.lower() not in fillers]
-        if not tokens or not all(nev_re.match(t) for t in tokens):
+        tokens = [t for t in cleaned.split() if t.lower() not in _NEV_FILLERS]
+        if not tokens or not all(_NEV_TOKEN_RE.match(t) for t in tokens):
             return 0
         return len(tokens)
 
@@ -874,12 +902,46 @@ class ProjectAgyApp:
             return self._trigger_triple_nevada_restart(source=source)
         return False
 
+    def _ensure_voice_worker(self) -> None:
+        with self._state_lock:
+            if self._voice_worker_thread is not None and self._voice_worker_thread.is_alive():
+                return
+            t = threading.Thread(
+                target=self._voice_worker_loop,
+                name="project-agy-voice-worker",
+                daemon=True,
+            )
+            self._voice_worker_thread = t
+            t.start()
+
+    def _voice_worker_loop(self) -> None:
+        while True:
+            item = self._voice_queue.get()
+            if item is None:
+                return
+            try:
+                self._handle_voice_text(item)
+            except Exception:
+                self.logger.exception("Unhandled error in voice turn worker")
+
+    def _enqueue_voice_text(self, text: str) -> None:
+        self._ensure_voice_worker()
+        self._voice_queue.put(text)
+
     def _default_restart_launcher(self) -> None:
-        vbs = PROJECT_ROOT / "Start Project AGY.vbs"
-        if sys.platform == "win32" and vbs.exists():
-            cmd = ["wscript.exe", str(vbs), "--wait-pid", str(os.getpid())]
+        is_storm = str(getattr(self.cfg, "edition", "agy") or "agy").strip().lower() == "agystorm"
+        storm_vbs = PROJECT_ROOT / "Start Project AGYstorm.vbs"
+        std_vbs = PROJECT_ROOT / "Start Project AGY.vbs"
+        if sys.platform == "win32" and is_storm and storm_vbs.exists():
+            cmd = ["wscript.exe", str(storm_vbs), "--wait-pid", str(os.getpid())]
+        elif sys.platform == "win32" and std_vbs.exists():
+            cmd = ["wscript.exe", str(std_vbs), "--wait-pid", str(os.getpid())]
+            if is_storm:
+                cmd.extend(["--edition", "agystorm"])
         else:
             cmd = [sys.executable, str(PROJECT_ROOT / "project_agy.py"), "--wait-pid", str(os.getpid())]
+            if is_storm:
+                cmd.extend(["--edition", "agystorm"])
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         subprocess.Popen(cmd, cwd=str(PROJECT_ROOT), creationflags=flags, close_fds=True)
 
@@ -898,8 +960,8 @@ class ProjectAgyApp:
             try:
                 self.voice.stop_speaking()
             except Exception:
-                pass
-        # Play the distinct 3-note restart chime synchronously so all 3 notes finish before exit!
+                self.logger.debug("stop_speaking failed before restart", exc_info=True)
+        # Play restart chime synchronously so cue finishes before exit.
         self.chimes.play("restart", silent=self.cfg.nevada_silent, block=True)
         try:
             launcher = self._restart_launcher or self._default_restart_launcher
@@ -908,6 +970,7 @@ class ProjectAgyApp:
             self.logger.exception("Failed spawning restarted Project AGY instance")
             with self._bare_nevada_lock:
                 self._restart_triggered = False
+                self._restart_cooldown_until = 0.0
             return False
         # Detached launcher spawns the new instance with --wait-pid; prevent main() spawning a duplicate.
         self._restart_requested = False
@@ -936,7 +999,8 @@ class ProjectAgyApp:
         if dive_active or comm_active:
             matched, trailing = self._match_nevada_interrupt(text)
             if matched:
-                self._pending_wake_actor = None
+                with self._state_lock:
+                    self._pending_wake_actor = None
                 if dive_active:
                     self._exit_agydive_for_nevada()
                 if comm_active:
@@ -1016,7 +1080,8 @@ class ProjectAgyApp:
         # except Nevada exit phrases cleanly close AgyDive and return to Nevada.
         if in_dive:
             if self._is_exit_dive(text, in_session=True):
-                self.agydive.exit_session(reason="voice_close")
+                if self.agydive is not None and hasattr(self.agydive, "exit_session"):
+                    self.agydive.exit_session(reason="voice_close")
                 return
             if self._is_bare_nevada_wake(text):
                 self.logger.info("Ignoring bare Nevada wake utterance while in AgyDive session: %r", text)
@@ -1027,9 +1092,11 @@ class ProjectAgyApp:
 
         # Consume wake actor hint (TTL 10 s) so "Агидайв, ..." / "Antigravity, ..." route straight there!
         force_target: str | None = None
-        if self._pending_wake_actor is not None:
-            w_actor, w_ts = self._pending_wake_actor
+        with self._state_lock:
+            pending_wake = self._pending_wake_actor
             self._pending_wake_actor = None
+        if pending_wake is not None:
+            w_actor, w_ts = pending_wake
             if (time.monotonic() - w_ts) <= 10.0 and w_actor in ("agydive", "antigravity"):
                 force_target = w_actor
         elif str(self.cfg.active_actor or "").strip().lower() == "agydive":
@@ -1065,11 +1132,12 @@ class ProjectAgyApp:
             return
         if self._in_agydive_session():
             if self._is_exit_dive(clean, in_session=True):
-                threading.Thread(
-                    target=lambda: self.agydive.exit_session(reason="hud_close"),
-                    name="project-agy-hud-exit",
-                    daemon=True,
-                ).start()
+                if self.agydive is not None and hasattr(self.agydive, "exit_session"):
+                    threading.Thread(
+                        target=lambda: self.agydive.exit_session(reason="hud_close"),
+                        name="project-agy-hud-exit",
+                        daemon=True,
+                    ).start()
                 return
             if hasattr(self.agydive, "app") and hasattr(self.agydive.app, "submit"):
                 self.agydive.app.submit(clean)
@@ -1127,30 +1195,30 @@ class ProjectAgyApp:
                 except Exception:
                     pass
         if self.nevada is not None:
-            self._syncing_mode = True
+            self._enter_sync_mode()
             try:
                 if "assistantName" in changed and hasattr(self.nevada, "set_assistant_name"):
                     try:
                         self.nevada.set_assistant_name(cfg.assistant_name)
                     except Exception:
-                        pass
+                        self.logger.debug("Nevada set_assistant_name failed", exc_info=True)
                 if "nevadaSilent" in changed and hasattr(self.nevada, "set_silent"):
                     try:
                         self.nevada.set_silent(cfg.nevada_silent)
                     except Exception:
-                        pass
+                        self.logger.debug("Nevada set_silent failed", exc_info=True)
                 if "gamingMode" in changed and hasattr(self.nevada, "set_gaming_mode"):
                     try:
                         self.nevada.set_gaming_mode(cfg.gaming_mode)
                     except Exception:
-                        pass
+                        self.logger.debug("Nevada set_gaming_mode failed", exc_info=True)
                 if "uiLanguage" in changed and hasattr(self.nevada, "set_language"):
                     try:
                         self.nevada.set_language(str(getattr(cfg, "uiLanguage", None) or getattr(cfg, "ui_language", "ru") or "ru"))
                     except Exception:
-                        pass
+                        self.logger.debug("Nevada set_language failed", exc_info=True)
             finally:
-                self._syncing_mode = False
+                self._exit_sync_mode()
         if self.agydive is not None:
             if "uiLanguage" in changed and hasattr(self.agydive, "set_language"):
                 try:
@@ -1218,23 +1286,26 @@ class ProjectAgyApp:
         eff = bool(enabled)
         if not _auto and hasattr(self, "load_monitor") and self.load_monitor is not None:
             self.load_monitor.notify_manual_override(eff)
-        self._syncing_mode = True
+        self._enter_sync_mode()
         try:
-            self.cfg.update({"gamingMode": eff}, persist=not _auto)
+            if _auto and hasattr(self.cfg, "set_transient_gaming_mode"):
+                self.cfg.set_transient_gaming_mode(eff)
+            else:
+                self.cfg.update({"gamingMode": eff}, persist=not _auto)
             if self.voice is not None and hasattr(self.voice, "set_gaming_mode"):
                 try:
                     self.voice.set_gaming_mode(eff)
                 except Exception:
-                    pass
+                    self.logger.debug("Voice set_gaming_mode failed", exc_info=True)
             if self.nevada is not None and hasattr(self.nevada, "set_gaming_mode"):
                 try:
                     self.nevada.set_gaming_mode(eff)
                 except Exception:
-                    pass
+                    self.logger.debug("Nevada set_gaming_mode failed", exc_info=True)
             if self.tray is not None:
                 self.tray.update_state(gaming=eff)
         finally:
-            self._syncing_mode = False
+            self._exit_sync_mode()
         payload: dict[str, Any] = {"enabled": eff, "auto": bool(_auto)}
         if _meta:
             payload.update(_meta)
@@ -1245,13 +1316,20 @@ class ProjectAgyApp:
     def switch_mode(self, mode: str) -> None:
         norm = str(mode or "").strip().lower()
         if norm in ("antigravity", "nevada", "nevada_voice", "nevada_silent") and self._in_agydive_session():
-            try:
-                self.agydive.exit_session(reason="mode_switch")
-            except Exception:
-                self.logger.debug("Could not exit AgyDive session on mode switch", exc_info=True)
+            if self.agydive is not None and hasattr(self.agydive, "exit_session"):
+                try:
+                    self.agydive.exit_session(reason="mode_switch")
+                except Exception:
+                    self.logger.debug("Could not exit AgyDive session on mode switch", exc_info=True)
         if norm == "antigravity":
             self.cfg.update({"activeActor": "antigravity"}, persist=True)
-            self.identity.set(identity.Actor.ANTIGRAVITY, silent=False, source="tray", state="idle", task="")
+            self.identity.set(
+                identity.Actor.ANTIGRAVITY,
+                silent=self.cfg.nevada_silent,
+                source="tray",
+                state="idle",
+                task="",
+            )
             self.chimes.play("antigravity", silent=self.cfg.nevada_silent)
         elif norm in ("nevada", "nevada_voice"):
             self.cfg.update({"activeActor": "nevada", "nevadaSilent": False}, persist=True)
@@ -1463,7 +1541,6 @@ class ProjectAgyApp:
                         "state": self.identity.snapshot().get("state", "idle"),
                     },
                 )
-                self.tray.start()
                 self.tray.update_from_identity(self.identity.snapshot())
                 self.tray.update_state(
                     gaming=self.cfg.gaming_mode,
@@ -1471,6 +1548,7 @@ class ProjectAgyApp:
                     overlay_enabled=self.cfg.overlay_enabled,
                     agydive_mode=self.cfg.agydive_mode,
                 )
+                self.tray.start()
             except Exception:
                 self.logger.exception("Failed starting system tray icon")
                 self.tray = None
@@ -1481,16 +1559,21 @@ class ProjectAgyApp:
         if self.write_runtime_file:
             self._write_runtime_snapshot()
 
-            def _refresh_runtime() -> None:
-                if self._started and not self._stop_event.is_set():
+            def _refresh_runtime_loop() -> None:
+                while not self._stop_event.wait(30.0):
+                    if not self._started:
+                        break
                     try:
                         self._write_runtime_snapshot()
                     except Exception:
-                        pass
+                        self.logger.debug("runtime.json refresh failed", exc_info=True)
 
-            self._runtime_refresh_timer = threading.Timer(15.0, _refresh_runtime)
-            self._runtime_refresh_timer.daemon = True
-            self._runtime_refresh_timer.start()
+            self._runtime_refresh_thread = threading.Thread(
+                target=_refresh_runtime_loop,
+                name="project-agy-runtime-refresh",
+                daemon=True,
+            )
+            self._runtime_refresh_thread.start()
 
         self._started = True
         self.bus.emit("system.started", {"version": __version__, "port": self.cfg.port})
@@ -1511,9 +1594,13 @@ class ProjectAgyApp:
             return
         self.logger.info("Stopping Project AGY...")
         self._stop_event.set()
-        if self._runtime_refresh_timer is not None:
-            self._runtime_refresh_timer.cancel()
-            self._runtime_refresh_timer = None
+        if self._runtime_refresh_thread is not None and self._runtime_refresh_thread.is_alive():
+            self._runtime_refresh_thread.join(timeout=1.0)
+        self._runtime_refresh_thread = None
+        if self._voice_worker_thread is not None and self._voice_worker_thread.is_alive():
+            self._voice_queue.put(None)
+            self._voice_worker_thread.join(timeout=1.0)
+        self._voice_worker_thread = None
         self.load_monitor.stop()
         self.cfg.stop_watcher()
 
@@ -1555,10 +1642,7 @@ class ProjectAgyApp:
                 pass
 
         try:
-            while not self._stop_event.wait(timeout=0.5):
-                if self.write_runtime_file:
-                    # Keep updated_at heartbeat fresh every ~30s? Skip excessive disk writes.
-                    pass
+            self._stop_event.wait()
         except KeyboardInterrupt:
             pass
         finally:

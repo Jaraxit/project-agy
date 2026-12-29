@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import copy
 import json
+import logging
 import os
 import secrets
 import threading
@@ -10,15 +13,21 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+LOG = logging.getLogger(__name__)
+MAX_APK_NONCES = 256
+
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _atomic_write_json(path: Path, data: Any) -> None:
+def _atomic_write_json(path: Path, data: Any, *, compact: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    encoded = json.dumps(data, ensure_ascii=False, indent=2)
+    if compact:
+        encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    else:
+        encoded = json.dumps(data, ensure_ascii=False, indent=2)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(encoded)
         f.flush()
@@ -33,7 +42,7 @@ def _atomic_write_json(path: Path, data: Any) -> None:
             time.sleep(0.015 * (attempt + 1))
     try:
         tmp.unlink(missing_ok=True)
-    except Exception:
+    except OSError:
         pass
     if last_err is not None:
         raise last_err
@@ -45,7 +54,13 @@ def _read_json(path: Path, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except Exception as exc:
+        LOG.warning("Failed to read JSON %s (%s); quarantining file", path, exc)
+        try:
+            corrupt = path.with_suffix(path.suffix + f".corrupt.{int(time.time())}")
+            os.replace(path, corrupt)
+        except OSError:
+            LOG.warning("Could not rename corrupt file %s", path)
         return default
 
 
@@ -63,8 +78,10 @@ class BridgeStorage:
     def __init__(self, history_path: Path, tasks_path: Path) -> None:
         self.history_path = Path(history_path)
         self.tasks_path = Path(tasks_path)
+        self._uploads_dir = self.history_path.parent / "uploads"
         self._lock = threading.RLock()
-        self._apk_nonces: Dict[str, float] = {}  # nonce -> expires_at epoch seconds
+        self._io_lock = threading.Lock()
+        self._apk_nonces: Dict[str, tuple[float, int]] = {}  # nonce -> (expires_at, uses_left)
 
         raw_hist = _read_json(self.history_path, {})
         self.history: Dict[str, List[Dict[str, Any]]] = {
@@ -88,6 +105,45 @@ class BridgeStorage:
 
     # -------- History --------
 
+    def _offload_screenshot_b64(self, msg_id: str, screenshot_b64: str) -> Optional[Dict[str, str]]:
+        """Persist inline screenshot base64 as a file in uploads/ to keep history.json small."""
+        raw = str(screenshot_b64 or "").strip()
+        if not raw:
+            return None
+        if "," in raw and raw.lower().startswith("data:"):
+            raw = raw.split(",", 1)[1]
+        if len(raw) > 12 * 1024 * 1024:
+            return None
+        try:
+            blob = base64.b64decode(raw, validate=True)
+        except Exception:
+            return None
+        if not blob:
+            return None
+        if blob[:8] == b"\x89PNG\r\n\x1a\n":
+            ext, mtype = "png", "image/png"
+        elif blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+            ext, mtype = "webp", "image/webp"
+        elif blob[:6] in (b"GIF87a", b"GIF89a"):
+            ext, mtype = "gif", "image/gif"
+        else:
+            ext, mtype = "jpg", "image/jpeg"
+        try:
+            self._uploads_dir.mkdir(parents=True, exist_ok=True)
+            fname = f"hist_{msg_id}.{ext}"
+            target = (self._uploads_dir.resolve() / fname).resolve()
+            if target.parent != self._uploads_dir.resolve():
+                return None
+            target.write_bytes(blob)
+            return {"attachmentUrl": f"/api/uploads/{fname}", "mediaType": mtype, "filename": fname}
+        except OSError as exc:
+            LOG.warning("Failed to offload screenshot %s: %s", msg_id, exc)
+            return None
+
+    def _write_snapshot(self, path: Path, snapshot: Any) -> None:
+        with self._io_lock:
+            _atomic_write_json(path, snapshot, compact=True)
+
     def add_message(
         self,
         *,
@@ -104,8 +160,9 @@ class BridgeStorage:
         screenshot_b64: Optional[str] = None,
         extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        msg_id = make_id("msg")
         msg: Dict[str, Any] = {
-            "id": make_id("msg"),
+            "id": msg_id,
             "role": role,
             "sender": sender or ("Вы" if role == "user" else actor.title()),
             "text": str(text or "").strip(),
@@ -119,50 +176,76 @@ class BridgeStorage:
         }
         if chain_label:
             msg["chain_label"] = chain_label
-        if screenshot_b64:
-            msg["screenshotBase64"] = screenshot_b64
         if extra:
-            msg.update(extra)
+            msg.update(copy.deepcopy(extra))
+        persisted = copy.deepcopy(msg)
+        if screenshot_b64:
+            # Keep screenshotBase64 on returned copy for live WS broadcast while persisting file URL on disk.
+            msg["screenshotBase64"] = screenshot_b64
+            meta = self._offload_screenshot_b64(msg_id, screenshot_b64)
+            if meta is not None:
+                persisted.setdefault("attachmentUrl", meta["attachmentUrl"])
+                persisted.setdefault("mediaType", meta["mediaType"])
+                persisted.setdefault("filename", meta["filename"])
+                msg.setdefault("attachmentUrl", meta["attachmentUrl"])
+                msg.setdefault("mediaType", meta["mediaType"])
+                msg.setdefault("filename", meta["filename"])
+            else:
+                persisted["screenshotBase64"] = screenshot_b64
         with self._lock:
-            self.history["messages"].append(msg)
+            self.history["messages"].append(persisted)
             self.history["messages"] = self.history["messages"][-self.MAX_MESSAGES :]
-            self._save_history_locked()
-        return msg
+            snap = copy.deepcopy(self.history)
+        self._write_snapshot(self.history_path, snap)
+        return copy.deepcopy(msg)
 
     def add_call_summary(self, entry: Dict[str, Any]) -> Dict[str, Any]:
+        stored = copy.deepcopy(entry)
         with self._lock:
-            self.history["calls"].append(entry)
+            self.history["calls"].append(stored)
             self.history["calls"] = self.history["calls"][-self.MAX_CALLS :]
-            self._save_history_locked()
-        return entry
+            snap = copy.deepcopy(self.history)
+        self._write_snapshot(self.history_path, snap)
+        return copy.deepcopy(stored)
 
     def get_history(self, limit: int = 50) -> Dict[str, List[Dict[str, Any]]]:
         lim = max(1, min(int(limit or 50), self.MAX_MESSAGES))
         with self._lock:
             return {
-                "messages": list(self.history["messages"][-lim:]),
-                "calls": list(self.history["calls"][-min(lim, self.MAX_CALLS) :]),
+                "messages": copy.deepcopy(self.history["messages"][-lim:]),
+                "calls": copy.deepcopy(self.history["calls"][-min(lim, self.MAX_CALLS) :]),
             }
 
     def clear_history(self) -> None:
         with self._lock:
             self.history["messages"] = []
             self.history["calls"] = []
-            self._save_history_locked()
-
-    def _save_history_locked(self) -> None:
-        _atomic_write_json(self.history_path, self.history)
+            snap = copy.deepcopy(self.history)
+        self._write_snapshot(self.history_path, snap)
 
     # -------- Pending Queue (HTTP fallback polling & offline replay) --------
 
+    def _prune_pending_locked(self, max_age_s: float = 3600.0) -> bool:
+        cutoff_ms = _now_ms() - int(max_age_s * 1000)
+        before = len(self.tasks["pending_queue"])
+        self.tasks["pending_queue"] = [
+            x
+            for x in self.tasks["pending_queue"]
+            if not x.get("acked") and x.get("createdAt", 0) >= cutoff_ms
+        ]
+        return len(self.tasks["pending_queue"]) != before
+
     def enqueue_pending(self, item: Dict[str, Any]) -> Dict[str, Any]:
+        base = copy.deepcopy(item)
+        item_id = base.get("id") or make_id("pq")
         record = {
-            "id": item.get("id") or make_id("pq"),
+            **base,
+            "id": item_id,
             "createdAt": _now_ms(),
             "acked": False,
-            **item,
         }
         with self._lock:
+            self._prune_pending_locked()
             # Avoid exact duplicate callIds queued twice
             if record.get("type") == "incoming_call" and record.get("callId"):
                 self.tasks["pending_queue"] = [
@@ -172,22 +255,27 @@ class BridgeStorage:
                 ]
             self.tasks["pending_queue"].append(record)
             self.tasks["pending_queue"] = self.tasks["pending_queue"][-self.MAX_PENDING :]
-            self._save_tasks_locked()
-        return record
+            snap = copy.deepcopy(self.tasks)
+        self._write_snapshot(self.tasks_path, snap)
+        return copy.deepcopy(record)
 
     def get_pending(self, *, only_type: Optional[str] = None, max_age_s: float = 3600.0) -> List[Dict[str, Any]]:
         cutoff_ms = _now_ms() - int(max_age_s * 1000)
         with self._lock:
+            pruned = self._prune_pending_locked(max_age_s=max(3600.0, max_age_s))
             items = [
-                dict(x)
+                copy.deepcopy(x)
                 for x in self.tasks["pending_queue"]
                 if not x.get("acked")
                 and x.get("createdAt", 0) >= cutoff_ms
                 and (not only_type or x.get("type") == only_type)
             ]
+            snap = copy.deepcopy(self.tasks) if pruned else None
+        if snap is not None:
+            self._write_snapshot(self.tasks_path, snap)
         return items
 
-    def ack_pending(self, ids: List[str]) -> int:
+    def ack_pending(self, ids: List[str], *, match_call_id: bool = False) -> int:
         id_set = {str(x) for x in ids if x}
         if not id_set:
             return 0
@@ -195,26 +283,35 @@ class BridgeStorage:
         with self._lock:
             kept: List[Dict[str, Any]] = []
             for x in self.tasks["pending_queue"]:
-                if str(x.get("id")) in id_set or str(x.get("callId", "")) in id_set:
+                hit = str(x.get("id")) in id_set or (match_call_id and str(x.get("callId", "")) in id_set)
+                if hit and not x.get("acked"):
+                    x["acked"] = True
                     acked_count += 1
                     continue
-                kept.append(x)
+                if not x.get("acked"):
+                    kept.append(x)
             if acked_count:
                 self.tasks["pending_queue"] = kept
-                self._save_tasks_locked()
+                snap = copy.deepcopy(self.tasks)
+            else:
+                snap = None
+        if snap is not None:
+            self._write_snapshot(self.tasks_path, snap)
         return acked_count
 
     # -------- Scheduled Calls & Background Tasks --------
 
     def upsert_scheduled_call(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        stored = copy.deepcopy(record)
         with self._lock:
-            sid = record["scheduleId"]
+            sid = stored["scheduleId"]
             self.tasks["scheduled_calls"] = [
                 x for x in self.tasks["scheduled_calls"] if x.get("scheduleId") != sid
             ]
-            self.tasks["scheduled_calls"].append(record)
-            self._save_tasks_locked()
-        return record
+            self.tasks["scheduled_calls"].append(stored)
+            snap = copy.deepcopy(self.tasks)
+        self._write_snapshot(self.tasks_path, snap)
+        return copy.deepcopy(stored)
 
     def remove_scheduled_call(self, schedule_id: str) -> bool:
         with self._lock:
@@ -223,50 +320,51 @@ class BridgeStorage:
                 x for x in self.tasks["scheduled_calls"] if x.get("scheduleId") != schedule_id
             ]
             changed = len(self.tasks["scheduled_calls"]) != before
-            if changed:
-                self._save_tasks_locked()
+            snap = copy.deepcopy(self.tasks) if changed else None
+        if snap is not None:
+            self._write_snapshot(self.tasks_path, snap)
         return changed
 
     def list_scheduled_calls(self) -> List[Dict[str, Any]]:
         with self._lock:
-            return [dict(x) for x in self.tasks["scheduled_calls"]]
+            return copy.deepcopy(self.tasks["scheduled_calls"])
 
     def upsert_background_task(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        stored = copy.deepcopy(record)
         with self._lock:
-            jid = record["jobId"]
+            jid = stored["jobId"]
             self.tasks["background_tasks"] = [
                 x for x in self.tasks["background_tasks"] if x.get("jobId") != jid
             ]
-            self.tasks["background_tasks"].append(record)
+            self.tasks["background_tasks"].append(stored)
             self.tasks["background_tasks"] = self.tasks["background_tasks"][-50:]
-            self._save_tasks_locked()
-        return record
-
-    def list_background_tasks(self) -> List[Dict[str, Any]]:
-        with self._lock:
-            return [dict(x) for x in self.tasks["background_tasks"]]
+            snap = copy.deepcopy(self.tasks)
+        self._write_snapshot(self.tasks_path, snap)
+        return copy.deepcopy(stored)
 
     def save_timers(self, timers: List[Dict[str, Any]]) -> None:
         with self._lock:
-            self.tasks["timers"] = list(timers)
-            self._save_tasks_locked()
+            self.tasks["timers"] = copy.deepcopy(list(timers))
+            snap = copy.deepcopy(self.tasks)
+        self._write_snapshot(self.tasks_path, snap)
 
     def load_timers(self) -> List[Dict[str, Any]]:
         with self._lock:
-            return [dict(x) for x in self.tasks["timers"]]
-
-    def _save_tasks_locked(self) -> None:
-        _atomic_write_json(self.tasks_path, self.tasks)
+            return copy.deepcopy(self.tasks["timers"])
 
     # -------- Short-lived QR APK download nonces --------
 
-    def create_apk_nonce(self, ttl_seconds: float = 120.0) -> str:
+    def create_apk_nonce(self, ttl_seconds: float = 120.0, max_uses: int = 2) -> str:
         now = time.time()
         nonce = secrets.token_urlsafe(18)
+        uses = max(1, int(max_uses or 1))
         with self._lock:
-            # Prune expired nonces
-            self._apk_nonces = {k: exp for k, exp in self._apk_nonces.items() if exp > now}
-            self._apk_nonces[nonce] = now + max(10.0, ttl_seconds)
+            self._apk_nonces = {k: v for k, v in self._apk_nonces.items() if v[0] > now and v[1] > 0}
+            if len(self._apk_nonces) >= MAX_APK_NONCES:
+                oldest = sorted(self._apk_nonces.items(), key=lambda kv: kv[1][0])
+                for k, _ in oldest[: len(self._apk_nonces) - MAX_APK_NONCES + 1]:
+                    self._apk_nonces.pop(k, None)
+            self._apk_nonces[nonce] = (now + max(10.0, ttl_seconds), uses)
         return nonce
 
     def verify_apk_nonce(self, nonce: str) -> bool:
@@ -274,6 +372,16 @@ class BridgeStorage:
             return False
         now = time.time()
         with self._lock:
-            self._apk_nonces = {k: exp for k, exp in self._apk_nonces.items() if exp > now}
-            exp = self._apk_nonces.get(nonce)
-            return bool(exp and exp > now)
+            self._apk_nonces = {k: v for k, v in self._apk_nonces.items() if v[0] > now and v[1] > 0}
+            entry = self._apk_nonces.get(nonce)
+            if not entry:
+                return False
+            exp, uses_left = entry
+            if exp <= now or uses_left <= 0:
+                self._apk_nonces.pop(nonce, None)
+                return False
+            if uses_left <= 1:
+                self._apk_nonces.pop(nonce, None)
+            else:
+                self._apk_nonces[nonce] = (exp, uses_left - 1)
+            return True

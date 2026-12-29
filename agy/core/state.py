@@ -18,6 +18,19 @@ MUTEX_NAME = r"Local\ProjectAGY_SingleInstance_v1"
 _ERROR_ALREADY_EXISTS = 183
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
+_UNSET_PID = object()
+
+_KERNEL32: Any = None
+if sys.platform == "win32":
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    _KERNEL32.CreateMutexW.restype = wintypes.HANDLE
+    _KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _KERNEL32.GetExitCodeProcess.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
 
 
 class SingleInstanceMutex:
@@ -33,24 +46,18 @@ class SingleInstanceMutex:
 
     def acquire(self) -> bool:
         """Attempt to acquire the mutex. Returns ``True`` if we own it."""
-        if sys.platform != "win32":
+        if sys.platform != "win32" or _KERNEL32 is None:
             self.already_running = False
             return True
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
-        kernel32.CreateMutexW.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
         ctypes.set_last_error(0)
-        handle = kernel32.CreateMutexW(None, False, self.name)
+        handle = _KERNEL32.CreateMutexW(None, False, self.name)
         err = ctypes.get_last_error()
         if not handle:
             raise OSError(err, f"CreateMutexW failed for {self.name}")
 
         if err == _ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)
+            _KERNEL32.CloseHandle(handle)
             self._handle = None
             self.already_running = True
             return False
@@ -60,11 +67,8 @@ class SingleInstanceMutex:
         return True
 
     def release(self) -> None:
-        if self._handle is not None and sys.platform == "win32":
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle.restype = wintypes.BOOL
-            kernel32.CloseHandle(self._handle)
+        if self._handle is not None and sys.platform == "win32" and _KERNEL32 is not None:
+            _KERNEL32.CloseHandle(self._handle)
         self._handle = None
 
     def __enter__(self) -> "SingleInstanceMutex":
@@ -108,7 +112,7 @@ def write_runtime(
     *,
     port: int,
     host: str = "0.0.0.0",
-    version: str = "2.0.0",
+    version: str = "2.4.5",
     started_at: float | None = None,
     health: dict[str, Any] | None = None,
     status: str = "running",
@@ -145,12 +149,21 @@ def read_runtime(path: str | Path) -> dict[str, Any] | None:
         return None
 
 
-def clear_runtime(path: str | Path, only_if_pid: int | None = None) -> bool:
+def clear_runtime(
+    path: str | Path,
+    only_if_pid: int | None = None,
+    *,
+    only_if_raw_pid: Any = _UNSET_PID,
+) -> bool:
     """Remove ``data/runtime.json`` cleanly (optionally only if owned by PID)."""
     target = Path(path)
     if not target.exists():
         return False
-    if only_if_pid is not None:
+    if only_if_raw_pid is not _UNSET_PID:
+        info = read_runtime(target)
+        if info is None or info.get("pid") != only_if_raw_pid:
+            return False
+    elif only_if_pid is not None:
         info = read_runtime(target)
         try:
             rec_pid = int(info.get("pid", -1)) if info else -1
@@ -169,25 +182,17 @@ def is_pid_running(pid: int) -> bool:
     """Check whether a numeric PID currently refers to a live process."""
     if pid <= 0:
         return False
-    if sys.platform == "win32":
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
-        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if sys.platform == "win32" and _KERNEL32 is not None:
+        handle = _KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not handle:
             return False
         try:
             code = wintypes.DWORD(0)
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            if not _KERNEL32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return False
             return int(code.value) == _STILL_ACTIVE
         finally:
-            kernel32.CloseHandle(handle)
+            _KERNEL32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -296,12 +301,16 @@ def stop_running_instance(
     info = read_runtime(runtime_path)
     if not info:
         return {"ok": True, "stopped": False, "reason": "no_runtime_file", "pid": None}
+    raw_pid = info.get("pid")
     try:
-        pid = int(info.get("pid", 0) or 0)
+        pid = int(raw_pid or 0)
     except (TypeError, ValueError):
         pid = 0
-    if pid <= 0 or not is_pid_running(pid):
-        clear_runtime(runtime_path, only_if_pid=pid or None)
+    if pid <= 0:
+        clear_runtime(runtime_path, only_if_raw_pid=raw_pid)
+        return {"ok": True, "stopped": False, "reason": "stale_pid", "pid": pid}
+    if not is_pid_running(pid):
+        clear_runtime(runtime_path, only_if_pid=pid)
         return {"ok": True, "stopped": False, "reason": "stale_pid", "pid": pid}
     stopped = stop_pid_cleanly(pid, timeout=timeout, verify_substring=verify_substring)
     if stopped:

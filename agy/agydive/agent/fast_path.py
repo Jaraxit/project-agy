@@ -14,8 +14,10 @@ import time
 from typing import Any, Callable
 
 from ..engine import (
+    clear_last_input_error,
     get_foreground_window as engine_get_foreground_window,
     hotkey as engine_hotkey,
+    last_input_error,
     open_path_verified as engine_open_path_verified,
     resolve_desktop_item as engine_resolve_desktop_item,
     window_action as engine_window_action,
@@ -23,6 +25,12 @@ from ..engine import (
 
 from .dsl import parse_dsl_line
 from .safety import SafetyGate
+
+try:
+    from _ctypes import COMError as _COMError  # type: ignore[import-not-found]
+    _FAST_PATH_ERRORS: tuple[type[BaseException], ...] = (OSError, RuntimeError, _COMError)
+except Exception:
+    _FAST_PATH_ERRORS = (OSError, RuntimeError)
 
 # Stop/cancel phrases (including repeated STT variants like "стоп-стоп-сторон" / "стоп стоп!")
 _STOP_RE = re.compile(
@@ -136,6 +144,7 @@ class FastPathResult:
     blocked_reason: str = ""
     needs_confirm: bool = False
     confirm_action: Any = None
+    confirm_risk: str = "medium"
     action_summary: str = ""
 
 
@@ -264,7 +273,7 @@ def try_fast_path(
                     handled=True, kind="media", say="Плей/пауза.", chip="VOL",
                     latency_ms=(time.perf_counter() - t0) * 1000.0, action_summary="MEDIA play_pause",
                 )
-        except OSError as exc:
+        except _FAST_PATH_ERRORS as exc:
             return FastPathResult(
                 handled=True, kind="vol", blocked_reason=f"Аудиоустройство недоступно: {exc}", chip="STOP",
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
@@ -282,7 +291,21 @@ def try_fast_path(
         _, dec = _check("KEY win+m")
         if dec is not None and not dec.allowed:
             return FastPathResult(handled=True, kind="window", blocked_reason=dec.reason, chip="STOP")
-        hk_fn("win+m")
+        clear_last_input_error()
+        try:
+            res = hk_fn("win+m")
+        except _FAST_PATH_ERRORS as exc:
+            return FastPathResult(
+                handled=True, kind="window", blocked_reason=f"Ошибка горячей клавиши: {exc}", chip="STOP",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+        inp_err = last_input_error()
+        if res is False or inp_err is not None:
+            msg = str(inp_err.get("message")) if isinstance(inp_err, dict) else "hotkey failed"
+            return FastPathResult(
+                handled=True, kind="window", blocked_reason=f"Не удалось свернуть окна: {msg}", chip="STOP",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
         return FastPathResult(
             handled=True, kind="window", say="Рабочий стол.", chip="HOTKEY",
             latency_ms=(time.perf_counter() - t0) * 1000.0, action_summary="KEY win+m",
@@ -291,12 +314,15 @@ def try_fast_path(
         _, dec = _check("KEY win+up")
         if dec is not None and not dec.allowed:
             return FastPathResult(handled=True, kind="window", blocked_reason=dec.reason, chip="STOP")
-        fg = (foreground_window_fn or engine_get_foreground_window)()
-        fg_hwnd = getattr(fg, "hwnd", 0) if fg is not None else 0
-        fg_title = str(getattr(fg, "title", "") or "").strip()
-        if not fg_hwnd or fg_title.lower() in ("program manager",):
+        try:
+            fg = (foreground_window_fn or engine_get_foreground_window)()
+            fg_hwnd = getattr(fg, "hwnd", 0) if fg is not None else 0
+            fg_title = str(getattr(fg, "title", "") or "").strip()
+            if not fg_hwnd or fg_title.lower() in ("program manager",):
+                return FastPathResult(handled=False)
+            res = win_fn("maximize", fg_hwnd)
+        except _FAST_PATH_ERRORS:
             return FastPathResult(handled=False)
-        res = win_fn("maximize", fg_hwnd)
         ok = bool(res.get("ok", False)) if isinstance(res, dict) else bool(res)
         if not ok:
             return FastPathResult(handled=False)
@@ -308,12 +334,15 @@ def try_fast_path(
         _, dec = _check("KEY win+down")
         if dec is not None and not dec.allowed:
             return FastPathResult(handled=True, kind="window", blocked_reason=dec.reason, chip="STOP")
-        fg = (foreground_window_fn or engine_get_foreground_window)()
-        fg_hwnd = getattr(fg, "hwnd", 0) if fg is not None else 0
-        fg_title = str(getattr(fg, "title", "") or "").strip()
-        if not fg_hwnd or fg_title.lower() in ("program manager",):
+        try:
+            fg = (foreground_window_fn or engine_get_foreground_window)()
+            fg_hwnd = getattr(fg, "hwnd", 0) if fg is not None else 0
+            fg_title = str(getattr(fg, "title", "") or "").strip()
+            if not fg_hwnd or fg_title.lower() in ("program manager",):
+                return FastPathResult(handled=False)
+            res = win_fn("minimize", fg_hwnd)
+        except _FAST_PATH_ERRORS:
             return FastPathResult(handled=False)
-        res = win_fn("minimize", fg_hwnd)
         ok = bool(res.get("ok", False)) if isinstance(res, dict) else bool(res)
         if not ok:
             return FastPathResult(handled=False)
@@ -330,8 +359,28 @@ def try_fast_path(
                 blocked_reason=dec.reason,
                 needs_confirm=bool(dec.needs_confirm),
                 confirm_action=act if dec.needs_confirm else None,
+                confirm_risk=str(dec.risk),
                 chip="PAUSE" if dec.needs_confirm else "STOP",
             )
+        clear_last_input_error()
+        try:
+            res = hk_fn("alt+f4")
+        except _FAST_PATH_ERRORS as exc:
+            return FastPathResult(
+                handled=True, kind="window", blocked_reason=f"Ошибка закрытия окна: {exc}", chip="STOP",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+        inp_err = last_input_error()
+        if res is False or inp_err is not None:
+            msg = str(inp_err.get("message")) if isinstance(inp_err, dict) else "hotkey failed"
+            return FastPathResult(
+                handled=True, kind="window", blocked_reason=f"Не удалось закрыть окно: {msg}", chip="STOP",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+        return FastPathResult(
+            handled=True, kind="window", say="Закрываю окно.", chip="HOTKEY",
+            latency_ms=(time.perf_counter() - t0) * 1000.0, action_summary="KEY alt+f4",
+        )
 
     # 5. Deterministic app & Desktop folder/shortcut opening
     m_open = _OPEN_RE.match(clean)
@@ -354,9 +403,13 @@ def try_fast_path(
                     handled=True, kind="launch", blocked_reason=dec.reason,
                     needs_confirm=bool(dec.needs_confirm),
                     confirm_action=act if dec.needs_confirm else None,
+                    confirm_risk=str(dec.risk),
                     chip="STOP",
                 )
-            res = open_fn(exe, args, prefer_desktop=False)
+            try:
+                res = open_fn(exe, args, prefer_desktop=False)
+            except _FAST_PATH_ERRORS:
+                return FastPathResult(handled=False)
             ok = True if not isinstance(res, dict) else bool(res.get("ok", False))
             if not ok:
                 return FastPathResult(handled=False)
@@ -370,7 +423,10 @@ def try_fast_path(
             )
 
         # 5b. Desktop item / folder fuzzy resolution (<1 ms via engine!)
-        item = resolve_fn(target_clean, prefer_dirs=want_dir)
+        try:
+            item = resolve_fn(target_clean, prefer_dirs=want_dir)
+        except _FAST_PATH_ERRORS:
+            return FastPathResult(handled=False)
         if item is not None:
             act, dec = _check(f"LAUNCH {item.path}")
             if dec is not None and not dec.allowed:
@@ -378,9 +434,13 @@ def try_fast_path(
                     handled=True, kind="launch", blocked_reason=dec.reason,
                     needs_confirm=bool(dec.needs_confirm),
                     confirm_action=act if dec.needs_confirm else None,
+                    confirm_risk=str(dec.risk),
                     chip="STOP",
                 )
-            res = open_fn(item.path, "", prefer_desktop=False)
+            try:
+                res = open_fn(item.path, "", prefer_desktop=False)
+            except _FAST_PATH_ERRORS:
+                return FastPathResult(handled=False)
             ok = True if not isinstance(res, dict) else bool(res.get("ok", False))
             if not ok:
                 return FastPathResult(handled=False)

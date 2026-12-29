@@ -25,7 +25,6 @@ from .renderer import (
 )
 from .theme import (
     DIVE_THEME,
-    STATE_COLORS,
     CursorState,
     OverlayMode,
     parse_hex_color,
@@ -35,17 +34,19 @@ from .win32_layered import (
     MSG,
     PM_REMOVE,
     QS_ALLINPUT,
+    WM_DISPLAYCHANGE,
+    WM_DPICHANGED,
     LayeredSurface,
     enable_dpi_awareness,
     get_dpi_scale,
     get_monitor_work_rect,
     get_real_cursor_pos,
-    get_virtual_screen_rect,
-    get_window_click_through,
+    get_virtual_screen_bounds,
     high_res_timer,
-    set_window_click_through,
     user32,
 )
+
+_INFINITE_WAIT_MS = 0xFFFFFFFF
 
 Rect = Tuple[int, int, int, int]
 
@@ -178,6 +179,7 @@ class _SharedState:
     cur_y: float = 0.0
     vel_x: float = 0.0
     vel_y: float = 0.0
+    cursor_pos_dirty: bool = False
     dragging: bool = False
 
     # Bubble state
@@ -207,6 +209,7 @@ class _SharedState:
     hud_visible: bool = True
     hud_position: str = "bottom"
     hud_click_through: bool = False
+    hud_passthrough_dim_active: bool = False
     hud_alpha: int = 255
     hud_pending_restore_focus: bool = False
     mode: OverlayMode = OverlayMode.AUTO
@@ -236,6 +239,7 @@ class OverlayController:
     def __init__(self, config: Optional[OverlayConfig] = None) -> None:
         self.config = config or OverlayConfig()
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
         self._state = _SharedState(
             visible=bool(self.config.start_visible),
             exclude_from_capture=self.config.exclude_from_capture,
@@ -255,8 +259,11 @@ class OverlayController:
         self._cb_drag_lock = threading.Lock()
         self._cb_pending_drag: Optional[Tuple[int, int]] = None
         self._cb_drag_queued = False
-        self._start_error: Optional[BaseException] = None
+        self._start_error: Optional[Exception] = None
         self._hwnds: Dict[str, int] = {}
+        self._hud_surface_ref: Optional[LayeredSurface] = None
+        self._style_queue: "queue.SimpleQueue[Tuple[bool, threading.Event, list[bool]]]" = queue.SimpleQueue()
+        self._display_dirty = True
 
         # Performance stats
         self._frames_rendered = 0
@@ -272,38 +279,53 @@ class OverlayController:
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def start(self, wait_ready: bool = True, timeout: float = 5.0) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop_event.clear()
-        self._ready_event.clear()
-        self._wake_event.set()
-        self._start_error = None
-        self._cb_queue = queue.SimpleQueue()
-        with self._cb_drag_lock:
-            self._cb_pending_drag = None
-            self._cb_drag_queued = False
-        self._cb_thread = threading.Thread(target=self._cb_loop, name="AgyDiveCallbacks", daemon=True)
-        self._cb_thread.start()
-        self._thread = threading.Thread(target=self._run_loop, name="AgyDiveOverlay", daemon=True)
-        self._thread.start()
-        if wait_ready:
-            if not self._ready_event.wait(timeout=timeout):
-                raise TimeoutError("Overlay thread failed to initialize in time.")
-            if self._start_error is not None:
-                raise self._start_error
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._ready_event.clear()
+            self._wake_event.set()
+            self._start_error = None
+            self._cb_queue = queue.SimpleQueue()
+            with self._cb_drag_lock:
+                self._cb_pending_drag = None
+                self._cb_drag_queued = False
+            self._cb_thread = threading.Thread(target=self._cb_loop, name="AgyDiveCallbacks", daemon=True)
+            self._cb_thread.start()
+            self._thread = threading.Thread(target=self._run_loop, name="AgyDiveOverlay", daemon=True)
+            self._thread.start()
+            if wait_ready:
+                if not self._ready_event.wait(timeout=timeout):
+                    self._stop_locked(timeout=1.0)
+                    raise TimeoutError("Overlay thread failed to initialize in time.")
+                if self._start_error is not None:
+                    err = self._start_error
+                    self._stop_locked(timeout=1.0)
+                    raise err
 
-    def stop(self) -> None:
+    def _stop_locked(self, timeout: float = 3.0) -> None:
         self._stop_event.set()
         self._wake_event.set()
-        if self._thread is not None and self._thread.is_alive():
-            if threading.current_thread() is not self._thread:
-                self._thread.join(timeout=3.0)
+        tid = self._thread_id
+        if tid:
+            try:
+                user32.PostThreadMessageW(tid, 0, 0, 0)
+            except Exception:
+                pass
+        t = self._thread
+        if t is not None and t.is_alive() and threading.current_thread() is not t:
+            t.join(timeout=timeout)
         self._thread = None
-        if self._cb_thread is not None and self._cb_thread.is_alive():
+        cbt = self._cb_thread
+        if cbt is not None and cbt.is_alive():
             self._cb_queue.put(None)
-            if threading.current_thread() is not self._cb_thread:
-                self._cb_thread.join(timeout=1.5)
+            if threading.current_thread() is not cbt:
+                cbt.join(timeout=min(1.5, timeout))
         self._cb_thread = None
+
+    def stop(self) -> None:
+        with self._lifecycle_lock:
+            self._stop_locked(timeout=3.0)
 
     def __enter__(self) -> "OverlayController":
         self.start()
@@ -364,6 +386,7 @@ class OverlayController:
                 st.cur_y = fy
                 st.vel_x = 0.0
                 st.vel_y = 0.0
+                st.cursor_pos_dirty = True
             st.target_x = fx
             st.target_y = fy
         self._wake()
@@ -730,20 +753,50 @@ class OverlayController:
         with self._lock:
             return self._state.hud_rect
 
+    def _apply_hud_click_through_sync(self, flag: bool, timeout: float = 0.5) -> bool:
+        """Marshal WS_EX_TRANSPARENT mutation onto the owning overlay thread (race & deadlock-free)."""
+        if self._thread is None or not self._thread.is_alive():
+            return True
+        if threading.current_thread() is self._thread:
+            surf = self._hud_surface_ref
+            return surf.set_click_through(flag) if surf is not None else True
+        done = threading.Event()
+        result: list[bool] = [True]
+        self._style_queue.put((flag, done, result))
+        self._wake()
+        if not done.wait(timeout=timeout):
+            return False
+        return result[0]
+
+    def _drain_style_queue(self, hud_win: HudBarWindow) -> None:
+        while True:
+            try:
+                flag, done, result = self._style_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                result[0] = hud_win.surface.set_click_through(flag)
+            except Exception:
+                result[0] = False
+            finally:
+                done.set()
+
     def set_hud_click_through(self, enabled: bool) -> bool:
-        """Toggle WS_EX_TRANSPARENT on the HUD immediately (<0.1 ms) so clicks pass through."""
+        """Toggle WS_EX_TRANSPARENT on the HUD on the owning thread so clicks pass through."""
         flag = bool(enabled)
         with self._lock:
             self._state.hud_click_through = flag
             if flag:
                 self._state.hud_pending_restore_focus = True
+            elif self._state.hud_passthrough_dim_active:
+                self._state.hud_passthrough_dim_active = False
+                self._state.hud_alpha = 255
             self._state.hud_dirty = True
-            hud_hwnd = self._hwnds.get("hud", 0)
-        ok = True
-        if hud_hwnd:
-            ok = set_window_click_through(hud_hwnd, flag)
+            has_hud = bool(self._hwnds.get("hud", 0))
+        if has_hud:
+            return self._apply_hud_click_through_sync(flag)
         self._wake()
-        return ok
+        return True
 
     def set_hud_passthrough_dim(self, active: bool, *, dim_alpha: float = 0.25) -> bool:
         """Enable click-through + dim HUD opacity while the agent executes desktop actions."""
@@ -751,16 +804,16 @@ class OverlayController:
         alpha = int(round(max(0.05, min(1.0, float(dim_alpha))) * 255)) if flag else 255
         with self._lock:
             self._state.hud_click_through = flag
+            self._state.hud_passthrough_dim_active = flag
             self._state.hud_alpha = alpha
             if flag:
                 self._state.hud_pending_restore_focus = True
             self._state.hud_dirty = True
-            hud_hwnd = self._hwnds.get("hud", 0)
-        ok = True
-        if hud_hwnd:
-            ok = set_window_click_through(hud_hwnd, flag)
+            has_hud = bool(self._hwnds.get("hud", 0))
+        if has_hud:
+            return self._apply_hud_click_through_sync(flag)
         self._wake()
-        return ok
+        return True
 
     def restore_hud_focus(self) -> bool:
         """If the HUD input holds focus, blur it and restore the previous external app."""
@@ -914,6 +967,8 @@ class OverlayController:
     def _pump_messages(self) -> None:
         msg = MSG()
         while user32.PeekMessageW(msg, None, 0, 0, PM_REMOVE):
+            if msg.message in (WM_DISPLAYCHANGE, WM_DPICHANGED):
+                self._display_dirty = True
             user32.TranslateMessage(msg)
             user32.DispatchMessageW(msg)
 
@@ -1015,6 +1070,7 @@ class OverlayController:
                     "effects": effects_surf.hwnd,
                     "hud": hud_win.hwnd,
                 }
+                self._hud_surface_ref = hud_win.surface
             self._ready_event.set()
 
             target_dt = 1.0 / max(15, int(self.config.target_fps))
@@ -1026,271 +1082,332 @@ class OverlayController:
             last_effects_present = False
             last_topmost_ts = 0.0
             last_visible = False
+            cached_vbounds = get_virtual_screen_bounds()
+            cached_vbounds_ts = last_frame
+            cached_mon_work: dict[tuple[int, int], tuple[float, Rect]] = {}
+            timer_cm = None
 
-            with high_res_timer(1):
-                while not self._stop_event.is_set():
-                    self._pump_messages()
-                    frame_start = time.perf_counter()
-                    dt = min(0.05, max(0.001, frame_start - last_frame))
-                    last_frame = frame_start
-                    now = frame_start
+            def _get_vbounds_cached(ts: float) -> Rect:
+                nonlocal cached_vbounds, cached_vbounds_ts
+                if self._display_dirty or (ts - cached_vbounds_ts) >= 0.5:
+                    cached_vbounds = get_virtual_screen_bounds()
+                    cached_vbounds_ts = ts
+                return cached_vbounds
 
-                    # Optional sync to real physical cursor
-                    if self.config.follow_real_cursor:
-                        px, py = get_real_cursor_pos()
-                        with self._lock:
-                            self._state.target_x = float(px)
-                            self._state.target_y = float(py)
+            def _get_mon_work_cached(px: float, py: float, ts: float) -> Rect:
+                if self._display_dirty:
+                    cached_mon_work.clear()
+                key = (int(px) // 64, int(py) // 64)
+                entry = cached_mon_work.get(key)
+                if entry is not None and (ts - entry[0]) < 0.5:
+                    return entry[1]
+                r = get_monitor_work_rect(px, py)
+                if len(cached_mon_work) > 16:
+                    cached_mon_work.clear()
+                cached_mon_work[key] = (ts, r)
+                return r
 
+            while not self._stop_event.is_set():
+                # Clear wake event BEFORE reading state so wakes arriving mid-frame are never dropped.
+                self._wake_event.clear()
+                self._pump_messages()
+                self._drain_style_queue(hud_win)
+                frame_start = time.perf_counter()
+                dt = min(0.05, max(0.001, frame_start - last_frame))
+                last_frame = frame_start
+                now = frame_start
+
+                # Optional sync to real physical cursor
+                if self.config.follow_real_cursor:
+                    px, py = get_real_cursor_pos()
                     with self._lock:
-                        st = self._state
-                        if st.exclude_dirty:
-                            ex = st.exclude_from_capture
-                            cursor_surf.set_exclude_from_capture(ex)
-                            bubble_surf.set_exclude_from_capture(ex)
-                            effects_surf.set_exclude_from_capture(ex)
-                            hud_win.surface.set_exclude_from_capture(ex)
-                            st.exclude_dirty = False
+                        self._state.target_x = float(px)
+                        self._state.target_y = float(py)
 
-                        visible = st.visible
-                        if last_visible and not visible:
-                            st.trail.clear()
-                            st.ripples.clear()
-                            st.override_toast = None
-                        last_visible = visible
-                        cursor_moved = self._step_spring(dt, now) if visible else False
+                with self._lock:
+                    st = self._state
+                    if st.exclude_dirty:
+                        ex = st.exclude_from_capture
+                        cursor_surf.set_exclude_from_capture(ex)
+                        bubble_surf.set_exclude_from_capture(ex)
+                        effects_surf.set_exclude_from_capture(ex)
+                        hud_win.surface.set_exclude_from_capture(ex)
+                        st.exclude_dirty = False
 
-                        # Prune expired trails, ripples, annotations
-                        if st.trail:
-                            st.trail = [
-                                tp
-                                for tp in st.trail
-                                if (now - tp.t) < (TRAIL_TTL_DRAG_S if tp.dragging else TRAIL_TTL_GLIDE_S)
-                            ]
-                        if st.ripples:
-                            st.ripples = [rp for rp in st.ripples if (now - rp.created_at) < rp.duration_s]
-                        if st.annotations:
-                            st.annotations = [
-                                a for a in st.annotations if a.ttl_s <= 0 or (now - a.created_at) < a.ttl_s
-                            ]
+                    visible = st.visible
+                    if last_visible and not visible:
+                        st.trail.clear()
+                        st.ripples.clear()
+                        st.override_toast = None
+                    last_visible = visible
+                    cursor_moved = self._step_spring(dt, now) if visible else False
+                    cursor_pos_dirty = st.cursor_pos_dirty
+                    st.cursor_pos_dirty = False
 
-                        # Snapshot values needed outside lock
-                        cur_x, cur_y = st.cur_x, st.cur_y
-                        c_state = st.cursor_state
-                        c_vis = visible and self.config.enable_cursor and st.cursor_visible
-                        anns = list(st.annotations)
-                        trail = list(st.trail)
-                        ripples = list(st.ripples)
+                    # Prune expired trails, ripples, annotations
+                    if st.trail:
+                        st.trail = [
+                            tp
+                            for tp in st.trail
+                            if (now - tp.t) < (TRAIL_TTL_DRAG_S if tp.dragging else TRAIL_TTL_GLIDE_S)
+                        ]
+                    if st.ripples:
+                        st.ripples = [rp for rp in st.ripples if (now - rp.created_at) < rp.duration_s]
+                    if st.annotations:
+                        st.annotations = [
+                            a for a in st.annotations if a.ttl_s <= 0 or (now - a.created_at) < a.ttl_s
+                        ]
 
-                        # Bubble lifetime & fade calculation
-                        b_vis = visible and self.config.enable_bubble and st.bubble_visible
-                        b_alpha = 255
-                        b_text = st.bubble_text
-                        b_status = st.bubble_status
-                        b_action = st.bubble_action
-                        b_lat = st.bubble_latency_ms
-                        b_stream = st.bubble_streaming
-                        b_anchor = st.bubble_anchor
-                        b_avoid = st.bubble_avoid_rect
-                        b_actor = st.bubble_actor
-                        b_silent = st.bubble_silent
-                        b_chain = st.bubble_chain_label
-                        if b_vis:
-                            age_in = now - st.bubble_created_at
-                            fade_in = min(1.0, age_in / 0.16)
-                            if (
-                                not b_stream
-                                and st.bubble_ttl_s > 0
-                                and st.bubble_fade_start is None
-                                and (now - st.bubble_updated_at) >= st.bubble_ttl_s
-                            ):
-                                st.bubble_fade_start = now
-                            fade_out = 1.0
-                            if st.bubble_fade_start is not None:
-                                fade_out = 1.0 - (now - st.bubble_fade_start) / 0.24
-                                if fade_out <= 0.0:
-                                    st.bubble_visible = False
-                                    st.bubble_fade_start = None
-                                    b_vis = False
-                            b_alpha = int(max(0.0, min(1.0, fade_in * fade_out)) * 255)
-                        b_dirty = st.bubble_dirty
-                        st.bubble_dirty = False
+                    # Expire bubble TTL based on wall time even when overlay is hidden.
+                    if st.bubble_visible:
+                        if (
+                            not st.bubble_streaming
+                            and st.bubble_ttl_s > 0
+                            and st.bubble_fade_start is None
+                            and (now - st.bubble_updated_at) >= st.bubble_ttl_s
+                        ):
+                            st.bubble_fade_start = now
+                        if st.bubble_fade_start is not None:
+                            fade_out = 1.0 - (now - st.bubble_fade_start) / 0.24
+                            if fade_out <= 0.0:
+                                st.bubble_visible = False
+                                st.bubble_fade_start = None
+                    if st.override_toast and (now - st.override_created_at) >= st.override_ttl_s:
+                        st.override_toast = None
 
-                        # Sync HUD values
-                        hud_vis = visible and st.hud_visible
-                        hud_pos_mode = st.hud_position
-                        hud_ct = st.hud_click_through
-                        hud_alpha = st.hud_alpha
-                        hud_restore_fg = st.hud_pending_restore_focus
-                        st.hud_pending_restore_focus = False
-                        hud_win.mode = st.mode
-                        hud_win.actor = st.actor
-                        hud_win.silent = st.silent
-                        hud_win.chain_label = st.chain_label
-                        hud_win.model_label = st.model_label
-                        hud_win.latency_ms = st.latency_ms
-                        hud_win.mic_active = st.mic_active
-                        hud_win.mic_level = st.mic_level
-                        if st.override_toast:
-                            ov_age = now - st.override_created_at
-                            if ov_age >= st.override_ttl_s:
-                                st.override_toast = None
-                                hud_win.override_toast = None
-                            else:
-                                hud_win.override_toast = st.override_toast
-                                fi = min(1.0, ov_age / 0.15)
-                                fo = min(1.0, (st.override_ttl_s - ov_age) / 0.35)
-                                hud_win.override_alpha = fi * fo
-                        else:
-                            hud_win.override_toast = None
+                    # Snapshot values needed outside lock
+                    cur_x, cur_y = st.cur_x, st.cur_y
+                    c_state = st.cursor_state
+                    c_vis = visible and self.config.enable_cursor and st.cursor_visible
+                    anns = list(st.annotations)
+                    trail = list(st.trail)
+                    ripples = list(st.ripples)
 
-                        if st.hud_pending_reset_dock:
-                            hud_win.set_custom_pos(None)
-                            st.hud_pending_reset_dock = False
-                        if st.hud_pending_pos is not None:
-                            hud_win.set_custom_pos(st.hud_pending_pos)
-                            st.hud_pending_pos = None
-                        if st.hud_pending_input_text is not None:
-                            hud_win.input_text = st.hud_pending_input_text
-                            hud_win.caret_pos = len(hud_win.input_text)
-                            st.hud_pending_input_text = None
-                        if st.hud_dirty:
+                    # Bubble display & fade calculation
+                    b_vis = visible and self.config.enable_bubble and st.bubble_visible
+                    b_alpha = 255
+                    b_text = st.bubble_text
+                    b_status = st.bubble_status
+                    b_action = st.bubble_action
+                    b_lat = st.bubble_latency_ms
+                    b_stream = st.bubble_streaming
+                    b_anchor = st.bubble_anchor
+                    b_avoid = st.bubble_avoid_rect
+                    b_actor = st.bubble_actor
+                    b_silent = st.bubble_silent
+                    b_chain = st.bubble_chain_label
+                    if b_vis:
+                        age_in = now - st.bubble_created_at
+                        fade_in = min(1.0, age_in / 0.16)
+                        fade_out = 1.0
+                        if st.bubble_fade_start is not None:
+                            fade_out = max(0.0, 1.0 - (now - st.bubble_fade_start) / 0.24)
+                        b_alpha = int(max(0.0, min(1.0, fade_in * fade_out)) * 255)
+                    b_dirty = st.bubble_dirty
+                    st.bubble_dirty = False
+
+                    # Sync HUD values
+                    hud_vis = visible and st.hud_visible
+                    hud_pos_mode = st.hud_position
+                    hud_ct = st.hud_click_through
+                    hud_alpha = st.hud_alpha
+                    hud_restore_fg = st.hud_pending_restore_focus
+                    st.hud_pending_restore_focus = False
+                    hud_win.mode = st.mode
+                    hud_win.actor = st.actor
+                    hud_win.silent = st.silent
+                    hud_win.chain_label = st.chain_label
+                    hud_win.model_label = st.model_label
+                    hud_win.latency_ms = st.latency_ms
+                    hud_win.mic_active = st.mic_active
+                    hud_win.mic_level = st.mic_level
+                    if st.override_toast:
+                        ov_age = now - st.override_created_at
+                        hud_win.override_toast = st.override_toast
+                        fi = min(1.0, ov_age / 0.15)
+                        fo = min(1.0, (st.override_ttl_s - ov_age) / 0.35)
+                        hud_win.override_alpha = fi * fo
+                    else:
+                        hud_win.override_toast = None
+
+                    if st.hud_pending_reset_dock:
+                        hud_win.set_custom_pos(None)
+                        st.hud_pending_reset_dock = False
+                    if st.hud_pending_pos is not None:
+                        hud_win.set_custom_pos(st.hud_pending_pos)
+                        st.hud_pending_pos = None
+                    if st.hud_pending_input_text is not None:
+                        hud_win.input_text = st.hud_pending_input_text
+                        hud_win.caret_pos = len(hud_win.input_text)
+                        hud_win.select_all = False
+                        st.hud_pending_input_text = None
+                    if st.hud_dirty:
+                        hud_win._dirty = True
+                        st.hud_dirty = False
+
+                # Recompute active monitor work area and DPI scale dynamically on monitor/display change.
+                if visible:
+                    mon_work_cur = _get_mon_work_cached(cur_x, cur_y, now)
+                    if self._display_dirty or mon_work_cur != work:
+                        work = mon_work_cur
+                        new_scale = get_dpi_scale(cur_x, cur_y)
+                        if abs(new_scale - scale) > 0.01:
+                            scale = new_scale
+                            cursor_renderer = CursorSpriteRenderer(scale=scale, user_scale=self.config.cursor_scale)
+                            hud_win.scale = scale
                             hud_win._dirty = True
-                            st.hud_dirty = False
+                            last_bubble_key = None
+                            last_cursor_render_ts = 0.0
+                        self._display_dirty = False
 
-                    active_layers = 0
-                    did_work = False
+                active_layers = 0
+                did_work = False
 
-                    # Keep z-order cleanly above newly popped apps occasionally
-                    if now - last_topmost_ts > 1.5:
-                        last_topmost_ts = now
-                        effects_surf.ensure_topmost()
-                        bubble_surf.ensure_topmost()
-                        cursor_surf.ensure_topmost()
-                        hud_win.surface.ensure_topmost()
+                # Keep z-order cleanly above newly popped apps occasionally
+                if visible and (now - last_topmost_ts > 1.5):
+                    last_topmost_ts = now
+                    effects_surf.ensure_topmost()
+                    bubble_surf.ensure_topmost()
+                    cursor_surf.ensure_topmost()
+                    hud_win.surface.ensure_topmost()
 
-                    # 1. Effects & Guidance Annotations (lowest overlay z-layer)
-                    if visible and (anns or trail or ripples):
-                        res = render_annotations_and_effects(
-                            annotations=anns,
-                            trail=trail,
-                            ripples=ripples,
-                            cursor_xy=(cur_x, cur_y),
-                            now=now,
-                            scale=scale,
-                            screen_bounds=get_virtual_screen_rect(),
-                        )
-                        if res is not None:
-                            eff_img, ex, ey = res
-                            effects_surf.present(eff_img, ex, ey, alpha=255)
-                            last_effects_present = True
-                            active_layers += 1
-                            did_work = True
-                        elif last_effects_present:
-                            effects_surf.hide()
-                            last_effects_present = False
+                # 1. Effects & Guidance Annotations (lowest overlay z-layer)
+                if visible and (anns or trail or ripples):
+                    res = render_annotations_and_effects(
+                        annotations=anns,
+                        trail=trail,
+                        ripples=ripples,
+                        cursor_xy=(cur_x, cur_y),
+                        now=now,
+                        scale=scale,
+                        screen_bounds=_get_vbounds_cached(now),
+                    )
+                    if res is not None:
+                        eff_img, ex, ey = res
+                        effects_surf.present(eff_img, ex, ey, alpha=255)
+                        last_effects_present = True
+                        active_layers += 1
+                        did_work = True
                     elif last_effects_present:
                         effects_surf.hide()
                         last_effects_present = False
+                elif last_effects_present:
+                    effects_surf.hide()
+                    last_effects_present = False
 
-                    # 2. Floating Response Bubble (middle layer, zero re-render on pure move)
-                    if b_vis:
-                        caret_on = b_stream and (int(now * 2.4) % 2 == 0)
-                        b_key = (b_text, b_status, b_action, b_lat, c_state, b_stream, caret_on, scale, b_actor, b_silent, b_chain)
-                        b_rerendered = b_dirty or b_key != last_bubble_key or last_bubble_img is None
-                        if b_rerendered:
-                            last_bubble_img = render_bubble(
-                                b_text,
-                                status=b_status,
-                                action=b_action,
-                                latency_ms=b_lat,
-                                state=c_state,
-                                streaming=b_stream,
-                                caret_on=caret_on,
-                                scale=scale,
-                                max_width_logical=self.config.bubble_max_width_px,
-                                actor=b_actor,
-                                silent=b_silent,
-                                chain_label=b_chain,
-                            )
-                            last_bubble_key = b_key
-                            did_work = True
-                        anchor = b_anchor if b_anchor is not None else (cur_x, cur_y)
-                        mon_work = get_monitor_work_rect(anchor[0], anchor[1])
-                        avoids: List[Rect] = []
-                        if b_avoid is not None:
-                            avoids.append(b_avoid)
-                        for a in anns:
-                            avoids.append(a.rect)
-                        if hud_win.surface.visible:
-                            avoids.append(hud_win.surface.rect)
-                        bx, by = place_bubble_rect(
-                            anchor,
-                            last_bubble_img.size,
-                            mon_work,
-                            scale=scale,
-                            avoid_rects=tuple(avoids),
-                        )
-                        if b_rerendered or not bubble_surf.visible:
-                            bubble_surf.present(last_bubble_img, bx, by, alpha=b_alpha)
-                        else:
-                            alpha_arg = b_alpha if (b_alpha < 255 or bubble_surf._blend.SourceConstantAlpha != 255) else None
-                            bubble_surf.move(bx, by, alpha=alpha_arg)
-                        if b_alpha < 255:
-                            did_work = True
-                        active_layers += 1
-                    else:
-                        bubble_surf.hide()
+                # 2. Interactive Command HUD (render before bubble so bubble avoids current-frame HUD rect)
+                if hud_win.surface.click_through != hud_ct:
+                    hud_win.surface.set_click_through(hud_ct)
+                if hud_restore_fg and hud_win.input_focused:
+                    hud_win.restore_prev_focus()
+                mon_work_hud = _get_mon_work_cached(cur_x, cur_y, now) if not hud_win.custom_pos else work
+                hud_rendered = hud_win.render_and_present(
+                    visible=hud_vis,
+                    dock_position=hud_pos_mode,
+                    dock_margin_px=self.config.hud_margin_px,
+                    work_rect=mon_work_hud,
+                    now=now,
+                    alpha=hud_alpha,
+                )
+                if hud_vis:
+                    active_layers += 1
+                if hud_rendered:
+                    did_work = True
+                with self._lock:
+                    self._state.hud_rect = hud_win.surface.rect if hud_win.surface.visible else None
 
-                    # 3. AI Software Cursor (above bubble/annotations for crisp visibility)
-                    if c_vis:
-                        # Animate smoothly at 60fps for active states, ~20fps breathing when idle/watching
-                        min_anim_dt = 0.05 if c_state in (CursorState.IDLE, CursorState.WATCHING) else target_dt * 0.9
-                        re_render_cur = (
-                            c_state != last_cursor_state
-                            or not cursor_surf.visible
-                            or (now - last_cursor_render_ts) >= min_anim_dt
-                        )
-                        hx, hy = cursor_renderer.hotspot
-                        dst_x = int(round(cur_x - hx))
-                        dst_y = int(round(cur_y - hy))
-                        if re_render_cur:
-                            cur_img = cursor_renderer.render(c_state, now)
-                            cursor_surf.present(cur_img, dst_x, dst_y, alpha=255)
-                            last_cursor_render_ts = now
-                            last_cursor_state = c_state
-                            did_work = True
-                        elif cursor_moved:
-                            cursor_surf.move(dst_x, dst_y)
-                            did_work = True
-                        active_layers += 1
-                    else:
-                        cursor_surf.hide()
-
-                    # 4. Interactive Command HUD (topmost interactive pill)
-                    if hud_win.surface.click_through != hud_ct:
-                        hud_win.surface.set_click_through(hud_ct)
-                    if hud_restore_fg and hud_win.input_focused:
-                        hud_win.restore_prev_focus()
-                    mon_work_hud = get_monitor_work_rect(cur_x, cur_y) if not hud_win.custom_pos else work
-                    hud_rendered = hud_win.render_and_present(
-                        visible=hud_vis,
-                        dock_position=hud_pos_mode,
-                        dock_margin_px=self.config.hud_margin_px,
-                        work_rect=mon_work_hud,
-                        now=now,
-                        alpha=hud_alpha,
+                # 3. Floating Response Bubble (middle layer, zero re-render on pure move)
+                if b_vis:
+                    caret_on = b_stream and (int(now * 2.4) % 2 == 0)
+                    b_key = (
+                        b_text,
+                        b_status,
+                        b_action,
+                        b_lat,
+                        c_state,
+                        b_stream,
+                        caret_on,
+                        scale,
+                        self.config.bubble_max_width_px,
+                        b_actor,
+                        b_silent,
+                        b_chain,
                     )
-                    if hud_vis:
-                        active_layers += 1
-                    if hud_rendered:
+                    b_rerendered = b_dirty or b_key != last_bubble_key or last_bubble_img is None
+                    if b_rerendered:
+                        last_bubble_img = render_bubble(
+                            b_text,
+                            status=b_status,
+                            action=b_action,
+                            latency_ms=b_lat,
+                            state=c_state,
+                            streaming=b_stream,
+                            caret_on=caret_on,
+                            scale=scale,
+                            max_width_logical=self.config.bubble_max_width_px,
+                            actor=b_actor,
+                            silent=b_silent,
+                            chain_label=b_chain,
+                        )
+                        last_bubble_key = b_key
                         did_work = True
-                    with self._lock:
-                        self._state.hud_rect = hud_win.surface.rect if hud_win.surface.visible else None
+                    anchor = b_anchor if b_anchor is not None else (cur_x, cur_y)
+                    mon_work = _get_mon_work_cached(anchor[0], anchor[1], now)
+                    avoids: List[Rect] = []
+                    if b_avoid is not None:
+                        avoids.append(b_avoid)
+                    for a in anns:
+                        avoids.append(a.rect)
+                    if hud_win.surface.visible:
+                        avoids.append(hud_win.surface.rect)
+                    bx, by = place_bubble_rect(
+                        anchor,
+                        last_bubble_img.size,
+                        mon_work,
+                        scale=scale,
+                        avoid_rects=tuple(avoids),
+                    )
+                    if b_rerendered or not bubble_surf.visible:
+                        bubble_surf.present(last_bubble_img, bx, by, alpha=b_alpha)
+                    else:
+                        alpha_arg = b_alpha if (b_alpha < 255 or bubble_surf.constant_alpha != 255) else None
+                        bubble_surf.move(bx, by, alpha=alpha_arg)
+                    if b_alpha < 255:
+                        did_work = True
+                    active_layers += 1
+                else:
+                    bubble_surf.hide()
 
-                    # Performance accounting
-                    frame_ms = (time.perf_counter() - frame_start) * 1000.0
-                    if did_work or cursor_moved:
+                # 4. AI Software Cursor (above bubble/annotations for crisp visibility)
+                if c_vis:
+                    # Animate smoothly at 60fps for active states, ~20fps breathing when idle/watching
+                    min_anim_dt = 0.05 if c_state in (CursorState.IDLE, CursorState.WATCHING) else target_dt * 0.9
+                    re_render_cur = (
+                        c_state != last_cursor_state
+                        or not cursor_surf.visible
+                        or (now - last_cursor_render_ts) >= min_anim_dt
+                    )
+                    hx, hy = cursor_renderer.hotspot
+                    dst_x = int(round(cur_x - hx))
+                    dst_y = int(round(cur_y - hy))
+                    if re_render_cur:
+                        cur_img = cursor_renderer.render(c_state, now)
+                        cursor_surf.present(cur_img, dst_x, dst_y, alpha=255)
+                        last_cursor_render_ts = now
+                        last_cursor_state = c_state
+                        did_work = True
+                    elif cursor_moved or cursor_pos_dirty:
+                        cursor_surf.move(dst_x, dst_y)
+                        did_work = True
+                    active_layers += 1
+                else:
+                    cursor_surf.hide()
+
+                # Performance accounting (under _lock so get_stats() always sees a consistent snapshot)
+                frame_ms = (time.perf_counter() - frame_start) * 1000.0
+                stat_elapsed = time.perf_counter() - self._last_stat_ts
+                with self._lock:
+                    if did_work or cursor_moved or cursor_pos_dirty:
                         self._frames_rendered += 1
                         self._stat_frame_count += 1
                         self._last_frame_ms = frame_ms
@@ -1300,7 +1417,6 @@ class OverlayController:
                             else self._avg_frame_ms * 0.9 + frame_ms * 0.1
                         )
                     self._active_layers = active_layers
-                    stat_elapsed = time.perf_counter() - self._last_stat_ts
                     if stat_elapsed >= 0.5:
                         cpu_now = time.process_time()
                         self._measured_fps = self._stat_frame_count / stat_elapsed
@@ -1309,39 +1425,56 @@ class OverlayController:
                         self._last_stat_ts = time.perf_counter()
                         self._stat_cpu_start = cpu_now
 
-                    # Adaptive pacing: rock-steady target_fps when animating, low-CPU sleep when quiet/hidden
-                    is_busy = bool(
-                        visible
-                        and (
-                            anns
-                            or trail
-                            or ripples
-                            or cursor_moved
-                            or b_stream
-                            or (b_vis and b_alpha < 255)
-                            or hud_win.needs_animation()
-                            or self.config.follow_real_cursor
-                            or c_state in (CursorState.WATCHING, CursorState.LISTENING, CursorState.THINKING, CursorState.ACTING)
-                        )
+                # Adaptive pacing:
+                # - Hidden: release 1ms timer and block INFINITE until woken by state/OS message.
+                # - Active animation: hold ref-counted 1ms timer and wait via MsgWaitForMultipleObjects.
+                # - Quiet/WATCHING: release 1ms timer and wake gently at ~20fps (50ms).
+                is_busy = bool(
+                    visible
+                    and (
+                        anns
+                        or trail
+                        or ripples
+                        or cursor_moved
+                        or cursor_pos_dirty
+                        or b_stream
+                        or (b_vis and b_alpha < 255)
+                        or hud_win.needs_animation()
+                        or self.config.follow_real_cursor
+                        or c_state in (CursorState.LISTENING, CursorState.THINKING, CursorState.ACTING)
                     )
-                    sleep_s = (target_dt if is_busy else 0.04) - (time.perf_counter() - frame_start)
-                    if is_busy and sleep_s > 0.001:
-                        # Tightly cap active animation at target_fps instead of over-spinning on WM_NULL wakes
-                        time.sleep(sleep_s)
-                        self._wake_event.clear()
-                    else:
-                        wait_ms = max(0, int(sleep_s * 1000.0))
-                        if wait_ms > 0:
-                            self._wake_event.clear()
-                            if not self._wake_event.is_set() and not self._stop_event.is_set():
-                                user32.MsgWaitForMultipleObjects(0, None, False, wait_ms, QS_ALLINPUT)
-                        else:
-                            self._wake_event.clear()
-        except BaseException as exc:
+                )
+                if is_busy and timer_cm is None:
+                    timer_cm = high_res_timer(1)
+                    timer_cm.__enter__()
+                elif not is_busy and timer_cm is not None:
+                    timer_cm.__exit__(None, None, None)
+                    timer_cm = None
+
+                if not visible:
+                    if not self._wake_event.is_set() and not self._stop_event.is_set():
+                        user32.MsgWaitForMultipleObjects(0, None, False, _INFINITE_WAIT_MS, QS_ALLINPUT)
+                else:
+                    cadence_s = target_dt if is_busy else 0.05
+                    sleep_s = cadence_s - (time.perf_counter() - frame_start)
+                    wait_ms = max(0, int(sleep_s * 1000.0))
+                    if wait_ms > 0 and not self._wake_event.is_set() and not self._stop_event.is_set():
+                        user32.MsgWaitForMultipleObjects(0, None, False, wait_ms, QS_ALLINPUT)
+        except Exception as exc:
             logging.getLogger("agydive.overlay").exception("Overlay loop exited with error: %s", exc)
-            self._start_error = exc
+            if not self._ready_event.is_set():
+                self._start_error = exc
             self._ready_event.set()
         finally:
+            while True:
+                try:
+                    _flag, done, result = self._style_queue.get_nowait()
+                except queue.Empty:
+                    break
+                result[0] = False
+                done.set()
+            if timer_cm is not None:
+                timer_cm.__exit__(None, None, None)
             if hud_win is not None:
                 hud_win.destroy()
             if cursor_surf is not None:
@@ -1351,5 +1484,6 @@ class OverlayController:
             if effects_surf is not None:
                 effects_surf.destroy()
             with self._lock:
+                self._hud_surface_ref = None
                 self._hwnds.clear()
                 self._thread_id = 0

@@ -39,17 +39,55 @@ def _clean_remark(text: str, max_words: int = MAX_WORDS) -> str:
     return clean
 
 
+class _LazyScreenCapturer:
+    """Lazily caches one ScreenCapture instance and recreates it only on error."""
+
+    def __init__(self, max_edge: int = DEFAULT_MAX_EDGE, quality: int = DEFAULT_JPEG_QUALITY) -> None:
+        self._max_edge = max_edge
+        self._quality = quality
+        self._lock = threading.Lock()
+        self._cap: Any | None = None
+
+    def capture(self) -> bytes | None:
+        with self._lock:
+            try:
+                if self._cap is None:
+                    from agydive.engine.capture import ScreenCapture  # type: ignore
+
+                    self._cap = ScreenCapture(max_edge=self._max_edge, jpeg_quality=self._quality)
+                frame = self._cap.capture_full(max_edge=self._max_edge, jpeg_quality=self._quality)
+                return bytes(frame.jpeg_bytes) if getattr(frame, "jpeg_bytes", None) else None
+            except Exception as exc:
+                log.warning("ScreenCommentator capture failed: %s", exc)
+                self._close_locked()
+                return None
+
+    def _close_locked(self) -> None:
+        cap = self._cap
+        self._cap = None
+        if cap is not None and hasattr(cap, "close"):
+            try:
+                cap.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+
+_DEFAULT_CAPTURER = _LazyScreenCapturer()
+
+
 def _default_capture_jpeg(max_edge: int = DEFAULT_MAX_EDGE, quality: int = DEFAULT_JPEG_QUALITY) -> bytes | None:
     """Capture a lightweight full-screen JPEG without touching the mouse."""
+    if max_edge == DEFAULT_MAX_EDGE and quality == DEFAULT_JPEG_QUALITY:
+        return _DEFAULT_CAPTURER.capture()
+    cap = _LazyScreenCapturer(max_edge=max_edge, quality=quality)
     try:
-        from agydive.engine.capture import ScreenCapture  # type: ignore
-
-        with ScreenCapture(max_edge=max_edge, jpeg_quality=quality) as cap:
-            frame = cap.capture_full(max_edge=max_edge, jpeg_quality=quality)
-            return bytes(frame.jpeg_bytes) if getattr(frame, "jpeg_bytes", None) else None
-    except Exception as exc:
-        log.warning("ScreenCommentator capture failed: %s", exc)
-        return None
+        return cap.capture()
+    finally:
+        cap.close()
 
 
 class ScreenCommentator:
@@ -78,12 +116,13 @@ class ScreenCommentator:
         self.fallback_model = "" if fallback_model is None else str(fallback_model)
         self._interval_s = self._clamp_interval(interval_s)
         self._extra_env = dict(extra_env) if extra_env else None
-        self.lang = "en" if str(lang or "ru").strip().lower().startswith("en") else "ru"
-        self.assistant_name = str(assistant_name or "Nevada").strip() or "Nevada"
+        self._lang = "en" if str(lang or "ru").strip().lower().startswith("en") else "ru"
+        self._assistant_name = str(assistant_name or "Nevada").strip() or "Nevada"
 
         self._owns_acp = acp_client is None
         self._acp: Any | None = acp_client
-        self._capture_fn = capture_fn or _default_capture_jpeg
+        self._owned_capturer: _LazyScreenCapturer | None = _LazyScreenCapturer() if capture_fn is None else None
+        self._capture_fn = capture_fn or self._owned_capturer.capture  # type: ignore[union-attr]
         self._speak_fn = speak_fn
         self._is_silent_fn = is_silent_fn
         self._is_tts_busy_fn = is_tts_busy_fn
@@ -91,16 +130,41 @@ class ScreenCommentator:
         self._event_bus = event_bus
 
         self._lock = threading.RLock()
+        self._wake_cond = threading.Condition(self._lock)
+        self._wake_seq = 0
         self._enabled = False
+        self._gen = 0
         self._stop_event = threading.Event()
-        self._wake_event = threading.Event()
         self._abort_event = threading.Event()
+        self._abort_event.set()
         self._thread: threading.Thread | None = None
         self._recent_remarks: deque[str] = deque(maxlen=3)
         self._last_remark = ""
         self._last_tick_ts = 0.0
         self._last_skip_reason = ""
         self._remarks_count = 0
+
+    @property
+    def lang(self) -> str:
+        with self._lock:
+            return self._lang
+
+    @lang.setter
+    def lang(self, value: str | None) -> None:
+        norm = "en" if str(value or "ru").strip().lower().startswith("en") else "ru"
+        with self._lock:
+            self._lang = norm
+
+    @property
+    def assistant_name(self) -> str:
+        with self._lock:
+            return self._assistant_name
+
+    @assistant_name.setter
+    def assistant_name(self, value: str | None) -> None:
+        clean = str(value or "Nevada").strip() or "Nevada"
+        with self._lock:
+            self._assistant_name = clean
 
     @staticmethod
     def _clamp_interval(interval_s: float | None) -> float:
@@ -128,7 +192,6 @@ class ScreenCommentator:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
-            self._wake_event.clear()
             self._thread = threading.Thread(
                 target=self._loop,
                 name="nevada-commentator",
@@ -136,10 +199,27 @@ class ScreenCommentator:
             )
             self._thread.start()
 
+    @staticmethod
+    def _close_acp_async(acp: Any) -> None:
+        def _do_close() -> None:
+            if hasattr(acp, "cancel"):
+                try:
+                    acp.cancel()
+                except Exception:
+                    pass
+            if hasattr(acp, "close"):
+                try:
+                    acp.close()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_do_close, name="nevada-commentator-close", daemon=True).start()
+
     def stop(self) -> None:
         """Disable commentary, cancel in-flight calls, close owned ACP, and join thread."""
-        self._abort_event.set()
         with self._lock:
+            self._gen += 1
+            self._abort_event.set()
             self._enabled = False
             acp = self._acp
             owns = self._owns_acp
@@ -147,20 +227,20 @@ class ScreenCommentator:
                 self._acp = None
             t = self._thread
             self._thread = None
-        self._stop_event.set()
-        self._wake_event.set()
-        if acp is not None and hasattr(acp, "cancel"):
+            self._stop_event.set()
+            self._wake_seq += 1
+            self._wake_cond.notify_all()
+        if owns and acp is not None:
+            self._close_acp_async(acp)
+        elif acp is not None and hasattr(acp, "cancel"):
             try:
                 acp.cancel()
             except Exception:
                 pass
-        if owns and acp is not None and hasattr(acp, "close"):
-            try:
-                acp.close()
-            except Exception:
-                pass
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=2.0)
+        if self._owned_capturer is not None:
+            self._owned_capturer.close()
 
     def set_enabled(self, enabled: bool, interval_s: float | None = None) -> dict[str, Any]:
         """Enable or disable periodic 15s screen commentary."""
@@ -170,28 +250,21 @@ class ScreenCommentator:
             if interval_s is not None:
                 self._interval_s = self._clamp_interval(interval_s)
             self._enabled = eff
+            self._gen += 1
             if eff:
-                self._abort_event.clear()
+                self._abort_event = threading.Event()
                 self._last_skip_reason = ""
             else:
                 self._abort_event.set()
                 if self._owns_acp and self._acp is not None:
                     close_acp = self._acp
                     self._acp = None
+            self._wake_seq += 1
+            self._wake_cond.notify_all()
         if eff:
             self.start()
-            self._wake_event.set()
-        else:
-            self._wake_event.set()
-            if close_acp is not None:
-                try:
-                    close_acp.cancel()
-                except Exception:
-                    pass
-                try:
-                    close_acp.close()
-                except Exception:
-                    pass
+        elif close_acp is not None:
+            self._close_acp_async(close_acp)
         st = self.status()
         self._emit({"event": "state", **st})
         return st
@@ -230,8 +303,11 @@ class ScreenCommentator:
         return {"ok": True, "skipped": True, "reason": reason, "remark": ""}
 
     def _build_prompt(self, recent: list[str]) -> str:
-        name = str(getattr(self, "assistant_name", "") or "Nevada").strip() or "Nevada"
-        lang = str(getattr(self, "lang", "ru") or "ru").strip().lower()
+        with self._lock:
+            name = self._assistant_name
+            lang = self._lang
+        name = str(name or "Nevada").strip() or "Nevada"
+        lang = str(lang or "ru").strip().lower()
         if lang.startswith("en"):
             avoid_en = ""
             if recent:
@@ -257,33 +333,42 @@ class ScreenCommentator:
             f"{avoid}"
         )
 
+    def _should_skip_busy(self) -> str | None:
+        for reason, fn in (
+            ("silent", self._is_silent_fn),
+            ("tts_busy", self._is_tts_busy_fn),
+            ("agydive_busy", self._is_agydive_busy_fn),
+        ):
+            if fn is not None:
+                try:
+                    if fn():
+                        return reason
+                except Exception:
+                    pass
+        return None
+
+    def _is_gen_active(self, gen: int, abort_ev: threading.Event, *, force: bool) -> bool:
+        if abort_ev.is_set() and not force:
+            return False
+        if force:
+            return True
+        with self._lock:
+            return self._enabled and self._gen == gen
+
     def run_once(self, *, force: bool = False) -> dict[str, Any]:
         """Run one commentary tick cleanly (used by scheduler loop and unit tests)."""
         with self._lock:
             if not force and not self._enabled:
                 return self._skip("disabled")
             recent = list(self._recent_remarks)
-            if self._abort_event.is_set() and not force:
+            gen = self._gen
+            abort_ev = self._abort_event
+            if abort_ev.is_set() and not force:
                 return self._skip("aborted")
 
-        if self._is_silent_fn is not None:
-            try:
-                if self._is_silent_fn():
-                    return self._skip("silent")
-            except Exception:
-                pass
-        if self._is_tts_busy_fn is not None:
-            try:
-                if self._is_tts_busy_fn():
-                    return self._skip("tts_busy")
-            except Exception:
-                pass
-        if self._is_agydive_busy_fn is not None:
-            try:
-                if self._is_agydive_busy_fn():
-                    return self._skip("agydive_busy")
-            except Exception:
-                pass
+        busy = self._should_skip_busy()
+        if busy is not None:
+            return self._skip(busy)
 
         try:
             jpg = self._capture_fn()
@@ -294,16 +379,12 @@ class ScreenCommentator:
         if not jpg:
             return self._skip("no_capture")
 
-        if not force and (not self.enabled or self._abort_event.is_set()):
+        if not self._is_gen_active(gen, abort_ev, force=force):
             return self._skip("disabled")
-        # Re-check silence, active TTS, and AgyDive busy right after the LLM call!
         if not force:
-            if self._is_silent_fn and self._is_silent_fn():
-                return self._skip("silent")
-            if self._is_tts_busy_fn and self._is_tts_busy_fn():
-                return self._skip("tts_busy")
-            if self._is_agydive_busy_fn and self._is_agydive_busy_fn():
-                return self._skip("agydive_busy")
+            busy = self._should_skip_busy()
+            if busy is not None:
+                return self._skip(busy)
 
         try:
             acp = self._ensure_acp()
@@ -312,7 +393,7 @@ class ScreenCommentator:
                 model=self.model,
                 image_bytes=jpg,
                 image_mime="image/jpeg",
-                abort_event=self._abort_event,
+                abort_event=abort_ev,
                 timeout_s=14.0,
             )
         except Exception as exc:
@@ -333,23 +414,19 @@ class ScreenCommentator:
         if not remark:
             return self._skip("empty_remark")
 
-        # Skip exact repeat of last 3 remarks.
-        norm_new = remark.lower().strip(" .!?")
-        if any(norm_new == old.lower().strip(" .!?") for old in recent):
-            return self._skip("repeat_remark")
-
-        if not force and (not self.enabled or self._abort_event.is_set()):
+        if not self._is_gen_active(gen, abort_ev, force=force):
             return self._skip("disabled")
-        # Re-check silence, active TTS, and AgyDive busy right after the LLM call!
         if not force:
-            if self._is_silent_fn and self._is_silent_fn():
-                return self._skip("silent")
-            if self._is_tts_busy_fn and self._is_tts_busy_fn():
-                return self._skip("tts_busy")
-            if self._is_agydive_busy_fn and self._is_agydive_busy_fn():
-                return self._skip("agydive_busy")
+            busy = self._should_skip_busy()
+            if busy is not None:
+                return self._skip(busy)
 
+        norm_new = remark.lower().strip(" .!?")
         with self._lock:
+            if not self._is_gen_active(gen, abort_ev, force=force):
+                return self._skip("disabled")
+            if any(norm_new == old.lower().strip(" .!?") for old in self._recent_remarks):
+                return self._skip("repeat_remark")
             self._recent_remarks.append(remark)
             self._last_remark = remark
             self._last_skip_reason = ""
@@ -383,9 +460,11 @@ class ScreenCommentator:
             with self._lock:
                 enabled = self._enabled
                 interval = self._interval_s
+                seq = self._wake_seq
             if not enabled:
-                self._wake_event.wait(timeout=1.0)
-                self._wake_event.clear()
+                with self._lock:
+                    if self._wake_seq == seq and not self._stop_event.is_set():
+                        self._wake_cond.wait(timeout=1.0)
                 continue
             try:
                 self.run_once()
@@ -394,8 +473,9 @@ class ScreenCommentator:
                 with self._lock:
                     self._last_skip_reason = "loop_error"
                     self._last_tick_ts = time.time()
-            self._wake_event.wait(timeout=interval)
-            self._wake_event.clear()
+            with self._lock:
+                if self._wake_seq == seq and not self._stop_event.is_set():
+                    self._wake_cond.wait(timeout=interval)
 
     def _emit(self, payload: dict[str, Any]) -> None:
         if self._event_bus is not None and hasattr(self._event_bus, "emit"):

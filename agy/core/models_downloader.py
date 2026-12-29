@@ -10,8 +10,10 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
-import ssl
+import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -181,7 +183,21 @@ def _hf_whisper_installed(repo_id: str) -> bool:
     if not folder.is_dir():
         return False
     for snap in folder.iterdir():
-        if snap.is_dir() and (snap / "model.bin").is_file() and (snap / "model.bin").stat().st_size > 1_000_000:
+        if not snap.is_dir():
+            continue
+        model_bin = snap / "model.bin"
+        cfg_json = snap / "config.json"
+        has_tok = (snap / "tokenizer.json").is_file() and (snap / "tokenizer.json").stat().st_size > 0
+        has_vocab = any(
+            v.is_file() and v.stat().st_size > 0 for v in snap.glob("vocabulary.*")
+        )
+        if (
+            model_bin.is_file()
+            and model_bin.stat().st_size > 1_000_000
+            and cfg_json.is_file()
+            and cfg_json.stat().st_size > 0
+            and (has_tok or has_vocab)
+        ):
             return True
     return False
 
@@ -216,27 +232,31 @@ class ModelDownloader:
         return None
 
     def status(self) -> dict[str, Any]:
-        items: list[dict[str, Any]] = []
         with self._lock:
-            for mid, meta in MODEL_CATALOG.items():
-                job = dict(self._active.get(mid) or {})
-                part_p = self._part_path_for(mid, meta)
+            active_snap = {k: dict(v) for k, v in self._active.items()}
+        items: list[dict[str, Any]] = []
+        for mid, meta in MODEL_CATALOG.items():
+            job = active_snap.get(mid) or {}
+            part_p = self._part_path_for(mid, meta)
+            try:
                 partial_bytes = int(part_p.stat().st_size) if (part_p and part_p.is_file()) else 0
-                items.append(
-                    {
-                        "id": mid,
-                        "label": meta["label"],
-                        "category": meta["category"],
-                        "group": meta["group"],
-                        "usedBy": list(meta.get("usedBy") or []),
-                        "sizeMb": meta["size_mb"],
-                        "installed": self._is_installed(meta),
-                        "state": job.get("state", "idle"),
-                        "progress": job.get("progress", 0.0),
-                        "error": job.get("error", ""),
-                        "partialMb": round(partial_bytes / (1024 * 1024), 1) if partial_bytes > 0 else 0.0,
-                    }
-                )
+            except OSError:
+                partial_bytes = 0
+            items.append(
+                {
+                    "id": mid,
+                    "label": meta["label"],
+                    "category": meta["category"],
+                    "group": meta["group"],
+                    "usedBy": list(meta.get("usedBy") or []),
+                    "sizeMb": meta["size_mb"],
+                    "installed": self._is_installed(meta),
+                    "state": job.get("state", "idle"),
+                    "progress": job.get("progress", 0.0),
+                    "error": job.get("error", ""),
+                    "partialMb": round(partial_bytes / (1024 * 1024), 1) if partial_bytes > 0 else 0.0,
+                }
+            )
         return {
             "modelsDir": str(self.models_dir),
             "bundles": MODEL_BUNDLES,
@@ -257,9 +277,9 @@ class ModelDownloader:
         started: list[str] = []
         for target_id in ids:
             meta = MODEL_CATALOG[target_id]
+            if self._is_installed(meta):
+                continue
             with self._lock:
-                if self._is_installed(meta):
-                    continue
                 cur = self._active.get(target_id)
                 if cur and cur.get("state") in ("downloading", "extracting"):
                     continue
@@ -304,8 +324,20 @@ class ModelDownloader:
 
         with resp:
             status_code = int(getattr(resp, "status", 200) or 200)
-            append = existing > 0 and status_code == 206
-            if not append:
+            append = False
+            if existing > 0 and status_code == 206:
+                cr = str(resp.headers.get("Content-Range") or "").strip()
+                m_cr = re.match(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", cr, re.I)
+                if m_cr and int(m_cr.group(1)) == existing:
+                    append = True
+                elif not cr:
+                    # Allow minimal mocked 206 responses only if caller omitted Content-Range? No — restart safely!
+                    log.warning("HTTP 206 without valid Content-Range (%r) for %s; restarting from byte 0", cr, mid)
+                    existing = 0
+                else:
+                    log.warning("HTTP 206 Content-Range mismatch (%r != start %d) for %s; restarting from byte 0", cr, existing, mid)
+                    existing = 0
+            elif not append:
                 existing = 0
             cl_raw = resp.headers.get("Content-Length") or "0"
             try:
@@ -339,24 +371,33 @@ class ModelDownloader:
             if kind == "silero_hub":
                 ca = apply_certifi_env()
                 hub_dir = safe_torch_hub_dir(self.models_dir)
-                os.environ["TORCH_HOME"] = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
+                torch_home = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
+                child_env = {**os.environ, "TORCH_HOME": torch_home}
+                if ca:
+                    child_env["SSL_CERT_FILE"] = ca
+                    child_env["REQUESTS_CA_BUNDLE"] = ca
+                script = (
+                    "import os, ssl, torch\n"
+                    "ca = os.environ.get('SSL_CERT_FILE')\n"
+                    "if ca:\n"
+                    "    ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)\n"
+                    f"torch.hub.set_dir({str(hub_dir)!r})\n"
+                    "torch.hub.load(repo_or_dir='snakers4/silero-models', model='silero_tts', language='ru', speaker='v5_ru', trust_repo=True)\n"
+                )
                 with _SILERO_HUB_LOCK:
-                    prev_ctx = ssl._create_default_https_context
-                    try:
-                        if ca:
-                            ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)
-                        import torch
-
-                        torch.hub.set_dir(str(hub_dir))
-                        torch.hub.load(
-                            repo_or_dir="snakers4/silero-models",
-                            model="silero_tts",
-                            language="ru",
-                            speaker="v5_ru",
-                            trust_repo=True,
-                        )
-                    finally:
-                        ssl._create_default_https_context = prev_ctx
+                    proc = subprocess.run(
+                        [sys.executable, "-c", script],
+                        env=child_env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=300,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                if proc.returncode != 0:
+                    err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:240]
+                    raise RuntimeError(f"Silero download failed: {err}")
                 if find_silero_v5_pt(self.models_dir) is None:
                     raise RuntimeError("Silero v5_ru.pt weight file missing after download (check antivirus/disk/non-ASCII path).")
             elif kind == "hf_whisper":
@@ -403,6 +444,17 @@ class ModelDownloader:
                     if stage_dest.exists():
                         shutil.rmtree(stage_dest, ignore_errors=True)
                     shutil.copytree(src_root, stage_dest)
+                    if mid == "gigaam" and not (stage_dest / "model.int8.onnx").exists():
+                        target_onnx = (stage_dest / "model.int8.onnx").resolve()
+                        for cand in stage_dest.rglob("*.int8.onnx"):
+                            if cand.resolve() != target_onnx:
+                                shutil.copy2(cand, target_onnx)
+                            break
+                        target_tok = (stage_dest / "tokens.txt").resolve()
+                        for cand in stage_dest.rglob("tokens.txt"):
+                            if cand.resolve() != target_tok:
+                                shutil.copy2(cand, target_tok)
+                            break
                     old_bak = self.models_dir / f".bak_{mid}_{os.getpid()}"
                     if old_bak.exists():
                         shutil.rmtree(old_bak, ignore_errors=True)
@@ -418,17 +470,8 @@ class ModelDownloader:
                         if stage_dest.exists():
                             shutil.rmtree(stage_dest, ignore_errors=True)
                         raise
-                    if mid == "gigaam" and not (dest / "model.int8.onnx").exists():
-                        target_onnx = (dest / "model.int8.onnx").resolve()
-                        for cand in dest.rglob("*.int8.onnx"):
-                            if cand.resolve() != target_onnx:
-                                shutil.copy2(cand, target_onnx)
-                            break
-                        target_tok = (dest / "tokens.txt").resolve()
-                        for cand in dest.rglob("tokens.txt"):
-                            if cand.resolve() != target_tok:
-                                shutil.copy2(cand, target_tok)
-                            break
+            if not self._is_installed(meta):
+                raise RuntimeError(f"Model verification failed after download: {mid}")
             self._set_job(mid, "done", 1.0)
             log.info("Model downloaded cleanly: %s", mid)
         except Exception as exc:

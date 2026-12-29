@@ -165,7 +165,11 @@ export function discoverInstalledSkills(pluginDir, force = false) {
   const pluginsRoot = path.join(GEMINI_HOME, "config", "plugins");
   if (fs.existsSync(pluginsRoot)) {
     let pEnts = [];
-    try { pEnts = fs.readdirSync(pluginsRoot, { withFileTypes: true }); } catch {}
+    try {
+      pEnts = fs.readdirSync(pluginsRoot, { withFileTypes: true });
+    } catch (err) {
+      if (err?.code !== "ENOENT") console.error(`[agy_tools] discoverInstalledSkills readdir: ${err?.message || err}`);
+    }
     for (const pe of pEnts) {
       if (!pe.isDirectory()) continue;
       pushList(collectSkillFilesInDir(path.join(pluginsRoot, pe.name, "skills"), "plugin", pe.name));
@@ -176,34 +180,6 @@ export function discoverInstalledSkills(pluginDir, force = false) {
   merged.sort((a, b) => a.name.localeCompare(b.name));
   _skillsCache = { ts: now, workspaceDir, items: merged };
   return merged;
-}
-
-export function matchRelevantSkills(pluginDir, userText, limit = 3) {
-  const raw = String(userText || "").trim().toLowerCase();
-  if (!raw || raw.length < 4) return [];
-  const skills = discoverInstalledSkills(pluginDir);
-  const tokens = raw.split(/[^a-z0-9_-]+/).filter((t) => t.length >= 3);
-  const scored = [];
-  for (const sk of skills) {
-    const nLow = sk.name.toLowerCase();
-    const dLow = (sk.description || "").toLowerCase();
-    let score = 0;
-    if (raw.includes(nLow) || raw.includes(nLow.replace(/-/g, " ")) || raw.includes("/" + nLow)) {
-      score += 12;
-    }
-    const nameParts = nLow.split(/[-_]+/).filter((p) => p.length >= 4);
-    for (const np of nameParts) {
-      if (tokens.includes(np)) score += 4;
-    }
-    if (score >= 4) {
-      for (const t of tokens) {
-        if (t.length >= 5 && dLow.includes(t)) score += 1;
-      }
-      scored.push({ sk, score });
-    }
-  }
-  scored.sort((a, b) => b.score - a.score || a.sk.name.localeCompare(b.sk.name));
-  return scored.slice(0, limit).map((x) => x.sk);
 }
 
 function collectActiveRules(pluginDir) {
@@ -226,7 +202,9 @@ function collectActiveRules(pluginDir) {
           candidates.push({ scope: rd.scope, path: path.join(rd.dir, ent.name) });
         }
       }
-    } catch {}
+    } catch (err) {
+      if (err?.code !== "ENOENT") console.error(`[agy_tools] collectActiveRules wf: ${err?.message || err}`);
+    }
   }
   const found = [];
   const seen = new Set();
@@ -237,7 +215,9 @@ function collectActiveRules(pluginDir) {
     try {
       const content = fs.readFileSync(c.path, "utf8");
       found.push({ scope: c.scope, path: c.path, content });
-    } catch {}
+    } catch (err) {
+      if (err?.code !== "ENOENT") console.error(`[agy_tools] collectActiveRules read(${c.path}): ${err?.message || err}`);
+    }
   }
   return found;
 }
@@ -260,7 +240,11 @@ export function readAntigravityTimeline(conversationId) {
     return { ok: true, items: [] };
   }
   let mtime = 0;
-  try { mtime = fs.statSync(logPath).mtimeMs; } catch {}
+  try {
+    mtime = fs.statSync(logPath).mtimeMs;
+  } catch (err) {
+    if (err?.code !== "ENOENT") console.error(`[agy_tools] timeline stat(${logPath}): ${err?.message || err}`);
+  }
   const cached = _timelineCache.get(cid);
   if (cached && cached.mtime === mtime) {
     return { ok: true, items: cached.items };
@@ -510,7 +494,11 @@ async function runWebSearch(query, domain = "", limit = 8) {
     let href = decodeHtmlEntities(m[1]).trim();
     const uddg = href.match(/[?&]uddg=([^&]+)/i);
     if (uddg) {
-      try { href = decodeURIComponent(uddg[1]); } catch {}
+      try {
+        href = decodeURIComponent(uddg[1]);
+      } catch (err) {
+        console.error(`[agy_tools] decodeURIComponent(uddg): ${err?.message || err}`);
+      }
     }
     if (href.startsWith("//")) href = "https:" + href;
     const title = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
@@ -609,8 +597,16 @@ async function generateImageAsset(pluginDir, args, conversationId = "") {
       (err, _so, se) => resolve(err ? `${err.message} ${String(se || "").slice(0, 180)}` : "")
     );
   });
-  try { fs.unlinkSync(tmpHtml); } catch {}
-  try { fs.rmSync(tmpProf, { recursive: true, force: true }); } catch {}
+  try {
+    fs.unlinkSync(tmpHtml);
+  } catch (err) {
+    if (err?.code !== "ENOENT") console.error(`[agy_tools] cleanup tmpHtml: ${err?.message || err}`);
+  }
+  try {
+    fs.rmSync(tmpProf, { recursive: true, force: true });
+  } catch (err) {
+    if (err?.code !== "ENOENT") console.error(`[agy_tools] cleanup tmpProf: ${err?.message || err}`);
+  }
   if (fs.existsSync(outPath) && fs.statSync(outPath).size > 200) {
     return {
       ok: true,
@@ -1699,7 +1695,11 @@ export async function executeRemoteTool(toolName, args, ctx) {
         return finish(`Đã gửi ${inp.length} ký tự vào stdin của ${tid}.`);
       }
       if (act === "kill") {
-        try { rec.child.kill(); } catch {}
+        try {
+          rec.child.kill();
+        } catch (err) {
+          console.error(`[agy_tools] kill task ${tid}: ${err?.message || err}`);
+        }
         rec.status = "killed";
         return finish(`Đã dừng task ${tid} (pid=${rec.pid}).`);
       }

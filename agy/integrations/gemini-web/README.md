@@ -9,6 +9,13 @@
 3. After the build, run `start-antigravity-mod.bat`. This starts the Composer loader, the bridge on `127.0.0.1:8788` and Antigravity with a local debugging port. Sign in to Gemini in the dedicated browser profile. Only share content you intend to send to Gemini.
 4. To return to the standard launch, close the bridge and loader and open Antigravity normally. Turning off the AgyHub preference does not remove a previously registered hook.
 
+**Standalone scripts & repo artifacts:**
+- `agy-theme.bat` — manual CLI/daemon launcher wrapper for `target\release\agy-theme.exe` and `agy-theme-daemon.exe`.
+- `scripts/install-win.ps1` / `scripts/install-unix.sh` — standalone upstream installers that build the Rust release binaries and run the initial payload build.
+- `dist/*.js` — intentionally kept tracked as prebuilt fallback bundles served by `src/media.rs` and checked by `src/installer.rs` when Rust is not rebuilt locally; regenerate via `agy-theme build` after editing `engine/*.js`.
+- `plugins/tailscale-bridge/hooks.json` — bridge lifecycle hook array (`pre_tool`/`post_tool`/`on_error`/`pre_turn`/`post_turn`, empty `[]` by default). The `PreInvocation` context-sync hook (`bin/sync_context_hook.mjs`) is registered separately into `~/.gemini/config/hooks.json` by `scripts/sync_plugin.ps1`.
+- Default `plugins/tailscale-bridge/policy.json` mode is `request-review` (least-privilege confirmation for state-changing commands).
+
 ## Русский
 
 **Gemini Web по умолчанию выключен.** Переключатель AgyHub сохраняет выбор. Мост устанавливается и останавливается отдельно. При работе с Gemini Web запросы, синхронизированный контекст разговора и выбранные вложения могут передаваться в Google Gemini.

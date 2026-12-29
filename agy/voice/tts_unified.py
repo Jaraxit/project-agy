@@ -33,13 +33,16 @@ from .audio_utils import (
     speed_factor_to_rate,
     strip_espeak_markers,
 )
-from .stt_unified import AUDIO_IO_LOCK, _ACTIVE_OUTPUT_STREAMS, register_output_stream_active
+from .stt_unified import AUDIO_IO_LOCK, register_output_stream_active
 
 log = logging.getLogger("project_agy.voice.tts")
 
 # espeak-ng.dll keeps process-global state; serialize init and phonemization.
 _ESPEAK_LOCK = threading.Lock()
 _ESPEAK_LIB: Any = None
+# torch.hub / torch.set_num_threads mutate process-global state; serialize hub loads.
+_TORCH_HUB_GLOBAL_LOCK = threading.Lock()
+_SILERO_SPEAKERS = ("baya", "kseniya", "xenia", "aidar", "eugene")
 
 
 @dataclass(slots=True)
@@ -61,7 +64,6 @@ class SynthesizedAudio:
     sample_rate: int
     provider: str
     elapsed_ms: float
-    decode_ms: float
     text: str
     voice: str = ""
     rate: str = ""
@@ -88,7 +90,6 @@ class UnifiedTTS:
         self._synthesizing: bool = False
         self._cancel_gen: int = 0
         self._gen_lock = threading.Lock()
-        self._next_utt_id: int = 0
 
         self._last_provider_used: str = ""
         self._last_play_error: str = ""
@@ -101,18 +102,21 @@ class UnifiedTTS:
         self._active_stream: Any = None
         self._stream_lock = threading.Lock()
 
-        # Lazy local Piper state
+        # Lazy local Piper state (cached per ONNX voice path)
+        self._piper_engines: dict[str, tuple[Any, dict[str, str]]] = {}
         self._piper_engine: Any = None
         self._piper_espeak: Any = None
         self._piper_assets: dict[str, str] | None = None
         self._piper_lock = threading.Lock()
         self._silero_lock = threading.Lock()
+        self._sapi_cache_lock = threading.Lock()
+        self._sapi_voice_meta: list[tuple[str, str, str]] | None = None
         self._piper_load_ms: float = 0.0
         self._piper_error: str = ""
 
-        # Worker queue: (utt_id, gen, text, voice, rate, provider, actor, on_done)
+        # Worker queue: (gen, text, voice, rate, provider, actor, on_done)
         self._req_queue: queue.Queue[
-            tuple[int, int, str, str | None, str | None, str | None, str, Callable[[], None] | None] | None
+            tuple[int, str, str | None, str | None, str | None, str, Callable[[], None] | None] | None
         ] = queue.Queue()
         self._worker: threading.Thread | None = None
         self._worker_lock = threading.Lock()
@@ -148,8 +152,6 @@ class UnifiedTTS:
         raw = str(rate).strip()
         if not raw:
             return "+0%"
-        if raw.endswith("%"):
-            return speed_factor_to_rate(rate_to_speed_factor(raw, 1.0))
         return speed_factor_to_rate(rate_to_speed_factor(raw, 1.0))
 
     @property
@@ -171,10 +173,6 @@ class UnifiedTTS:
     @property
     def is_speaking(self) -> bool:
         return self._speaking
-
-    @property
-    def is_synthesizing(self) -> bool:
-        return self._synthesizing
 
     @property
     def is_busy(self) -> bool:
@@ -267,23 +265,26 @@ class UnifiedTTS:
         with self._gen_lock:
             self._cancel_gen += 1
 
+        pending_cbs: list[Callable[[], None]] = []
         while True:
             try:
                 item = self._req_queue.get_nowait()
-                if item is not None and item[7] is not None:
-                    self._fire_done_async(item[7])
+                if item is not None and item[6] is not None:
+                    pending_cbs.append(item[6])
             except queue.Empty:
                 break
 
         with self._stream_lock:
             stream = self._active_stream
-        if stream is not None:
-            with AUDIO_IO_LOCK:
-                try:
-                    stream.abort()
-                except Exception:
-                    pass
+            if stream is not None:
+                with AUDIO_IO_LOCK:
+                    try:
+                        stream.abort()
+                    except Exception:
+                        pass
         self._set_speaking(False)
+        for cb in pending_cbs:
+            self._fire_done_async(cb)
         return (time.perf_counter() - t0) * 1000.0
 
     def close(self) -> None:
@@ -298,8 +299,15 @@ class UnifiedTTS:
     def _fire_done_async(cb: Callable[[], None] | None) -> None:
         if cb is None:
             return
+
+        def _run() -> None:
+            try:
+                cb()
+            except Exception:
+                pass
+
         try:
-            cb()
+            threading.Thread(target=_run, name="agy-voice-tts-done", daemon=True).start()
         except Exception:
             pass
 
@@ -327,11 +335,17 @@ class UnifiedTTS:
         self._ensure_worker()
 
         with self._gen_lock:
-            self._next_utt_id += 1
-            utt_id = self._next_utt_id
             gen = self._cancel_gen
-        self._req_queue.put((utt_id, gen, cleaned, voice, rate, provider, actor, on_done))
+        self._req_queue.put((gen, cleaned, voice, rate, provider, actor, on_done))
         return True
+
+    @staticmethod
+    def _resolve_silero_speaker(voice: str | None) -> str:
+        vlow = (voice or "baya").strip().lower()
+        for prefix in ("silero_v5:", "silero_v4:", "silero:"):
+            if vlow.startswith(prefix):
+                vlow = vlow[len(prefix):]
+        return vlow if vlow in _SILERO_SPEAKERS else "baya"
 
     def warmup(self, *, provider: str | None = None, background: bool = False) -> bool:
         target = self._normalize_provider(provider or self._provider)
@@ -347,8 +361,9 @@ class UnifiedTTS:
                 if find_silero_v5_pt(getattr(self.config, "models_dir", None)) is not None:
                     try:
                         model = self._ensure_silero_loaded()
+                        spk = self._resolve_silero_speaker(self._voice)
                         with self._silero_lock:
-                            model.apply_tts(text="ок.", speaker="baya", sample_rate=48000)
+                            model.apply_tts(text="ок.", speaker=spk, sample_rate=48000)
                     except Exception as exc:
                         log.warning("Silero v5 warmup failed: %s", exc)
                         ok = False
@@ -384,12 +399,10 @@ class UnifiedTTS:
             if not assets:
                 self._piper_error = "Local Piper assets not found under models/"
                 return False
-            if (
-                self._piper_engine is not None
-                and self._piper_espeak is not None
-                and self._piper_assets
-                and self._piper_assets.get("onnx_path") == assets.get("onnx_path")
-            ):
+            onnx_key = assets["onnx_path"]
+            cached = self._piper_engines.get(onnx_key)
+            if cached is not None and self._piper_espeak is not None:
+                self._piper_engine, self._piper_assets = cached
                 return True
             self._piper_error = ""
             try:
@@ -428,13 +441,15 @@ class UnifiedTTS:
                 cfg = sherpa_onnx.OfflineTtsConfig(
                     model=sherpa_onnx.OfflineTtsModelConfig(
                         vits=sherpa_onnx.OfflineTtsVitsModelConfig(
-                            model=assets["onnx_path"],
+                            model=onnx_key,
                             tokens=assets["tokens_path"],
                         ),
                         num_threads=4,
                     )
                 )
-                self._piper_engine = sherpa_onnx.OfflineTts(cfg)
+                engine = sherpa_onnx.OfflineTts(cfg)
+                self._piper_engines[onnx_key] = (engine, assets)
+                self._piper_engine = engine
                 self._piper_assets = assets
                 self._piper_load_ms = (time.perf_counter() - t0) * 1000.0
                 return True
@@ -447,16 +462,24 @@ class UnifiedTTS:
             raise RuntimeError(self._piper_error or "Local Piper unavailable")
         import sherpa_onnx
 
-        active_voice = (self._piper_assets or {}).get("voice", voice or "ru_RU-irina-medium")
-        want_en = active_voice.lower().startswith("en")
-        if self._detect_lang_code(text) == "en" and not want_en:
-            raise RuntimeError("No English Piper voice loaded — falling back to Windows SAPI")
-        lang = "en" if want_en else "ru"
         speed = rate_to_speed_factor(rate, default=1.0)
         raw_parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()] or [text]
 
         t0 = time.perf_counter()
         with self._piper_lock:
+            assets = discover_local_piper_assets(self.config.models_dir, voice_name=voice or self._voice)
+            cached = self._piper_engines.get(assets["onnx_path"]) if assets else None
+            if cached is not None:
+                engine, active_assets = cached
+            else:
+                engine, active_assets = self._piper_engine, (self._piper_assets or {})
+            if engine is None:
+                raise RuntimeError(self._piper_error or "Local Piper unavailable")
+            active_voice = active_assets.get("voice", voice or "ru_RU-irina-medium")
+            want_en = active_voice.lower().startswith("en")
+            if self._detect_lang_code(text) == "en" and not want_en:
+                raise RuntimeError("No English Piper voice loaded — falling back to Windows SAPI")
+            lang = "en" if want_en else "ru"
             with _ESPEAK_LOCK:
                 self._piper_espeak.espeak_SetVoiceByName(b"en-us" if lang == "en" else b"ru")
                 sentences: list[list[int]] = []
@@ -474,25 +497,24 @@ class UnifiedTTS:
                         sentences.append([ord(c) for c in joined])
             if not sentences:
                 return SynthesizedAudio(
-                    np.zeros(0, dtype=np.float32), 22050, "local_piper", 0.0, 0.0, text, active_voice, rate
+                    np.zeros(0, dtype=np.float32), 22050, "local_piper", 0.0, text, active_voice, rate
                 )
             gcfg = sherpa_onnx.GenerationConfig()
             gcfg.sid = 0
             gcfg.speed = float(speed)
             gcfg.phoneme_codepoints = sentences
-            audio = self._piper_engine.generate("", gcfg)
+            audio = engine.generate("", gcfg)
 
         samples = np.asarray(audio.samples, dtype=np.float32)
         sr = int(audio.sample_rate)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return SynthesizedAudio(samples, sr, "local_piper", elapsed_ms, 0.0, text, active_voice, rate)
+        return SynthesizedAudio(samples, sr, "local_piper", elapsed_ms, text, active_voice, rate)
 
     # ------------------------------------------------------------------
     # Backend 2: Offline Silero TTS v5_ru (CPU, 48 kHz)
     # ------------------------------------------------------------------
 
     def _ensure_silero_loaded(self) -> Any:
-        import ssl
         import torch
         from core.ssl_utils import apply_certifi_env, find_silero_v5_pt, safe_torch_hub_dir
 
@@ -504,30 +526,39 @@ class UnifiedTTS:
             fail_until = float(getattr(self, "_silero_fail_until", 0.0) or 0.0)
             if now < fail_until:
                 raise RuntimeError("Silero v5 temporarily skipped after load error (falling back to Piper/SAPI).")
-            ca = apply_certifi_env()
-            models_dir = getattr(self.config, "models_dir", None)
-            hub_dir = safe_torch_hub_dir(models_dir)
-            os.environ["TORCH_HOME"] = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
-            prev_ctx = ssl._create_default_https_context
             try:
-                if ca:
-                    ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=ca)
-                torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
-                torch.hub.set_dir(str(hub_dir))
-                local_repo = hub_dir / "snakers4_silero-models_master"
-                has_local = local_repo.is_dir() and find_silero_v5_pt(models_dir) is not None
-                if has_local:
-                    try:
-                        model, _ = torch.hub.load(
-                            repo_or_dir=str(local_repo),
-                            model="silero_tts",
-                            language="ru",
-                            speaker="v5_ru",
-                            source="local",
-                            trust_repo=True,
-                        )
-                    except Exception as local_exc:
-                        log.warning("Silero local cache load failed (%s); falling back to github hub", local_exc)
+                # Serialize global torch.hub / env / thread mutations across the whole process
+                # without monkey-patching ssl._create_default_https_context (apply_certifi_env sets SSL_CERT_FILE).
+                with _TORCH_HUB_GLOBAL_LOCK:
+                    apply_certifi_env()
+                    models_dir = getattr(self.config, "models_dir", None)
+                    hub_dir = safe_torch_hub_dir(models_dir)
+                    torch_home = str(hub_dir.parent) if hub_dir.name == "hub" else str(hub_dir)
+                    os.environ.setdefault("TORCH_HOME", torch_home)
+                    torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4))))
+                    torch.hub.set_dir(str(hub_dir))
+                    local_repo = hub_dir / "snakers4_silero-models_master"
+                    has_local = local_repo.is_dir() and find_silero_v5_pt(models_dir) is not None
+                    if has_local:
+                        try:
+                            model, _ = torch.hub.load(
+                                repo_or_dir=str(local_repo),
+                                model="silero_tts",
+                                language="ru",
+                                speaker="v5_ru",
+                                source="local",
+                                trust_repo=True,
+                            )
+                        except Exception as local_exc:
+                            log.warning("Silero local cache load failed (%s); falling back to github hub", local_exc)
+                            model, _ = torch.hub.load(
+                                repo_or_dir="snakers4/silero-models",
+                                model="silero_tts",
+                                language="ru",
+                                speaker="v5_ru",
+                                trust_repo=True,
+                            )
+                    else:
                         model, _ = torch.hub.load(
                             repo_or_dir="snakers4/silero-models",
                             model="silero_tts",
@@ -535,14 +566,6 @@ class UnifiedTTS:
                             speaker="v5_ru",
                             trust_repo=True,
                         )
-                else:
-                    model, _ = torch.hub.load(
-                        repo_or_dir="snakers4/silero-models",
-                        model="silero_tts",
-                        language="ru",
-                        speaker="v5_ru",
-                        trust_repo=True,
-                    )
                 model.to(torch.device("cpu"))
                 self._silero_model = model
                 self._silero_fail_until = 0.0
@@ -550,16 +573,10 @@ class UnifiedTTS:
             except Exception:
                 self._silero_fail_until = time.monotonic() + 120.0
                 raise
-            finally:
-                ssl._create_default_https_context = prev_ctx
 
     def _synthesize_silero(self, text: str, *, voice: str, rate: str) -> SynthesizedAudio:
         """Offline Russian neural TTS via Silero TTS v5_ru on CPU (~100–350 ms warm, 0 MB VRAM)."""
-        vlow = (voice or "baya").strip().lower()
-        for prefix in ("silero_v5:", "silero_v4:", "silero:"):
-            if vlow.startswith(prefix):
-                vlow = vlow[len(prefix):]
-        spk = vlow if vlow in ("baya", "kseniya", "xenia", "aidar", "eugene") else "baya"
+        spk = self._resolve_silero_speaker(voice)
 
         t0 = time.perf_counter()
         speed = rate_to_speed_factor(rate, default=1.0)
@@ -583,7 +600,6 @@ class UnifiedTTS:
             sample_rate=48000,
             provider="silero",
             elapsed_ms=elapsed_ms,
-            decode_ms=0.0,
             text=text,
             voice=spk,
             rate=rate,
@@ -618,47 +634,83 @@ class UnifiedTTS:
             if getattr(exc, "hresult", None) != -2147417850:
                 raise
         try:
-            sp = win32com.client.Dispatch("SAPI.SpVoice")
-            voices = sp.GetVoices()
-            chosen = None
-            chosen_desc = ""
-            if is_en:
-                for i in range(voices.Count):
-                    v = voices.Item(i)
-                    desc = v.GetDescription()
-                    if "english" in desc.lower():
-                        chosen, chosen_desc = v, desc
-                        break
-            else:
-                for hint in hint_order:
+            sp = voices = chosen = v = tok = mem = fmt = None
+            try:
+                sp = win32com.client.Dispatch("SAPI.SpVoice")
+                with self._sapi_cache_lock:
+                    cached_meta = self._sapi_voice_meta
+                if cached_meta is None:
+                    voices = sp.GetVoices()
+                    cached_meta = []
                     for i in range(voices.Count):
                         v = voices.Item(i)
                         desc = v.GetDescription()
-                        if hint and hint in desc.lower():
-                            chosen, chosen_desc = v, desc
+                        vid = v.Id
+                        cached_meta.append((vid, desc, desc.lower()))
+                    v = None
+                    voices = None
+                    with self._sapi_cache_lock:
+                        self._sapi_voice_meta = cached_meta
+                chosen_id = ""
+                chosen_desc = ""
+                if is_en:
+                    for vid, desc, dlow in cached_meta:
+                        if "english" in dlow:
+                            chosen_id, chosen_desc = vid, desc
                             break
-                    if chosen is not None:
-                        break
-            if chosen is not None:
-                sp.Voice = chosen
-            sp.Rate = max(-10, min(10, int(round((speed - 1.0) * 12.0))))
-            sp.Volume = max(0, min(100, int(round(self.config.volume * 100))))
+                else:
+                    for hint in hint_order:
+                        for vid, desc, dlow in cached_meta:
+                            if hint and hint in dlow:
+                                chosen_id, chosen_desc = vid, desc
+                                break
+                        if chosen_id:
+                            break
+                if chosen_id:
+                    try:
+                        tok = win32com.client.Dispatch("SAPI.SpObjectToken")
+                        tok.SetId(chosen_id)
+                        sp.Voice = tok
+                        chosen = tok
+                    except Exception:
+                        tok = None
+                        voices = sp.GetVoices()
+                        for i in range(voices.Count):
+                            v = voices.Item(i)
+                            if v.Id == chosen_id:
+                                chosen = v
+                                sp.Voice = chosen
+                                break
+                        v = None
+                        voices = None
+                sp.Rate = max(-10, min(10, int(round((speed - 1.0) * 12.0))))
+                sp.Volume = max(0, min(100, int(round(self.config.volume * 100))))
 
-            mem = win32com.client.Dispatch("SAPI.SpMemoryStream")
-            fmt = win32com.client.Dispatch("SAPI.SpAudioFormat")
-            fmt.Type = 22  # SAFT22kHz16BitMono
-            mem.Format = fmt
-            sp.AudioOutputStream = mem
-            sp.Speak(text)
-            raw = bytes(mem.GetData())
-            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return SynthesizedAudio(pcm, 22050, "sapi", elapsed_ms, 0.0, text, chosen_desc or "sapi-default", rate)
+                mem = win32com.client.Dispatch("SAPI.SpMemoryStream")
+                fmt = win32com.client.Dispatch("SAPI.SpAudioFormat")
+                fmt.Type = 22  # SAFT22kHz16BitMono
+                mem.Format = fmt
+                sp.AudioOutputStream = mem
+                sp.Speak(text)
+                raw = bytes(mem.GetData())
+                pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                return SynthesizedAudio(pcm, 22050, "sapi", elapsed_ms, text, chosen_desc or "sapi-default", rate)
+            finally:
+                # Release all COM proxies strictly BEFORE CoUninitialize().
+                fmt = None
+                mem = None
+                tok = None
+                v = None
+                chosen = None
+                voices = None
+                sp = None
         finally:
-            try:
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
+            if co_inited:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------
     # Public synthesis APIs
@@ -678,7 +730,7 @@ class UnifiedTTS:
         use_voice = (voice or self._voice or "baya").strip()
         use_rate = self._normalize_rate(rate if rate is not None else self._rate)
         if not cleaned:
-            return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, "none", 0.0, 0.0, "", use_voice, use_rate)
+            return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, "none", 0.0, "", use_voice, use_rate)
 
         req = self._normalize_provider(provider or self._provider)
         is_en_req = use_voice.lower().startswith("en_") or use_voice.lower().startswith("en-") or self._detect_lang_code(cleaned) == "en"
@@ -688,7 +740,7 @@ class UnifiedTTS:
         elif req == "auto":
             if is_en_req:
                 chain = ["local_piper", "sapi"]
-            elif use_voice.lower().startswith("silero") or use_voice.lower() in ("baya", "kseniya", "xenia", "aidar", "eugene"):
+            elif use_voice.lower().startswith("silero") or use_voice.lower() in _SILERO_SPEAKERS:
                 chain = ["silero", "local_piper", "sapi"]
             else:
                 chain = ["local_piper", "silero", "sapi"]
@@ -698,7 +750,7 @@ class UnifiedTTS:
         errors: list[str] = []
         for name in chain:
             if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, name, 0.0, 0.0, cleaned, use_voice, use_rate)
+                return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, name, 0.0, cleaned, use_voice, use_rate)
             try:
                 if name == "silero":
                     res = self._synthesize_silero(cleaned, voice=use_voice, rate=use_rate)
@@ -715,7 +767,7 @@ class UnifiedTTS:
                 return res
             except Exception as exc:
                 if cancel_gen is not None and self._is_cancelled(cancel_gen):
-                    return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, name, 0.0, 0.0, cleaned, use_voice, use_rate)
+                    return SynthesizedAudio(np.zeros(0, dtype=np.float32), 22050, name, 0.0, cleaned, use_voice, use_rate)
                 err_msg = str(exc).strip() or f"{type(exc).__name__}"
                 log.warning("TTS provider %s failed: %s", name, err_msg)
                 errors.append(f"{name}: {err_msg}")
@@ -740,7 +792,7 @@ class UnifiedTTS:
     # Chunked OutputStream playback (<5 ms abort, PortAudio-safe)
     # ------------------------------------------------------------------
 
-    def _play_pcm(self, samples: np.ndarray, sample_rate: int, gen: int) -> None:
+    def _play_pcm(self, samples: np.ndarray, sample_rate: int, gen: int, spoken_text: str = "") -> None:
         if samples.size == 0 or self._is_cancelled(gen):
             return
         import sounddevice as sd
@@ -756,10 +808,14 @@ class UnifiedTTS:
         stream_registered = False
         import voice.stt_unified as _stt_mod
         for open_attempt in range(2):
-            with AUDIO_IO_LOCK:
-                if self._is_cancelled(gen):
-                    return
-                try:
+            if self._is_cancelled(gen):
+                return
+            register_output_stream_active(1)
+            stream_registered = True
+            try:
+                with AUDIO_IO_LOCK:
+                    if self._is_cancelled(gen):
+                        break
                     stream = sd.OutputStream(
                         samplerate=sample_rate,
                         channels=1,
@@ -767,15 +823,17 @@ class UnifiedTTS:
                         blocksize=chunk_size,
                         device=self.config.output_device,
                     )
-                    _stt_mod._ACTIVE_OUTPUT_STREAMS += 1
-                    stream_registered = True
                     break
-                except Exception as exc:
-                    self._last_play_error = str(exc)
-                    log.warning("TTS OutputStream open failed (attempt %d/2): %s", open_attempt + 1, exc)
+            except Exception as exc:
+                register_output_stream_active(-1)
+                stream_registered = False
+                self._last_play_error = str(exc)
+                log.warning("TTS OutputStream open failed (attempt %d/2): %s", open_attempt + 1, exc)
             if open_attempt == 0 and self.config.output_device is None:
                 _stt_mod.reinit_portaudio_if_idle(wait_s=0.5)
         if stream is None:
+            if stream_registered:
+                register_output_stream_active(-1)
             return
 
         with self._stream_lock:
@@ -785,20 +843,25 @@ class UnifiedTTS:
                         stream.close()
                     except Exception:
                         pass
-                    if stream_registered:
-                        _stt_mod._ACTIVE_OUTPUT_STREAMS = max(0, _stt_mod._ACTIVE_OUTPUT_STREAMS - 1)
-                        stream_registered = False
+                if stream_registered:
+                    register_output_stream_active(-1)
                 return
             self._active_stream = stream
 
         started_speaking = False
+        wrote_samples = 0
         try:
+            if self._is_cancelled(gen):
+                return
+            # Invoke speaking-changed callback outside AUDIO_IO_LOCK so callback calling tts.stop() cannot deadlock.
+            self._set_speaking(True)
+            started_speaking = True
             with AUDIO_IO_LOCK:
                 if self._is_cancelled(gen):
                     return
-                self._set_speaking(True)
-                started_speaking = True
                 stream.start()
+            if spoken_text:
+                self._record_spoken_text(spoken_text)
             pos = 0
             while pos < audio.size and not self._is_cancelled(gen):
                 end = min(audio.size, pos + chunk_size)
@@ -808,6 +871,7 @@ class UnifiedTTS:
                     padded[: block.shape[0], :] = block
                     block = padded
                 stream.write(block)
+                wrote_samples += end - pos
                 pos = end
             self._last_play_error = ""
         except Exception as exc:
@@ -832,7 +896,8 @@ class UnifiedTTS:
                         pass
             if stream_registered:
                 register_output_stream_active(-1)
-            self._last_tts_end_monotonic = time.monotonic()
+            if wrote_samples > 0:
+                self._last_tts_end_monotonic = time.monotonic()
             if started_speaking or self._current_gen() == gen:
                 self._set_speaking(False)
 
@@ -841,17 +906,15 @@ class UnifiedTTS:
             item = self._req_queue.get()
             if item is None:
                 break
-            _, gen, text, voice, rate, provider, _actor, on_done = item
+            gen, text, voice, rate, provider, _actor, on_done = item
             try:
                 if self._is_cancelled(gen):
                     continue
-                self._record_spoken_text(text)
                 self._synthesizing = True
                 synth = self.synthesize(text, voice=voice, rate=rate, provider=provider, cancel_gen=gen)
                 self._synthesizing = False
                 if synth.samples.size > 0 and not self._is_cancelled(gen):
-                    self._record_spoken_text(text)
-                    self._play_pcm(synth.samples, synth.sample_rate, gen)
+                    self._play_pcm(synth.samples, synth.sample_rate, gen, spoken_text=text)
             except Exception as exc:
                 self._synthesizing = False
                 log.warning("TTS worker error: %s", exc)

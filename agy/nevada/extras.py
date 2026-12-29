@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass
 import datetime
+import logging
 import random
 import re
 import threading
@@ -13,6 +14,8 @@ import uuid
 from typing import Any, Callable
 
 from .desktop_bridge import run_powershell
+
+log = logging.getLogger("project_agy.nevada.extras")
 
 # ---------------------------------------------------------------------------
 # Safety gate for PowerShell commands
@@ -26,13 +29,13 @@ class SafetyDecision:
     category: str = ""
 
 
-_DESTRUCTIVE_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+_DESTRUCTIVE_SEGMENT_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "power",
         "выключение/перезагрузка компьютера",
         re.compile(
-            r"\b(?:Stop-Computer|Restart-Computer|shutdown(?:\.exe)?\s+/[srhl]|rundll32.*SetSuspendState)\b",
-            re.IGNORECASE,
+            r"\b(?:Stop-Computer|Restart-Computer|shutdown(?:\.exe)?\s+[/-][srhlp]\b|rundll32.*SetSuspendState)",
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     (
@@ -40,22 +43,28 @@ _DESTRUCTIVE_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         "форматирование или изменение дисков/загрузчика",
         re.compile(
             r"\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|diskpart|bcdedit|cipher\s+/w)\b",
-            re.IGNORECASE,
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     (
         "registry",
         "удаление системных веток реестра",
         re.compile(
-            r"\breg(?:\.exe)?\s+delete\s+HKLM\b|\bRemove-Item(?:Property)?\s+.*HKLM:",
-            re.IGNORECASE,
+            r"\breg(?:\.exe)?\s+delete\s+(?:HKLM|HKEY_LOCAL_MACHINE)\b"
+            r"|\b(?:Remove-Item(?:Property)?|ri|rp|del|erase|rm)\b.*(?:HKLM:|HKEY_LOCAL_MACHINE)",
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     (
         "delete_recursive",
         "рекурсивное удаление файлов",
         re.compile(
-            r"(?:\b(?:Remove-Item|ri|del|erase)\b.*?\s-(?:r|rec\w*)\b|\brm\s+-[a-z]*r|\brd\s+/s|\brmdir\s+/s|\bdel\s+[^;\n]*/s)",
+            r"\b(?:Remove-Item|ri|del|erase|rm)\b.*?\s-(?:r|rec\w*)\b"
+            r"|\brm\s+-[a-z]*r"
+            r"|\b(?:rd|rmdir)\s+/s\b"
+            r"|\bdel\s+.*?/s\b"
+            r"|\[(?:System\.)?IO\.Directory\]::Delete\b"
+            r"|\brobocopy(?:\.exe)?\b.*?/mir\b",
             re.IGNORECASE | re.DOTALL,
         ),
     ),
@@ -63,11 +72,64 @@ _DESTRUCTIVE_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         "critical_kill",
         "завершение критического процесса",
         re.compile(
-            r"\b(?:Stop-Process|taskkill)\b.*?\b(?:csrss|wininit|lsass|smss|services|svchost|dwm|explorer|pythonw?|agy)\b",
-            re.IGNORECASE,
+            r"\b(?:Stop-Process|spps|kill|taskkill(?:\.exe)?)\b.*?\b(?:csrss|wininit|lsass|smss|services|svchost|dwm|explorer|pythonw?|agy)\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "encoded_exec",
+        "выполнение закодированной или динамической команды",
+        re.compile(
+            r"\b(?:Invoke-Expression|iex)\b"
+            r"|\b(?:powershell|pwsh)(?:\.exe)?\b.*?\s-(?:e|ec|enc|encodedcommand)\b"
+            r"|\[(?:System\.)?Convert\]::FromBase64String\b",
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
 )
+
+
+def _split_ps_statements(script: str) -> list[str]:
+    """Split a PowerShell script on unquoted `;`, newlines, or `|` (joining backtick continuations)."""
+    joined = re.sub(r"`\r?\n", " ", script)
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(joined)
+    while i < n:
+        ch = joined[i]
+        if quote is not None:
+            buf.append(ch)
+            if quote == "'" and ch == "'":
+                if i + 1 < n and joined[i + 1] == "'":
+                    buf.append("'")
+                    i += 2
+                    continue
+                quote = None
+            elif quote == '"' and ch == "`" and i + 1 < n:
+                buf.append(joined[i + 1])
+                i += 2
+                continue
+            elif quote == '"' and ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "\u2018", "\u2019", "\u201a", "\u201b"):
+            quote = "'" if ch != '"' else '"'
+            buf.append(ch)
+        elif ch in (";", "\n", "\r", "|"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf.clear()
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
 
 
 def check_command_safety(ps_script: str) -> SafetyDecision:
@@ -75,14 +137,21 @@ def check_command_safety(ps_script: str) -> SafetyDecision:
     text = (ps_script or "").strip()
     if not text:
         return SafetyDecision(allowed=False, needs_confirm=False, reason="Пустая команда.")
-    for category, label, pattern in _DESTRUCTIVE_PATTERNS:
-        if pattern.search(text):
-            return SafetyDecision(
-                allowed=False,
-                needs_confirm=True,
-                reason=f"Опасная операция ({label}). Скажи «да» для подтверждения или «нет» для отмены.",
-                category=category,
-            )
+    # Inspect both raw and backtick-stripped segments to catch obfuscation without cross-statement false positives.
+    candidates: list[str] = []
+    for variant in (text, text.replace("`", "")):
+        for seg in _split_ps_statements(variant):
+            if seg not in candidates:
+                candidates.append(seg)
+    for seg in candidates:
+        for category, label, pattern in _DESTRUCTIVE_SEGMENT_PATTERNS:
+            if pattern.search(seg):
+                return SafetyDecision(
+                    allowed=False,
+                    needs_confirm=True,
+                    reason=f"Опасная операция ({label}). Скажи «да» для подтверждения или «нет» для отмены.",
+                    category=category,
+                )
     return SafetyDecision(allowed=True)
 
 
@@ -102,17 +171,65 @@ _WORD_NUMBERS = dict(zip(
     "ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать".split(),
     range(20),
 ))
-_WORD_NUMBERS.update(одну=1, одна=1, две=2, двадцать=20, тридцать=30, сорок=40,
-                     пятьдесят=50, шестьдесят=60, полтора=1.5, полторы=1.5)
+_WORD_NUMBERS.update(
+    одну=1,
+    одна=1,
+    две=2,
+    двадцать=20,
+    тридцать=30,
+    сорок=40,
+    пятьдесят=50,
+    шестьдесят=60,
+    семьдесят=70,
+    восемьдесят=80,
+    девяносто=90,
+    сто=100,
+    полтора=1.5,
+    полторы=1.5,
+)
 _WORD_RE = re.compile(r"\b(?:" + "|".join(_WORD_NUMBERS) + r")\b", re.I)
+_TIMER_SHORTHAND_SECONDS = {
+    "полчаса": 1800,
+    "полминуты": 30,
+    "час": 3600,
+    "минуту": 60,
+    "минута": 60,
+    "секунду": 1,
+    "секунда": 1,
+}
+_TIMER_SHORTHAND_RE = re.compile(r"(полчаса|полминуты|час|минут[уа]|секунд[уа])\b", re.I)
+_TIMER_NEXT_TOKEN_RE = re.compile(
+    r"\b(?:полчаса|полминуты|час|минут[уа]|секунд[уа])\b|" + _DUR_PART_RE.pattern + r"|" + _WORD_RE.pattern,
+    re.I,
+)
+_TIMER_GAP_RE = re.compile(r"[\s,]*(?:и\s+)?", re.I)
+_TIMER_ONES_RE = re.compile(r"\s+(\w+)\b", re.I)
+_TIMER_PREFIX_STRIP_RE = re.compile(r"\b(?:через|на)\s*$", re.I)
+_TIMER_NEG_RE = re.compile(r"\bне\s+(?:\w+\s+){0,3}$", re.I)
+_TIMER_CLAUSE_BREAK_RE = re.compile(r"[,;:.!?]")
+_TIMER_CALL_RE = re.compile(
+    r"\b(?:(?:позвони|набери)\s+мне|с(?:о)?\s+звонком|и\s+(?:позвони|набери)(?!\s+(?!мне\b)\w+))\b",
+    re.I,
+)
+_TIMER_LABEL_LEAD_RE = re.compile(
+    r"^(?:чтобы|про|о\s+том\s+что(?:бы)?|(?:и\s+)?(?:позвони|набери)\s+мне|с(?:о)?\s+звонком|(?:и\s+)?(?:позвони|набери)(?!\s+\w+))\b\s*",
+    re.I,
+)
+_TIMER_LABEL_CALL_RE = re.compile(
+    r"\b(?:и\s+)?(?:(?:позвони|набери)\s+мне|с(?:о)?\s+звонком|и\s+(?:позвони|набери)(?!\s+\w+))\b",
+    re.I,
+)
 
 
 def parse_timer_command(text: str) -> dict[str, Any] | None:
     raw = (text or "").strip()
     trigger = _TIMER_TRIGGER_RE.search(raw)
-    if not trigger or re.search(r"\bне\s+(?:\w+\s+)?$", raw[:trigger.start()], re.I):
+    if not trigger:
         return None
-    if trigger.start() and raw[trigger.start()-1] in '«„"“':
+    clause_before = _TIMER_CLAUSE_BREAK_RE.split(raw[:trigger.start()])[-1]
+    if _TIMER_NEG_RE.search(clause_before):
+        return None
+    if trigger.start() and raw[trigger.start() - 1] in '«„"“':
         return None
     tail = raw[trigger.end():]
     # Normalize only the duration, retaining source offsets for the label.
@@ -120,25 +237,25 @@ def parse_timer_command(text: str) -> dict[str, Any] | None:
     pos = 0
     prefix = ""
     while pos < len(tail):
-        match = re.search(r"\b(?:полчаса|полминуты|час|минуту)\b|" +
-                          _DUR_PART_RE.pattern + r"|" + _WORD_RE.pattern, tail[pos:], re.I)
+        match = _TIMER_NEXT_TOKEN_RE.search(tail, pos)
         if not match:
             break
-        start = pos + match.start()
+        start = match.start()
         gap = tail[pos:start]
-        if parts and not re.fullmatch(r"[\s,]*(?:и\s+)?", gap, re.I):
+        if parts and not _TIMER_GAP_RE.fullmatch(gap):
             break
         unit = tail[start:].lower()
-        shorthand = re.match(r"(полчаса|полминуты|час|минуту)\b", unit)
+        shorthand = _TIMER_SHORTHAND_RE.match(unit)
         if shorthand:
-            seconds = {"полчаса":1800,"полминуты":30,"час":3600,"минуту":60}[shorthand[0]]
+            seconds = _TIMER_SHORTHAND_SECONDS[shorthand[0]]
             end = start + shorthand.end()
         else:
             word = _WORD_RE.match(unit)
+            idx = 0
             if word:
                 number = _WORD_NUMBERS[word[0]]
                 idx = word.end()
-                ones = re.match(r"\s+(\w+)\b", unit[idx:])
+                ones = _TIMER_ONES_RE.match(unit[idx:])
                 if number >= 20 and ones and 0 < _WORD_NUMBERS.get(ones[1], 0) < 10:
                     number += _WORD_NUMBERS[ones[1]]
                     idx += ones.end()
@@ -147,21 +264,24 @@ def parse_timer_command(text: str) -> dict[str, Any] | None:
             if not m:
                 if parts:
                     break
-                pos = start + len(match[0])
+                pos = match.end()
                 continue
             end = start + m.end() + (idx - len(m[1]) if word else 0)
-            factor = 3600 if m[2].startswith(("ч","h")) else 60 if m[2].startswith(("мин","min")) else 1
+            factor = 3600 if m[2].startswith(("ч", "h")) else 60 if m[2].startswith(("мин", "min")) else 1
             seconds = float(m[1].replace(",", ".")) * factor
         if not parts:
-            prefix = re.sub(r"\b(?:через|на)\s*$", "", tail[:start], flags=re.I).strip(" ,:—")
+            prefix = _TIMER_PREFIX_STRIP_RE.sub("", tail[:start]).strip(" ,:—")
         parts.append(seconds)
         pos = end
     total_int = round(sum(parts))
     if total_int <= 0:
         return None
     label = " ".join(x for x in (prefix, tail[pos:].strip(" ,.!?:;-–—")) if x)
-    call_on_done = bool(re.search(r"\b(?:позвони|набери)(?:\s+мне)?\b", raw, re.I))
-    label = re.sub(r"^(?:чтобы|про|о\s+том\s+что(?:бы)?|(?:и\s+)?позвони\s+мне)\b\s*", "", label, flags=re.I).strip()
+    call_on_done = bool(_TIMER_CALL_RE.search(label) or _TIMER_CALL_RE.search(prefix))
+    label = _TIMER_LABEL_LEAD_RE.sub("", label).strip()
+    if call_on_done:
+        label = _TIMER_LABEL_CALL_RE.sub(" ", label)
+        label = re.sub(r"\s+", " ", label).strip(" ,.!?:;-–—")
     label = label or "Таймер"
     return {
         "seconds": total_int,
@@ -215,20 +335,23 @@ class TimerManager:
     def add_timer(self, seconds: float, label: str = "Таймер", call_on_done: bool = False) -> dict[str, Any]:
         dur = max(0.05, float(seconds))
         tid = uuid.uuid4().hex[:8]
-        now = time.time()
+        now_wall = time.time()
+        now_mono = time.monotonic()
         entry = {
             "id": tid,
             "label": (label or "Таймер").strip(),
             "duration_s": dur,
-            "created_at": now,
-            "fire_at": now + dur,
+            "created_at": now_wall,
+            "fire_at": now_wall + dur,
+            "_created_mono": now_mono,
+            "_fire_mono": now_mono + dur,
             "call_on_done": bool(call_on_done),
         }
         with self._lock:
             self._timers[tid] = entry
         self.start()
         self._wake.set()
-        return self._snapshot_entry(entry, now)
+        return self._snapshot_entry(entry, now_mono)
 
     def cancel_timer(self, timer_id: str | None = None) -> bool:
         """Cancel a timer by id, label substring, or the latest timer if omitted."""
@@ -247,13 +370,13 @@ class TimerManager:
                         if q_low in str(v.get("label", "")).lower()
                     ]
                     if matches:
-                        best = max(matches, key=lambda k: self._timers[k]["created_at"])
+                        best = max(matches, key=lambda k: self._timers[k]["_created_mono"])
                         self._timers.pop(best, None)
                         removed = True
                     else:
                         removed = False
             else:
-                last_key = max(self._timers.keys(), key=lambda k: self._timers[k]["created_at"])
+                last_key = max(self._timers.keys(), key=lambda k: self._timers[k]["_created_mono"])
                 self._timers.pop(last_key, None)
                 removed = True
         if removed:
@@ -261,30 +384,30 @@ class TimerManager:
         return removed
 
     def list_timers(self) -> list[dict[str, Any]]:
-        now = time.time()
+        now_mono = time.monotonic()
         with self._lock:
-            items = [self._snapshot_entry(e, now) for e in self._timers.values()]
-        items.sort(key=lambda x: x["fire_at"])
+            items = [self._snapshot_entry(e, now_mono) for e in self._timers.values()]
+        items.sort(key=lambda x: x["remaining_s"])
         return items
 
     @staticmethod
-    def _snapshot_entry(entry: dict[str, Any], now: float) -> dict[str, Any]:
-        out = dict(entry)
-        out["remaining_s"] = round(max(0.0, entry["fire_at"] - now), 2)
+    def _snapshot_entry(entry: dict[str, Any], now_mono: float) -> dict[str, Any]:
+        out = {k: v for k, v in entry.items() if not k.startswith("_")}
+        out["remaining_s"] = round(max(0.0, entry["_fire_mono"] - now_mono), 2)
         return out
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             expired: list[dict[str, Any]] = []
             wait_s = 60.0
-            now = time.time()
+            now_mono = time.monotonic()
             with self._lock:
-                due_ids = [k for k, v in self._timers.items() if v["fire_at"] <= now]
+                due_ids = [k for k, v in self._timers.items() if v["_fire_mono"] <= now_mono]
                 for k in due_ids:
-                    expired.append(self._snapshot_entry(self._timers.pop(k), now))
+                    expired.append(self._snapshot_entry(self._timers.pop(k), now_mono))
                 if self._timers:
-                    next_due = min(v["fire_at"] for v in self._timers.values())
-                    wait_s = max(0.05, min(60.0, next_due - now))
+                    next_due = min(v["_fire_mono"] for v in self._timers.values())
+                    wait_s = max(0.05, min(60.0, next_due - now_mono))
 
             for entry in expired:
                 if self.on_expire is not None:
@@ -307,7 +430,7 @@ def get_clipboard() -> str:
         import win32clipboard  # type: ignore
         import win32con  # type: ignore
 
-        for _ in range(5):
+        for attempt in range(5):
             try:
                 win32clipboard.OpenClipboard()
                 try:
@@ -316,38 +439,15 @@ def get_clipboard() -> str:
                     return ""
                 finally:
                     win32clipboard.CloseClipboard()
-            except Exception:
+            except Exception as exc:
+                if attempt == 4:
+                    log.debug("get_clipboard via pywin32 failed after retries: %s", exc)
                 time.sleep(0.03)
     except ImportError:
         pass
 
     res = run_powershell("Get-Clipboard -Raw", timeout_s=5.0, show_window=False)
-    return res.stdout if res.returncode == 0 else ""
-
-
-def set_clipboard(text: str) -> bool:
-    """Write Unicode text to Windows clipboard."""
-    try:
-        import win32clipboard  # type: ignore
-        import win32con  # type: ignore
-
-        for _ in range(5):
-            try:
-                win32clipboard.OpenClipboard()
-                try:
-                    win32clipboard.EmptyClipboard()
-                    win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, str(text))
-                    return True
-                finally:
-                    win32clipboard.CloseClipboard()
-            except Exception:
-                time.sleep(0.03)
-    except ImportError:
-        pass
-
-    escaped = str(text).replace("'", "''")
-    res = run_powershell(f"Set-Clipboard -Value '{escaped}'", timeout_s=5.0, show_window=False)
-    return res.returncode == 0
+    return res.stdout.rstrip("\r\n") if res.returncode == 0 else ""
 
 
 # ---------------------------------------------------------------------------
@@ -414,9 +514,9 @@ class ActionHistory:
             items = list(self._items)[-max(1, int(limit)):]
         return [asdict(i) for i in reversed(items)]
 
-    def clear(self) -> None:
+    def count(self) -> int:
         with self._lock:
-            self._items.clear()
+            return len(self._items)
 
 
 # ---------------------------------------------------------------------------

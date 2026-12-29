@@ -23,7 +23,8 @@ let isQuitting = false;
 function readConfig() {
   try {
     if (fs.existsSync(CONFIG_PATH)) {
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+      const rawText = fs.readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, "");
+      const raw = JSON.parse(rawText);
       return raw && typeof raw === "object" ? raw : {};
     }
   } catch {}
@@ -126,7 +127,7 @@ function createTray(hub) {
       {
         label: "Open AgyHub",
         click: () => {
-          if (mainWindow) {
+          if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.show();
             mainWindow.focus();
           }
@@ -136,9 +137,10 @@ function createTray(hub) {
         label: "Reload",
         click: () => {
           if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.loadURL(hub.url).catch(() => {
+            const curHub = getHubInfo();
+            mainWindow.loadURL(curHub.url).catch(() => {
               if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.loadURL(errorHtml(hub.accent, hub.url)).catch(() => {});
+                mainWindow.loadURL(errorHtml(curHub.accent, curHub.url)).catch(() => {});
               }
             });
           }
@@ -198,6 +200,15 @@ async function createMainWindow() {
     },
   });
 
+  const allowedInternalUrls = new Set();
+  const loadInternalDataUrl = async (dataUrl) => {
+    allowedInternalUrls.add(dataUrl);
+    try {
+      await mainWindow.loadURL(dataUrl);
+    } finally {
+      setTimeout(() => allowedInternalUrls.delete(dataUrl), 5000);
+    }
+  };
   const allowedOrigin = new URL(hub.url).origin;
   const isLocalOrigin = (rawUrl) => {
     try {
@@ -221,11 +232,13 @@ async function createMainWindow() {
       openSafeExternal(url);
       return { action: "deny" };
     });
-    wc.on("will-navigate", (event, url) => {
-      if (isLocalOrigin(url) || url.startsWith("data:")) return;
+    const guardNavigation = (event, url) => {
+      if (isLocalOrigin(url) || allowedInternalUrls.has(url)) return;
       event.preventDefault();
       openSafeExternal(url);
-    });
+    };
+    wc.on("will-navigate", guardNavigation);
+    wc.on("will-redirect", guardNavigation);
     wc.on("did-create-window", (childWin) => attachGuards(childWin.webContents));
   };
   attachGuards(mainWindow.webContents);
@@ -261,19 +274,20 @@ async function createMainWindow() {
       return;
     } catch {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        await mainWindow.loadURL(errorHtml(hub.accent, hub.url)).catch(() => {});
+        await loadInternalDataUrl(errorHtml(hub.accent, hub.url)).catch(() => {});
       }
       return;
     }
   }
 
-  await mainWindow.loadURL(splashHtml(hub.accent, "Launching Project AGY backend...")).catch(() => {});
+  await loadInternalDataUrl(splashHtml(hub.accent, "Launching Project AGY backend...")).catch(() => {});
   const ready = await waitForBackend(hub, 15000);
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
-      await mainWindow.loadURL(ready ? hub.url : errorHtml(hub.accent, hub.url));
+      if (ready) await mainWindow.loadURL(hub.url);
+      else await loadInternalDataUrl(errorHtml(hub.accent, hub.url));
     } catch {
-      await mainWindow.loadURL(errorHtml(hub.accent, hub.url)).catch(() => {});
+      await loadInternalDataUrl(errorHtml(hub.accent, hub.url)).catch(() => {});
     }
   }
 }
@@ -283,7 +297,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();

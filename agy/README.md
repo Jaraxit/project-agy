@@ -1,4 +1,4 @@
-# Project AGY v2.4.4
+# Project AGY v2.4.5
 
 Единая локальная платформа для Windows, объединяющая в одном Python-процессе:
 - **ANTIGRAVITY** (`#7C5CFC`) — основной ИИ-агент и чат (Antigravity / `agy.exe`)

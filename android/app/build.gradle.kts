@@ -14,6 +14,11 @@ val keystoreProps = Properties().apply {
     }
 }
 
+val hasReleaseKeystore = keystorePropsFile.exists() &&
+    listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all {
+        !keystoreProps.getProperty(it).isNullOrBlank()
+    }
+
 android {
     namespace = "com.agyphone.app"
     compileSdk = 36
@@ -27,7 +32,7 @@ android {
     }
 
     signingConfigs {
-        if (keystorePropsFile.exists()) {
+        if (hasReleaseKeystore) {
             create("release") {
                 storeFile = keystorePropsFile.parentFile.resolve(keystoreProps.getProperty("storeFile"))
                 storePassword = keystoreProps.getProperty("storePassword")
@@ -39,11 +44,16 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = if (keystorePropsFile.exists()) {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                null
             }
         }
     }
@@ -75,4 +85,21 @@ dependencies {
     implementation(libs.zxing.embedded)
 
     debugImplementation(libs.androidx.ui.tooling)
+}
+
+gradle.taskGraph.whenReady {
+    val requestsReleaseArtifact = allTasks.any {
+        it.project == project && it.name in setOf("packageRelease", "assembleRelease", "bundleRelease")
+    }
+    val allowUnsigned = providers.gradleProperty("agyphone.allowUnsignedRelease")
+        .map { it.equals("true", ignoreCase = true) }
+        .orElse(false)
+        .get()
+    if (requestsReleaseArtifact && !hasReleaseKeystore && !allowUnsigned) {
+        throw GradleException(
+            "Release signing config missing or incomplete (${keystorePropsFile.path}). " +
+                "Provide keystore.properties (or set AGYPHONE_SIGNING_PROPERTIES) " +
+                "or pass -Pagyphone.allowUnsignedRelease=true for an unsigned build."
+        )
+    }
 }

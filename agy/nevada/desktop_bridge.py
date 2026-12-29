@@ -16,8 +16,10 @@ import hmac
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -66,7 +68,7 @@ def kill_process_tree(pid: int) -> None:
         except Exception:
             pass
     try:
-        os.kill(pid, 9)
+        os.kill(pid, getattr(signal, "SIGKILL", 9))
     except Exception:
         pass
 
@@ -88,29 +90,77 @@ class PowerShellResult:
         return self.stdout or self.stderr
 
 
-def run_powershell(
-    script: str,
-    *,
-    timeout_s: float = 60.0,
-    show_window: bool = True,
-    cwd: str | None = None,
-    powershell_exe: str | None = None,
-) -> PowerShellResult:
-    """Run PowerShell directly with forced UTF-8 output and visible GUI child windows."""
-    t0 = time.perf_counter()
-    ps = powershell_exe or _real_powershell()
-    utf8_prelude = (
-        "$utf8 = [System.Text.UTF8Encoding]::new($false); "
-        "try { [Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8 } catch {}; "
-        "$OutputEncoding = $utf8; "
-    )
-    full_cmd = utf8_prelude + script
+_LEADING_SPECIAL_STMT_RE = re.compile(
+    r"^(?:param\s*\(|#requires\b|using\s+(?:namespace|module|assembly)\b)",
+    re.IGNORECASE,
+)
 
+
+def _needs_first_token(script: str) -> bool:
+    """Return True if script starts with param()/#requires/using (ignoring whitespace/comments)."""
+    s = (script or "").lstrip("\ufeff")
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if s.startswith("<#", i):
+            end = s.find("#>", i + 2)
+            if end == -1:
+                return False
+            i = end + 2
+            continue
+        if ch == "#" and not s.lower().startswith("#requires", i):
+            nl = s.find("\n", i)
+            if nl == -1:
+                return False
+            i = nl + 1
+            continue
+        return bool(_LEADING_SPECIAL_STMT_RE.match(s[i:]))
+    return False
+
+
+def _stripped_ps_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("NEVADA_BRIDGE_TOKEN", None)
+    env.pop("NEVADA_BRIDGE_PORT", None)
+    return env
+
+
+def _read_script_for_safety(path: str) -> str | None:
+    try:
+        if os.path.getsize(path) > MAX_PAYLOAD_BYTES:
+            return None
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig", errors="replace")
+    try:
+        return raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return raw.decode("cp1251", errors="replace")
+
+
+def _exec_ps_args(
+    ps_args: list[str],
+    *,
+    timeout_s: float,
+    show_window: bool,
+    cwd: str | None,
+    on_proc: Callable[[subprocess.Popen[str] | None], None] | None = None,
+) -> PowerShellResult:
+    t0 = time.perf_counter()
     kwargs: dict = {
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
         "cwd": cwd,
+        "env": _stripped_ps_env(),
     }
     if os.name == "nt":
         si = subprocess.STARTUPINFO()
@@ -122,12 +172,14 @@ def run_powershell(
     proc: subprocess.Popen[str] | None = None
     try:
         proc = subprocess.Popen(
-            [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full_cmd],
+            ps_args,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             **kwargs,
         )
+        if on_proc is not None:
+            on_proc(proc)
         stdout, stderr = proc.communicate(timeout=timeout_s)
         return PowerShellResult(
             returncode=int(proc.returncode or 0),
@@ -160,6 +212,58 @@ def run_powershell(
             timed_out=False,
             duration_ms=(time.perf_counter() - t0) * 1000.0,
         )
+    finally:
+        if on_proc is not None and proc is not None:
+            on_proc(None)
+
+
+def run_powershell(
+    script: str,
+    *,
+    timeout_s: float = 60.0,
+    show_window: bool = True,
+    cwd: str | None = None,
+    powershell_exe: str | None = None,
+    _on_proc: Callable[[subprocess.Popen[str] | None], None] | None = None,
+) -> PowerShellResult:
+    """Run PowerShell directly with forced UTF-8 output and visible GUI child windows."""
+    ps = powershell_exe or _real_powershell()
+    if _needs_first_token(script):
+        full_cmd = script
+    else:
+        utf8_prelude = (
+            "$utf8 = [System.Text.UTF8Encoding]::new($false); "
+            "try { [Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8 } catch {}; "
+            "$OutputEncoding = $utf8; "
+        )
+        full_cmd = utf8_prelude + script
+    return _exec_ps_args(
+        [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full_cmd],
+        timeout_s=timeout_s,
+        show_window=show_window,
+        cwd=cwd,
+        on_proc=_on_proc,
+    )
+
+
+def run_powershell_file(
+    script_path: str,
+    *,
+    timeout_s: float = 60.0,
+    show_window: bool = True,
+    cwd: str | None = None,
+    powershell_exe: str | None = None,
+    _on_proc: Callable[[subprocess.Popen[str] | None], None] | None = None,
+) -> PowerShellResult:
+    """Run a .ps1 file via native -File (preserves $PSScriptRoot, param(), and encoding)."""
+    ps = powershell_exe or _real_powershell()
+    return _exec_ps_args(
+        [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script_path],
+        timeout_s=timeout_s,
+        show_window=show_window,
+        cwd=cwd,
+        on_proc=_on_proc,
+    )
 
 
 def ensure_shim_compiled(*, force: bool = False) -> Path | None:
@@ -210,25 +314,36 @@ class _BufferedLineReader:
         self._sock = sock
         self._buf = bytearray()
 
-    def readline_bounded(self, max_bytes: int) -> bytes | None:
+    def readline_bounded(self, max_bytes: int, *, deadline: float | None = None) -> bytes | None:
         while True:
             nl = self._buf.find(b"\n")
             if nl != -1:
-                if nl > max_bytes:
-                    raise ValueError("Line exceeds maximum permitted size")
                 line = bytes(self._buf[:nl])
                 del self._buf[: nl + 1]
-                return line[:-1] if line.endswith(b"\r") else line
-            if len(self._buf) >= max_bytes:
+                if line.endswith(b"\r"):
+                    line = line[:-1]
+                if len(line) > max_bytes:
+                    raise ValueError("Line exceeds maximum permitted size")
+                return line
+            if len(self._buf) > max_bytes and not (len(self._buf) == max_bytes + 1 and self._buf[-1:] == b"\r"):
                 raise ValueError("Line exceeds maximum permitted size")
-            read_sz = min(8192, max_bytes + 1 - len(self._buf))
-            chunk = self._sock.recv(read_sz)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("Request header deadline exceeded")
+                self._sock.settimeout(max(0.01, remaining))
+            read_sz = min(8192, max_bytes + 2 - len(self._buf))
+            chunk = self._sock.recv(max(1, read_sz))
             if not chunk:
                 if not self._buf:
                     return None
                 line = bytes(self._buf)
                 self._buf.clear()
-                return line[:-1] if line.endswith(b"\r") else line
+                if line.endswith(b"\r"):
+                    line = line[:-1]
+                if len(line) > max_bytes:
+                    raise ValueError("Line exceeds maximum permitted size")
+                return line
             self._buf.extend(chunk)
 
 
@@ -257,6 +372,9 @@ class DesktopBridge:
         self._accept_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._sem = threading.Semaphore(MAX_CONCURRENT_REQUESTS)
+        self._active_lock = threading.Lock()
+        self._active_conns: set[socket.socket] = set()
+        self._active_procs: set[subprocess.Popen[str]] = set()
         self._stats_lock = threading.Lock()
         self.accepted_count = 0
         self.rejected_count = 0
@@ -289,7 +407,7 @@ class DesktopBridge:
         return self.port
 
     def stop(self) -> None:
-        """Stop the bridge cleanly."""
+        """Stop the bridge cleanly and terminate any active connections/children."""
         self._stop_event.set()
         srv = self._server
         self._server = None
@@ -297,6 +415,19 @@ class DesktopBridge:
             try:
                 srv.close()
             except OSError:
+                pass
+        with self._active_lock:
+            conns = list(self._active_conns)
+            procs = list(self._active_procs)
+        for conn in conns:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        for proc in procs:
+            try:
+                kill_process_tree(getattr(proc, "pid", 0))
+            except Exception:
                 pass
         if self._accept_thread is not None and self._accept_thread.is_alive():
             self._accept_thread.join(timeout=2.0)
@@ -379,37 +510,96 @@ class DesktopBridge:
                     self.rejected_count += 1
                 continue
 
-            threading.Thread(
-                target=self._handle_conn,
-                args=(conn,),
-                name="nevada-bridge-worker",
-                daemon=True,
-            ).start()
+            try:
+                threading.Thread(
+                    target=self._handle_conn,
+                    args=(conn,),
+                    name="nevada-bridge-worker",
+                    daemon=True,
+                ).start()
+            except Exception as exc:
+                log.warning("DesktopBridge failed to start worker thread: %s", exc)
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                self._sem.release()
+                with self._stats_lock:
+                    self.rejected_count += 1
+
+    def _track_proc(self, slot: list[subprocess.Popen[str] | None], proc: subprocess.Popen[str] | None) -> None:
+        with self._active_lock:
+            prev = slot[0]
+            if prev is not None:
+                self._active_procs.discard(prev)
+            slot[0] = proc
+            if proc is not None:
+                self._active_procs.add(proc)
+        if proc is not None and self._stop_event.is_set():
+            kill_process_tree(getattr(proc, "pid", 0))
 
     def _handle_conn(self, conn: socket.socket) -> None:
+        proc_slot: list[subprocess.Popen[str] | None] = [None]
+        with self._active_lock:
+            self._active_conns.add(conn)
         try:
             with conn:
-                conn.settimeout(self.socket_timeout_s)
+                deadline = time.monotonic() + self.socket_timeout_s
                 reader = _BufferedLineReader(conn)
-                raw_token = reader.readline_bounded(MAX_HEADER_LINE_BYTES)
+                raw_token = reader.readline_bounded(MAX_HEADER_LINE_BYTES, deadline=deadline)
                 if not raw_token:
                     self._mark_rejected("empty token")
                     return
-                provided = raw_token.decode("utf-8", errors="strict")
-                if not hmac.compare_digest(provided, self.token):
+                if not hmac.compare_digest(raw_token, self.token.encode("ascii")):
                     self._mark_rejected("invalid token")
                     return
 
-                raw_b64 = reader.readline_bounded(MAX_B64_LINE_BYTES)
-                if not raw_b64:
+                line2 = reader.readline_bounded(MAX_B64_LINE_BYTES, deadline=deadline)
+                if not line2:
                     self._mark_rejected("missing payload")
                     return
 
-                script_bytes = base64.b64decode(raw_b64, validate=True)
-                if len(script_bytes) > MAX_PAYLOAD_BYTES:
-                    self._mark_rejected("payload too large")
-                    return
-                script = script_bytes.decode("utf-8", errors="replace")
+                req_cwd: str | None = None
+                if line2.startswith(b"CWD:"):
+                    if len(line2) > MAX_HEADER_LINE_BYTES:
+                        self._mark_rejected("cwd header too large")
+                        return
+                    cwd_bytes = base64.b64decode(line2[4:], validate=True)
+                    cand_cwd = cwd_bytes.decode("utf-8", errors="strict")
+                    if "\x00" in cand_cwd or (cand_cwd and not os.path.isabs(cand_cwd)):
+                        self._mark_rejected("invalid cwd")
+                        return
+                    if cand_cwd and os.path.isdir(cand_cwd):
+                        req_cwd = cand_cwd
+                    raw_payload = reader.readline_bounded(MAX_B64_LINE_BYTES, deadline=deadline)
+                    if not raw_payload:
+                        self._mark_rejected("missing payload")
+                        return
+                else:
+                    raw_payload = line2
+
+                file_path: str | None = None
+                if raw_payload.startswith(b"FILE:"):
+                    if len(raw_payload) > MAX_HEADER_LINE_BYTES:
+                        self._mark_rejected("file path too large")
+                        return
+                    path_bytes = base64.b64decode(raw_payload[5:], validate=True)
+                    cand_path = path_bytes.decode("utf-8", errors="strict")
+                    if "\x00" in cand_path or not os.path.isabs(cand_path) or not os.path.isfile(cand_path):
+                        self._mark_rejected("invalid file path")
+                        return
+                    script_text = _read_script_for_safety(cand_path)
+                    if script_text is None:
+                        self._mark_rejected("file unreadable or too large")
+                        return
+                    file_path = cand_path
+                    script = script_text
+                else:
+                    script_bytes = base64.b64decode(raw_payload, validate=True)
+                    if len(script_bytes) > MAX_PAYLOAD_BYTES:
+                        self._mark_rejected("payload too large")
+                        return
+                    script = script_bytes.decode("utf-8", errors="replace")
 
                 with self._stats_lock:
                     self.accepted_count += 1
@@ -423,13 +613,26 @@ class DesktopBridge:
                 with self._stats_lock:
                     self.executed_count += 1
 
-                log.info("[PowerShell] %s", script.strip()[:240])
-                res = run_powershell(
-                    script,
-                    timeout_s=self.command_timeout_s,
-                    show_window=True,
-                    powershell_exe=self.powershell_exe,
-                )
+                if file_path is not None:
+                    log.info("[PowerShell -File] %s", file_path[:240])
+                    res = run_powershell_file(
+                        file_path,
+                        timeout_s=self.command_timeout_s,
+                        show_window=True,
+                        cwd=req_cwd,
+                        powershell_exe=self.powershell_exe,
+                        _on_proc=lambda p: self._track_proc(proc_slot, p),
+                    )
+                else:
+                    log.info("[PowerShell] %s", script.strip()[:240])
+                    res = run_powershell(
+                        script,
+                        timeout_s=self.command_timeout_s,
+                        show_window=True,
+                        cwd=req_cwd,
+                        powershell_exe=self.powershell_exe,
+                        _on_proc=lambda p: self._track_proc(proc_slot, p),
+                    )
                 log.info("[PowerShell] code=%s ms=%.0f out=%s", res.returncode, res.duration_ms, res.combined.strip()[:160])
                 self._send_reply(conn, res)
         except (ConnectionResetError, BrokenPipeError, TimeoutError, socket.timeout):
@@ -438,6 +641,10 @@ class DesktopBridge:
             log.warning("DesktopBridge rejected/failed request: %s", type(exc).__name__)
             self._mark_rejected(type(exc).__name__)
         finally:
+            with self._active_lock:
+                self._active_conns.discard(conn)
+                if proc_slot[0] is not None:
+                    self._active_procs.discard(proc_slot[0])
             self._sem.release()
 
     def _mark_rejected(self, reason: str) -> None:

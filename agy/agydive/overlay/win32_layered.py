@@ -3,19 +3,27 @@
 from __future__ import annotations
 
 import ctypes
-import sys
+import logging
+import threading
 import time
-from contextlib import contextmanager
 from ctypes import wintypes
-from typing import Callable, Iterator, Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 from PIL import Image
 
-# Display affinity constants
-WDA_NONE = 0x00000000
-WDA_MONITOR = 0x00000001
-WDA_EXCLUDEFROMCAPTURE = 0x00000011
+from agydive.engine._win32 import (
+    WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE,
+    ensure_dpi_aware as enable_dpi_awareness,
+    get_cursor_pos as get_real_cursor_pos,
+    get_window_exclude_from_capture,
+    high_res_timer,
+    set_window_exclude_from_capture,
+)
+
+_log = logging.getLogger("project_agy.agydive.overlay.win32")
+_last_wndproc_log_ts = 0.0
 
 # Window styles
 WS_POPUP = 0x80000000
@@ -30,12 +38,11 @@ SWP_FRAMECHANGED = 0x0020
 # Window placement & messages
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
-SW_SHOW = 5
 HWND_TOPMOST = ctypes.c_void_p(-1)
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
-SWP_SHOWWINDOW = 0x0040
 SWP_NOOWNERZORDER = 0x0200
 
 ULW_ALPHA = 0x00000002
@@ -58,21 +65,18 @@ CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
 WM_DESTROY = 0x0002
-WM_CLOSE = 0x0010
 WM_MOUSEACTIVATE = 0x0021
 WM_SETCURSOR = 0x0020
 WM_SETFOCUS = 0x0007
 WM_KILLFOCUS = 0x0008
 WM_KEYDOWN = 0x0100
-WM_KEYUP = 0x0101
 WM_CHAR = 0x0102
-WM_UNICHAR = 0x0109
+WM_DISPLAYCHANGE = 0x007E
+WM_DPICHANGED = 0x02E0
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
-WM_LBUTTONDBLCLK = 0x0203
 WM_MOUSELEAVE = 0x02A3
-WM_APP = 0x8000
 
 MA_ACTIVATE = 1
 MA_NOACTIVATE = 3
@@ -186,7 +190,6 @@ class TRACKMOUSEEVENT(ctypes.Structure):
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-winmm = ctypes.WinDLL("winmm", use_last_error=True)
 try:
     shcore = ctypes.WinDLL("shcore", use_last_error=True)
 except OSError:
@@ -352,11 +355,6 @@ gdi32.SelectObject.restype = wintypes.HGDIOBJ
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 gdi32.DeleteObject.restype = wintypes.BOOL
 
-winmm.timeBeginPeriod.argtypes = [wintypes.UINT]
-winmm.timeBeginPeriod.restype = wintypes.UINT
-winmm.timeEndPeriod.argtypes = [wintypes.UINT]
-winmm.timeEndPeriod.restype = wintypes.UINT
-
 if shcore is not None:
     try:
         shcore.GetDpiForMonitor.argtypes = [
@@ -369,75 +367,42 @@ if shcore is not None:
     except AttributeError:
         pass
 
+_registry_lock = threading.Lock()
 _registered_classes: dict[str, WNDPROC] = {}
 _hwnd_handlers: dict[int, Callable[[int, int, int, int], int]] = {}
-_dpi_initialized = False
 
 
 def register_hwnd_handler(hwnd: int, handler: Callable[[int, int, int, int], int]) -> None:
     if hwnd:
-        _hwnd_handlers[int(hwnd)] = handler
+        with _registry_lock:
+            _hwnd_handlers[int(hwnd)] = handler
 
 
 def unregister_hwnd_handler(hwnd: int) -> None:
     if hwnd:
-        _hwnd_handlers.pop(int(hwnd), None)
+        with _registry_lock:
+            _hwnd_handlers.pop(int(hwnd), None)
 
 
 def _dispatch_wndproc(hwnd: int, msg: int, wp: int, lp: int) -> int:
     key = int(hwnd) if hwnd else 0
-    handler = _hwnd_handlers.get(key)
-    if msg == WM_DESTROY:
-        _hwnd_handlers.pop(key, None)
+    with _registry_lock:
+        handler = _hwnd_handlers.get(key)
+        if msg == WM_DESTROY:
+            _hwnd_handlers.pop(key, None)
     if handler is not None:
         try:
             return int(handler(key, int(msg), int(wp), int(lp)))
-        except Exception:
-            pass
+        except Exception as exc:
+            global _last_wndproc_log_ts
+            now_m = time.monotonic()
+            if now_m - _last_wndproc_log_ts >= 5.0:
+                _last_wndproc_log_ts = now_m
+                _log.warning("WndProc handler error (msg=0x%X): %s", msg, exc)
     return user32.DefWindowProcW(wintypes.HWND(hwnd), msg, wp, lp)
 
 
-def enable_dpi_awareness() -> None:
-    """Enable per-monitor DPI awareness v2 (idempotent, safe if already set)."""
-    global _dpi_initialized
-    if _dpi_initialized or sys.platform != "win32":
-        return
-    try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
-        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-            _dpi_initialized = True
-            return
-    except (AttributeError, OSError):
-        pass
-    if shcore is not None:
-        try:
-            shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
-            shcore.SetProcessDpiAwareness.restype = ctypes.c_long
-            shcore.SetProcessDpiAwareness(2)
-            _dpi_initialized = True
-            return
-        except (AttributeError, OSError):
-            pass
-    try:
-        user32.SetProcessDPIAware()
-    except OSError:
-        pass
-    _dpi_initialized = True
-
-
-@contextmanager
-def high_res_timer(period_ms: int = 1) -> Iterator[None]:
-    """Request 1ms Windows scheduler resolution while the overlay animates."""
-    try:
-        winmm.timeBeginPeriod(period_ms)
-        yield
-    finally:
-        winmm.timeEndPeriod(period_ms)
-
-
-def get_virtual_screen_rect() -> Tuple[int, int, int, int]:
+def get_virtual_screen_bounds() -> Tuple[int, int, int, int]:
     """Return (left, top, right, bottom) covering all connected monitors."""
     left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
     top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
@@ -466,18 +431,6 @@ def get_monitor_work_rect(x: float, y: float) -> Tuple[int, int, int, int]:
     return get_primary_screen_rect()
 
 
-def get_monitor_rect(x: float, y: float) -> Tuple[int, int, int, int]:
-    """Return full monitor bounds (including taskbar area) for (x, y)."""
-    pt = POINT(int(round(x)), int(round(y)))
-    mon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
-    info = MONITORINFO()
-    info.cbSize = ctypes.sizeof(MONITORINFO)
-    if mon and user32.GetMonitorInfoW(mon, ctypes.byref(info)):
-        r = info.rcMonitor
-        return (r.left, r.top, r.right, r.bottom)
-    return get_primary_screen_rect()
-
-
 def get_dpi_scale(x: float = 0.0, y: float = 0.0) -> float:
     """Return HiDPI scale factor (e.g., 1.0, 1.25, 1.5, 2.0) at (x, y)."""
     if shcore is not None:
@@ -498,24 +451,20 @@ def get_dpi_scale(x: float = 0.0, y: float = 0.0) -> float:
     return 1.0
 
 
-def get_real_cursor_pos() -> Tuple[int, int]:
-    pt = POINT()
-    if user32.GetCursorPos(ctypes.byref(pt)):
-        return (int(pt.x), int(pt.y))
-    return (0, 0)
-
-
-def _open_clipboard_with_retry(attempts: int = 3, delay_s: float = 0.01) -> bool:
+def _open_clipboard_with_retry(
+    hwnd_owner: Optional[int] = None, attempts: int = 3, delay_s: float = 0.01
+) -> bool:
+    owner = wintypes.HWND(hwnd_owner) if hwnd_owner else None
     for i in range(max(1, attempts)):
-        if user32.OpenClipboard(None):
+        if user32.OpenClipboard(owner):
             return True
         if i + 1 < attempts:
             time.sleep(delay_s)
     return False
 
 
-def get_clipboard_text() -> str:
-    if not _open_clipboard_with_retry():
+def get_clipboard_text(hwnd_owner: Optional[int] = None) -> str:
+    if not _open_clipboard_with_retry(hwnd_owner):
         return ""
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -532,8 +481,8 @@ def get_clipboard_text() -> str:
         user32.CloseClipboard()
 
 
-def set_clipboard_text(text: str) -> bool:
-    if not _open_clipboard_with_retry():
+def set_clipboard_text(text: str, hwnd_owner: Optional[int] = None) -> bool:
+    if not _open_clipboard_with_retry(hwnd_owner):
         return False
     try:
         user32.EmptyClipboard()
@@ -555,25 +504,12 @@ def set_clipboard_text(text: str) -> bool:
         user32.CloseClipboard()
 
 
-def set_window_exclude_from_capture(hwnd: int, exclude: bool) -> bool:
-    """Apply WDA_EXCLUDEFROMCAPTURE (0x11) or WDA_NONE (0x00) to an HWND."""
-    if not hwnd:
-        return False
-    affinity = WDA_EXCLUDEFROMCAPTURE if exclude else WDA_NONE
-    return bool(user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), affinity))
-
-
-def get_window_exclude_from_capture(hwnd: int) -> bool:
-    if not hwnd:
-        return False
-    val = wintypes.DWORD(0)
-    if user32.GetWindowDisplayAffinity(wintypes.HWND(hwnd), ctypes.byref(val)):
-        return val.value == WDA_EXCLUDEFROMCAPTURE
-    return False
-
-
 def set_window_click_through(hwnd: int, enabled: bool) -> bool:
-    """Toggle WS_EX_TRANSPARENT on an HWND immediately (cross-thread safe)."""
+    """Toggle WS_EX_TRANSPARENT on an HWND (call from owning window thread to avoid races).
+
+    No Python lock is held across SetWindowLongPtrW/SetWindowPos because Win32 dispatches
+    synchronous style/frame messages to the owning window thread.
+    """
     if not hwnd:
         return False
     h = wintypes.HWND(hwnd)
@@ -588,7 +524,7 @@ def set_window_click_through(hwnd: int, enabled: bool) -> bool:
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | 0x0004,  # SWP_NOZORDER
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOZORDER,
         )
     return bool(user32.GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT) == bool(enabled)
 
@@ -625,38 +561,33 @@ def force_foreground_window(hwnd: int) -> bool:
             user32.AttachThreadInput(my_tid, fg_tid, False)
 
 
-def ensure_window_class(class_name: str, *, double_clicks: bool = False) -> None:
-    if class_name in _registered_classes:
-        return
-    trampoline = WNDPROC(_dispatch_wndproc)
-    hinst = kernel32.GetModuleHandleW(None)
-    wc = WNDCLASSEXW()
-    wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
-    wc.style = 0x0008 if double_clicks else 0  # CS_DBLCLKS
-    wc.lpfnWndProc = trampoline
-    wc.cbClsExtra = 0
-    wc.cbWndExtra = 0
-    wc.hInstance = hinst
-    wc.hIcon = None
-    wc.hCursor = user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
-    wc.hbrBackground = None
-    wc.lpszMenuName = None
-    wc.lpszClassName = class_name
-    wc.hIconSm = None
-    atom = user32.RegisterClassExW(ctypes.byref(wc))
-    if atom == 0:
-        err = ctypes.get_last_error()
-        # 1410 = ERROR_CLASS_ALREADY_EXISTS
-        if err != 1410:
-            raise OSError(err, f"RegisterClassExW failed for {class_name}")
-    _registered_classes[class_name] = trampoline
-
-
-def rgba_to_premultiplied_bgra(image: Image.Image) -> np.ndarray:
-    """Convert a PIL RGBA image to contiguous premultiplied uint8 BGRA array."""
-    pm = image if image.mode == "RGBa" else image.convert("RGBa")
-    raw = pm.tobytes("raw", "BGRa")
-    return np.frombuffer(raw, dtype=np.uint8).reshape(pm.height, pm.width, 4).copy()
+def ensure_window_class(class_name: str) -> None:
+    with _registry_lock:
+        if class_name in _registered_classes:
+            return
+        trampoline = WNDPROC(_dispatch_wndproc)
+        hinst = kernel32.GetModuleHandleW(None)
+        wc = WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+        wc.style = 0
+        wc.lpfnWndProc = trampoline
+        wc.cbClsExtra = 0
+        wc.cbWndExtra = 0
+        wc.hInstance = hinst
+        wc.hIcon = None
+        wc.hCursor = user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
+        wc.hbrBackground = None
+        wc.lpszMenuName = None
+        wc.lpszClassName = class_name
+        wc.hIconSm = None
+        ctypes.set_last_error(0)
+        atom = user32.RegisterClassExW(ctypes.byref(wc))
+        if atom == 0:
+            err = ctypes.get_last_error()
+            # 1410 = ERROR_CLASS_ALREADY_EXISTS
+            if err != 1410:
+                raise OSError(err, f"RegisterClassExW failed for {class_name}")
+        _registered_classes[class_name] = trampoline
 
 
 def _image_to_premul_bgra_bytes(image: Image.Image) -> Tuple[bytes, int, int]:
@@ -665,10 +596,14 @@ def _image_to_premul_bgra_bytes(image: Image.Image) -> Tuple[bytes, int, int]:
     return (pm.tobytes("raw", "BGRa"), pm.width, pm.height)
 
 
-class LayeredSurface:
-    """Hardware-friendly per-pixel-alpha Win32 layered popup window with DIB reuse."""
+def _round_dib_dim(dim: int) -> int:
+    """Round DIB dimension up to 64px (<512) or 128px (>=512) bucket to eliminate churn."""
+    bucket = 128 if dim >= 512 else 64
+    return max(bucket, ((dim + bucket - 1) // bucket) * bucket)
 
-    _default_proc: Optional[WNDPROC] = None
+
+class LayeredSurface:
+    """Hardware-friendly per-pixel-alpha Win32 layered popup window with bucketed DIB reuse."""
 
     def __init__(
         self,
@@ -678,8 +613,7 @@ class LayeredSurface:
         click_through: bool = True,
         no_activate: bool = True,
         exclude_from_capture: bool = True,
-        wndproc: Optional[WNDPROC] = None,
-        double_clicks: bool = False,
+        wndproc: Optional[Callable[[int, int, int, int], int]] = None,
     ) -> None:
         self.class_name = class_name
         self.click_through = click_through
@@ -696,10 +630,12 @@ class LayeredSurface:
         self._bitmap: Optional[int] = None
         self._old_bitmap: Optional[int] = None
         self._bits_ptr: int = 0
-        self._screen_dc: Optional[int] = None
+        self._dib_view: Optional[np.ndarray] = None
         self._blend = BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
         self._handler = wndproc
-        ensure_window_class(class_name, double_clicks=double_clicks)
+        self.hwnd: int = 0
+
+        ensure_window_class(class_name)
 
         ex_style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
         if no_activate:
@@ -708,6 +644,7 @@ class LayeredSurface:
             ex_style |= WS_EX_TRANSPARENT
 
         hinst = kernel32.GetModuleHandleW(None)
+        ctypes.set_last_error(0)
         hwnd = user32.CreateWindowExW(
             ex_style,
             class_name,
@@ -724,17 +661,28 @@ class LayeredSurface:
         )
         if not hwnd:
             raise OSError(ctypes.get_last_error(), f"CreateWindowExW failed for {title}")
-        self.hwnd: int = int(hwnd)
-        if wndproc is not None:
-            register_hwnd_handler(self.hwnd, wndproc)
-        self._screen_dc = int(user32.GetDC(None))
-        self._mem_dc = int(gdi32.CreateCompatibleDC(wintypes.HDC(self._screen_dc)))
-        if exclude_from_capture:
-            set_window_exclude_from_capture(self.hwnd, True)
+        self.hwnd = int(hwnd)
+        try:
+            if wndproc is not None:
+                register_hwnd_handler(self.hwnd, wndproc)
+            ctypes.set_last_error(0)
+            mem_dc = int(gdi32.CreateCompatibleDC(None) or 0)
+            if not mem_dc:
+                raise OSError(ctypes.get_last_error(), f"CreateCompatibleDC failed for {title}")
+            self._mem_dc = mem_dc
+            if exclude_from_capture:
+                set_window_exclude_from_capture(self.hwnd, True)
+        except Exception:
+            self.destroy()
+            raise
 
     @property
     def visible(self) -> bool:
         return self._visible
+
+    @property
+    def constant_alpha(self) -> int:
+        return int(self._blend.SourceConstantAlpha)
 
     @property
     def rect(self) -> Tuple[int, int, int, int]:
@@ -744,29 +692,46 @@ class LayeredSurface:
     def size(self) -> Tuple[int, int]:
         return (self._w, self._h)
 
-    def _ensure_dib(self, w: int, h: int) -> None:
-        if self._bitmap and w == self._dib_w and h == self._dib_h:
-            return
+    def _free_dib(self) -> None:
         if self._bitmap:
-            if self._old_bitmap:
+            if self._mem_dc and self._old_bitmap:
                 gdi32.SelectObject(wintypes.HDC(self._mem_dc), wintypes.HGDIOBJ(self._old_bitmap))
                 self._old_bitmap = None
             gdi32.DeleteObject(wintypes.HGDIOBJ(self._bitmap))
             self._bitmap = None
-            self._bits_ptr = 0
+        self._bits_ptr = 0
+        self._dib_view = None
+        self._dib_w = 0
+        self._dib_h = 0
+
+    def _ensure_dib(self, w: int, h: int) -> None:
+        # Reuse existing DIB whenever request fits unless dramatically oversized.
+        if self._bitmap and w <= self._dib_w and h <= self._dib_h:
+            oversized = (
+                self._dib_w * self._dib_h > 512 * 512
+                and w * 2 < self._dib_w
+                and h * 2 < self._dib_h
+            )
+            if not oversized:
+                return
+        self._free_dib()
+
+        cap_w = _round_dib_dim(w)
+        cap_h = _round_dib_dim(h)
 
         bmi = BITMAPINFO()
         bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-        bmi.bmiHeader.biWidth = w
-        bmi.bmiHeader.biHeight = -h  # top-down DIB
+        bmi.bmiHeader.biWidth = cap_w
+        bmi.bmiHeader.biHeight = -cap_h  # top-down DIB
         bmi.bmiHeader.biPlanes = 1
         bmi.bmiHeader.biBitCount = 32
         bmi.bmiHeader.biCompression = BI_RGB
-        bmi.bmiHeader.biSizeImage = w * h * 4
+        bmi.bmiHeader.biSizeImage = cap_w * cap_h * 4
 
         bits = ctypes.c_void_p()
+        ctypes.set_last_error(0)
         hbmp = gdi32.CreateDIBSection(
-            wintypes.HDC(self._screen_dc),
+            None,
             ctypes.byref(bmi),
             DIB_RGB_COLORS,
             ctypes.byref(bits),
@@ -778,8 +743,25 @@ class LayeredSurface:
         self._bitmap = int(hbmp)
         self._bits_ptr = int(bits.value)
         self._old_bitmap = int(gdi32.SelectObject(wintypes.HDC(self._mem_dc), wintypes.HGDIOBJ(self._bitmap)))
-        self._dib_w = w
-        self._dib_h = h
+        self._dib_w = cap_w
+        self._dib_h = cap_h
+        arr_type = ctypes.c_uint8 * (cap_w * cap_h * 4)
+        self._dib_view = np.frombuffer(arr_type.from_address(self._bits_ptr), dtype=np.uint8).reshape(
+            (cap_h, cap_w, 4)
+        )
+
+    def _blit_to_dib(self, src_bytes: bytes | np.ndarray, w: int, h: int) -> None:
+        if isinstance(src_bytes, np.ndarray):
+            if w == self._dib_w and src_bytes.flags.c_contiguous:
+                ctypes.memmove(self._bits_ptr, src_bytes.ctypes.data, w * h * 4)
+            elif self._dib_view is not None:
+                np.copyto(self._dib_view[:h, :w, :], src_bytes[:h, :w, :])
+            return
+        if w == self._dib_w:
+            ctypes.memmove(self._bits_ptr, src_bytes, w * h * 4)
+        elif self._dib_view is not None:
+            src_view = np.frombuffer(src_bytes, dtype=np.uint8).reshape((h, w, 4))
+            np.copyto(self._dib_view[:h, :w, :], src_view)
 
     def present(
         self,
@@ -790,7 +772,7 @@ class LayeredSurface:
         alpha: int = 255,
     ) -> None:
         """Upload premultiplied BGRA pixels and show the layered window at (x, y)."""
-        if not self.hwnd:
+        if not self.hwnd or not self._mem_dc:
             return
         if isinstance(bgra_or_image, Image.Image):
             raw, w, h = _image_to_premul_bgra_bytes(bgra_or_image)
@@ -798,23 +780,28 @@ class LayeredSurface:
                 self.hide()
                 return
             self._ensure_dib(w, h)
-            ctypes.memmove(self._bits_ptr, raw, w * h * 4)
+            self._blit_to_dib(raw, w, h)
         else:
-            buf = np.ascontiguousarray(bgra_or_image, dtype=np.uint8)
+            buf = (
+                bgra_or_image
+                if (bgra_or_image.dtype == np.uint8 and bgra_or_image.flags.c_contiguous)
+                else np.ascontiguousarray(bgra_or_image, dtype=np.uint8)
+            )
             h, w = buf.shape[0], buf.shape[1]
             if w <= 0 or h <= 0:
                 self.hide()
                 return
             self._ensure_dib(w, h)
-            ctypes.memmove(self._bits_ptr, buf.ctypes.data, w * h * 4)
+            self._blit_to_dib(buf, w, h)
 
         self._blend.SourceConstantAlpha = max(0, min(255, int(alpha)))
         pt_dst = POINT(int(x), int(y))
         sz = SIZE(w, h)
         pt_src = POINT(0, 0)
+        ctypes.set_last_error(0)
         ok = user32.UpdateLayeredWindow(
             wintypes.HWND(self.hwnd),
-            wintypes.HDC(self._screen_dc),
+            None,
             ctypes.byref(pt_dst),
             ctypes.byref(sz),
             wintypes.HDC(self._mem_dc),
@@ -824,8 +811,7 @@ class LayeredSurface:
             ULW_ALPHA,
         )
         if not ok:
-            # Fallback if size changed cleanly
-            self._x, self._y, self._w, self._h = int(x), int(y), w, h
+            _log.warning("UpdateLayeredWindow failed (hwnd=0x%X, winerr=%d)", self.hwnd, ctypes.get_last_error())
             return
         self._x, self._y, self._w, self._h = int(x), int(y), w, h
         if not self._visible:
@@ -837,7 +823,7 @@ class LayeredSurface:
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             )
             self._visible = True
             # Verify DWM display affinity stuck after first ShowWindow
@@ -852,30 +838,44 @@ class LayeredSurface:
         if alpha is None and ix == self._x and iy == self._y:
             return
         if alpha is not None:
-            self._blend.SourceConstantAlpha = max(0, min(255, int(alpha)))
-        pt_dst = POINT(ix, iy)
-        if alpha is not None:
-            user32.UpdateLayeredWindow(
-                wintypes.HWND(self.hwnd),
-                None,
-                ctypes.byref(pt_dst),
-                None,
-                None,
-                None,
-                0,
-                ctypes.byref(self._blend),
-                ULW_ALPHA,
+            new_alpha = max(0, min(255, int(alpha)))
+            self._blend.SourceConstantAlpha = new_alpha
+            pt_dst = POINT(ix, iy)
+            ctypes.set_last_error(0)
+            ok = bool(
+                user32.UpdateLayeredWindow(
+                    wintypes.HWND(self.hwnd),
+                    None,
+                    ctypes.byref(pt_dst),
+                    None,
+                    None,
+                    None,
+                    0,
+                    ctypes.byref(self._blend),
+                    ULW_ALPHA,
+                )
             )
+            if not ok:
+                _log.warning("UpdateLayeredWindow(move) failed (winerr=%d)", ctypes.get_last_error())
+                return
+            if ix != self._x or iy != self._y:
+                self.ensure_topmost()
         else:
-            user32.SetWindowPos(
-                wintypes.HWND(self.hwnd),
-                HWND_TOPMOST,
-                ix,
-                iy,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            ctypes.set_last_error(0)
+            ok = bool(
+                user32.SetWindowPos(
+                    wintypes.HWND(self.hwnd),
+                    HWND_TOPMOST,
+                    ix,
+                    iy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
             )
+            if not ok:
+                _log.warning("SetWindowPos(move) failed (winerr=%d)", ctypes.get_last_error())
+                return
         self._x, self._y = ix, iy
 
     def ensure_topmost(self) -> None:
@@ -906,27 +906,20 @@ class LayeredSurface:
     def set_no_activate(self, no_activate: bool) -> None:
         if not self.hwnd or self.no_activate == no_activate:
             return
-        ex_style = user32.GetWindowLongPtrW(wintypes.HWND(self.hwnd), GWL_EXSTYLE)
+        h = wintypes.HWND(self.hwnd)
+        ex_style = user32.GetWindowLongPtrW(h, GWL_EXSTYLE)
         if no_activate:
             ex_style |= WS_EX_NOACTIVATE
         else:
             ex_style &= ~WS_EX_NOACTIVATE
-        user32.SetWindowLongPtrW(wintypes.HWND(self.hwnd), GWL_EXSTYLE, ex_style)
+        user32.SetWindowLongPtrW(h, GWL_EXSTYLE, ex_style)
         self.no_activate = no_activate
 
     def destroy(self) -> None:
-        if self._bitmap:
-            if self._mem_dc and self._old_bitmap:
-                gdi32.SelectObject(wintypes.HDC(self._mem_dc), wintypes.HGDIOBJ(self._old_bitmap))
-                self._old_bitmap = None
-            gdi32.DeleteObject(wintypes.HGDIOBJ(self._bitmap))
-            self._bitmap = None
+        self._free_dib()
         if self._mem_dc:
             gdi32.DeleteDC(wintypes.HDC(self._mem_dc))
             self._mem_dc = None
-        if self._screen_dc:
-            user32.ReleaseDC(None, wintypes.HDC(self._screen_dc))
-            self._screen_dc = None
         if self.hwnd:
             hwnd = self.hwnd
             self.hwnd = 0
