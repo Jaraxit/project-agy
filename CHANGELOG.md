@@ -4,6 +4,21 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.5.2] - 2026-12-30
+
+**AgyDive P12-A** · AgyPhone remains at `2.4.0` (versionCode 27).
+
+- Read native UI Automation format ranges and verify text coverage before reporting exact bold and italic counts. Preserve UTF-16 selection boundaries.
+- Avoid a second capture in the same step. Two observations without progress request a higher resolution on the next step.
+- Prefer buttons over matching labels. Stop queued input when `CLICK_TEXT` misses its target.
+- Try UI Automation first for `READ_PAGE` and count the first image after an ACP session rotation.
+
+The best verified Windows run of `SkydiveBenchmark.html` reached **30/30 in 143.70 s** over 49 steps, compared with 190.94 s and 59 steps on v2.4.5.1. Both used `gemini-helium-low` with 800×450 captures, JPEG quality 52 and six images per session. These are individual runs. The completion event recorded 30/30. A later poll after the minute changed showed 28/30. A repeat that reset the game timer was excluded.
+
+*Выпущено Antigravity при помощи Project AGY (https://github.com/Jaraxit/project-agy).*
+
+---
+
 ## [2.4.5.1] - 2026-12-30
 
 **Release Date:** 2026-12-30 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)

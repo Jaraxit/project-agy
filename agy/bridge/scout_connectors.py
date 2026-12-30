@@ -352,7 +352,7 @@ def _parse_ics_upcoming(raw_text: str, *, hours: int = 48, limit: int = 8) -> li
 
 def _open_public_url(url: str, opener: Callable[..., Any], *, timeout: int = 10) -> Any:
     """Validate public target and redirect hops on real network fetches (preserve injected test openers)."""
-    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.5.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-Scout/2.4.5.2"})
     if opener is urllib.request.urlopen:
         from .scout_reader import open_public_url
         return open_public_url(req, timeout=timeout, max_hops=5)
@@ -467,7 +467,7 @@ def _push_discord(cfg: dict[str, Any], text: str, opener: Callable[..., Any]) ->
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.5.1"},
+        headers={"Content-Type": "application/json", "User-Agent": "ProjectAGY-Scout/2.4.5.2"},
         method="POST",
     )
     with opener(req, timeout=10, context=get_ssl_context()) as res:

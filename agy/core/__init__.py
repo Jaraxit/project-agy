@@ -7,7 +7,7 @@ Exports the shared core subsystems so every sibling module can cleanly do::
 
 from __future__ import annotations
 
-__version__ = "2.4.5.1"
+__version__ = "2.4.5.2"
 
 from . import chimes, config, events, identity, load_monitor, prompt_builder, state, updater
 
