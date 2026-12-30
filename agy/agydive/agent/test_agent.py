@@ -770,6 +770,21 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             self.assertTrue(sent_prompts[-1][1])
             self.assertTrue(sent_prompts[-1][0].startswith("SYS_PROMPT_V9\nnew task"))
 
+    def test_failed_text_focus_cancels_keyboard_tail(self) -> None:
+        from types import SimpleNamespace
+        app, _, _, backend, _, keys = self._make_app(
+            [['CLICK_TEXT "Editor"\nTYPE example\nKEY enter\nWATCH 1\n'], ["DONE\n"]])
+        app.uia = SimpleNamespace(enabled=True, snapshot_text=lambda *a, **kw: "",
+                                  find_text_target=lambda *a, **kw: None, stop=lambda: None)
+        typed = []
+        app.input.type_text = typed.append
+        try:
+            app.run_turn("Fill the editor")
+            self.assertEqual(backend.calls, 2)
+            self.assertEqual((typed, keys), ([], []))
+        finally:
+            app.stop()
+
     def test_fast_path_commands_safety_and_fallbacks(self) -> None:
         eng = FakeEngine()
         gate = SafetyGate(mode="auto")
@@ -1253,7 +1268,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             app.stop()
 
     def test_escalation_uses_helium_xhigh_and_dense_on_failure_and_correction(self) -> None:
-        # 1. 1-2 unchanged frames upgrade resolution to dense (1280x720) on fast gemini-helium-low first;
+        # 1. Two unchanged observations arm dense on the next capture, never recapture a step;
         #    ONLY persistent unchanged_streak >= 3 escalates to gemini-helium-xhigh (60s timeout)!
         #    With causal evaluation (#223), step N's outcome is read from step N+1's captured frame.
         app, eng, ov, be, _, _ = self._make_app(
@@ -1286,9 +1301,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
                 ["gemini-helium-low", "gemini-helium-low", "gemini-helium-low", "gemini-helium-xhigh"],
             )
             self.assertGreaterEqual(seen_calls[3][1], 60.0)
-            # Step 1 captures scout (800) to inspect Step 0's outcome, then upgrades immediately to dense (1280).
-            self.assertEqual(eng.capture.full_calls[0], (800, 52))
-            self.assertEqual(eng.capture.full_calls[-3:], [(1280, 68), (1280, 68), (1280, 68)])
+            self.assertEqual(eng.capture.full_calls, [(800, 52)] * 3 + [(1280, 68)])
             self.assertIn(("gemini-helium-xhigh", None), ov.model_infos)
             # Next fresh turn snaps back to fast gemini-helium-low!
             seen_calls.clear()
@@ -1346,7 +1359,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             ],
             mode="action",
         )
-        changed_seq = [True, False, False, False, False, True]
+        changed_seq = [True, False, False, False, True]
         idx_box = {"i": 0}
 
         def _cap_rec(max_edge=800, jpeg_quality=52, **kw):
@@ -1507,6 +1520,23 @@ class TestUiaContext(unittest.TestCase):
         self.assertIn('Выделение[1..2]: "b" B=ON I=OFF font=Georgia size=15 color=#161616', out)
         self.assertIn("Bold=ON(312,290)", out)
 
+    def test_uia_unicode_counts_boundaries_and_incomplete_runs(self) -> None:
+        from agydive.agent.uia_context import format_uia_snapshot
+        snap = {"ok": True, "controlType": "Edit", "text": "Q🌍xyz", "textLen": 6,
+                "selection": {"start": 1, "end": 3}, "visible": ["Q🌍xyz", "Next field"],
+                "runs": [{"t": "Q🌍", "b": True, "i": True}, {"t": "xyz", "b": False, "i": True}]}
+        out = format_uia_snapshot(snap)
+        self.assertIn("B=2 I=5 plain=0 BI=2", out)
+        self.assertIn("[BI]Q«🌍»[/BI][I]xyz[/I]", out)
+        self.assertEqual(out.count("»"), 1)
+        self.assertIn("Visible: Next field", out)
+        out = format_uia_snapshot(dict(snap, runs=snap["runs"][:1]))
+        self.assertIn("Q«🌍»xyz", out)
+        self.assertNotIn("B=2 I=", out)
+        self.assertNotIn("B=2 I=", format_uia_snapshot(dict(snap, textTruncated=True)))
+        self.assertNotIn("Next field", format_uia_snapshot(dict(snap, isPassword=True)))
+        self.assertIn("B=0 I=5", format_uia_snapshot(dict(snap, runs=[], docBold=False, docItalic=True)))
+
     def test_password_masked_and_noise_skipped(self) -> None:
         from agydive.agent.uia_context import format_uia_snapshot
 
@@ -1644,6 +1674,24 @@ class TestUiaContext(unittest.TestCase):
             "controls": [{"type": "Button", "name": "OK", "x": 500, "y": 600}],
         })
         self.assertIn('[UIA] Элементы: Button "OK"(500,600)', ui_txt)
+
+    def test_read_page_uia_preserves_focus_and_clipboard(self) -> None:
+        from types import SimpleNamespace
+        app, _, _, _, clicks, keys = TestOrchestratorMockE2E()._make_app([["DONE"]])
+        page = {"ok": True, "text": "heading " * 25 + "release date in May"}
+        app.uia = SimpleNamespace(enabled=True, page_text=lambda: page, stop=lambda: None)
+        try:
+            with patch("agydive.agent.orchestrator.engine_clipboard_get") as clipboard:
+                self.assertIn("release date in May", app._read_active_page_excerpt("date", FakeFrame()))
+                page["isPassword"] = True
+                self.assertIn("password field", app._read_active_page_excerpt("date", FakeFrame()))
+                page.clear()
+                page["lostFocus"] = True
+                self.assertIn("aborted", app._read_active_page_excerpt("date", FakeFrame()))
+                clipboard.assert_not_called()
+            self.assertEqual((clicks, keys), ([], []))
+        finally:
+            app.stop()
 
     def test_read_page_excerpt_uses_duration_ms_and_restores_clipboard(self) -> None:
         from unittest import mock

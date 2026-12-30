@@ -25,6 +25,7 @@ $wokenHwnds = @{}
 $mixedVal = [System.Windows.Automation.TextPattern]::MixedAttributeValue
 $epStart  = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
 $epEnd    = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+$unitFormat = [System.Windows.Automation.Text.TextUnit]::Format
 $unitChar = [System.Windows.Automation.Text.TextUnit]::Character
 
 function Wake-Window([IntPtr]$hwnd) {
@@ -75,6 +76,100 @@ function CleanText([string]$s, [int]$limit) {
     return $c
 }
 
+# Only viewport ranges of the enclosing document, never a desktop-wide tree walk.
+function Get-VisibleLines($el) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $node = $el
+    for ($depth = 0; $depth -lt 5 -and $null -ne $node -and $sw.ElapsedMilliseconds -lt 45; $depth++) {
+        if ($node.Current.IsPassword) { return }
+        if ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) {
+            $pattern = $null
+            if (-not $node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) { return }
+            $remaining = 1150
+            $count = 0
+            $ranges = $pattern.GetVisibleRanges()
+            $sw.Restart()
+            foreach ($range in $ranges) {
+                if ($sw.ElapsedMilliseconds -gt 55 -or $count++ -ge 55 -or $remaining -le 0) { break }
+                $line = ([string]$range.GetText([Math]::Min($remaining, 200))).Trim()
+                if ($line.Length -gt 0) {
+                    $line
+                    $remaining -= $line.Length
+                }
+            }
+            return
+        }
+        $node = $walker.GetParent($node)
+    }
+}
+
+# Advance by native format boundaries. Providers that promote Format to a larger
+# unit can still expose mixed attributes. Fall back to bounded smaller ranges.
+function Get-FormatRuns($doc, [string]$text) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = $doc.Clone()
+    $r.MoveEndpointByRange($epEnd, $doc, $epStart)
+    $pos = 0
+    $runs = @()
+    while ($pos -lt $text.Length -and $sw.ElapsedMilliseconds -lt 145) {
+        $accepted = $false
+        foreach ($n in @(0, 16, 4, 1)) {
+            $r.MoveEndpointByRange($epEnd, $r, $epStart)
+            if ($n -eq 0) {
+                $moved = $r.MoveEndpointByUnit($epEnd, $unitFormat, 1)
+            } else {
+                $moved = $r.MoveEndpointByUnit($epEnd, $unitChar, $n)
+            }
+            if ($moved -le 0) { continue }
+            if ($r.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) {
+                $r.MoveEndpointByRange($epEnd, $doc, $epEnd)
+            }
+            $fw = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
+            $it = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
+            if ($fw -isnot [int] -or $it -isnot [bool]) { continue }
+            $seg = [string]$r.GetText($text.Length - $pos + 1)
+            if (-not $seg -or -not $text.Substring($pos).StartsWith($seg, [StringComparison]::Ordinal)) { return }
+            $b = $fw -ge 600
+            if ($runs.Count -and $runs[-1].b -eq $b -and $runs[-1].i -eq $it) {
+                $runs[-1].t += $seg
+            } else {
+                $runs += @{ t = $seg; b = $b; i = $it }
+            }
+            $pos += $seg.Length
+            $r.MoveEndpointByRange($epStart, $r, $epEnd)
+            $accepted = $true
+            break
+        }
+        if (-not $accepted) { return }
+    }
+    if ($pos -eq $text.Length) { $runs }
+}
+
+# Explicit READ_PAGE only. Stay inside the focused document and keep the
+# selection and clipboard intact. Never return clipped data as a full page.
+function Read-PageText {
+    $fg = [AgyUiaWake]::GetForegroundWindow()
+    $node = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    for ($i = 0; $i -lt 8 -and $null -ne $node; $i++) {
+        if ($node.Current.IsPassword) { return @{ ok = $false; isPassword = $true } }
+        if ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) {
+            $pattern = $null
+            if ($node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+                $text = [string]$pattern.DocumentRange.GetText(32769)
+                if ($fg -ne [AgyUiaWake]::GetForegroundWindow()) { return @{ ok = $false; lostFocus = $true } }
+                if ($text.Length -ge 120 -and $text.Length -le 32768) {
+                    return @{ ok = $true; text = $text }
+                }
+            }
+            break
+        }
+        $node = $walker.GetParent($node)
+    }
+    return @{ ok = $false }
+}
+
 function Read-Snapshot($req) {
     $sw = [double]$req.w
     $sh = [double]$req.h
@@ -85,6 +180,7 @@ function Read-Snapshot($req) {
     $maxToggles = [int]$req.maxToggles
     $isMinimal = [bool]$req.minimal
 
+    $started = [Diagnostics.Stopwatch]::StartNew()
     $fg = [AgyUiaWake]::GetForegroundWindow()
     Wake-Window $fg
 
@@ -116,10 +212,11 @@ function Read-Snapshot($req) {
             $doc = $tp.DocumentRange
             $isReadOnly = $false
             $roAttr = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
-            if ($roAttr -ne $mixedVal -and $null -ne $roAttr) { $isReadOnly = [bool]$roAttr }
+            if ($roAttr -is [bool]) { $isReadOnly = $roAttr }
             $out.readOnly = $isReadOnly
             # Fast bail on read-only Chromium/Electron Document nodes to prevent huge DOM IPC stalls.
-            if ($ctName -eq "Document" -and $isReadOnly) {
+            if ($ctName -eq "Document" -and ($isReadOnly -or $roAttr -isnot [bool])) {
+                if (-not $isMinimal) { try { $out.visible = @(Get-VisibleLines $el) } catch {} }
                 return $out
             }
             if ($isMinimal) {
@@ -156,15 +253,15 @@ function Read-Snapshot($req) {
                     end = $selEnd
                     text = CleanText $selTxt 32
                 }
-                if ($fw -ne $mixedVal -and $null -ne $fw) {
+                if ($fw -is [int]) {
                     $selInfo.bold = ([int]$fw -ge 600)
                     $selInfo.weight = [int]$fw
                 } elseif ($fw -eq $mixedVal) {
                     $selInfo.bold = "mixed"
                 }
-                if ($it -ne $mixedVal -and $null -ne $it) {
+                if ($it -is [bool]) {
                     $selInfo.italic = [bool]$it
-                } elseif ($it -eq $mixedVal) {
+                } elseif ($mixedVal -eq $it) {
                     $selInfo.italic = "mixed"
                 }
                 if ($fn -ne $mixedVal -and $null -ne $fn -and [string]$fn -ne "") {
@@ -185,8 +282,8 @@ function Read-Snapshot($req) {
             $docFn = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::FontNameAttribute)
             $docFs = $doc.GetAttributeValue([System.Windows.Automation.TextPattern]::FontSizeAttribute)
 
-            if ($docFw -ne $mixedVal -and $null -ne $docFw) { $out.docBold = ([int]$docFw -ge 600) }
-            if ($docIt -ne $mixedVal -and $null -ne $docIt) { $out.docItalic = [bool]$docIt }
+            if ($docFw -is [int]) { $out.docBold = ([int]$docFw -ge 600) }
+            if ($docIt -is [bool]) { $out.docItalic = [bool]$docIt }
             if ($docFn -eq $mixedVal) {
                 $out.docFont = "mixed"
             } elseif ($null -ne $docFn -and [string]$docFn -ne "") {
@@ -198,80 +295,11 @@ function Read-Snapshot($req) {
                 try { $out.docSize = [Math]::Round([double]$docFs, 1) } catch {}
             }
 
-            $shouldWalkRuns = ((-not $isReadOnly) -or $ctName -eq "Edit") -and ($docFw -eq $mixedVal -or $docIt -eq $mixedVal)
-            $walkLimit = [Math]::Min($maxRuns, $docText.Length)
-            if ($shouldWalkRuns -and $walkLimit -gt 0) {
-                $runSw = [System.Diagnostics.Stopwatch]::StartNew()
-                $r = $doc.Clone()
-                $r.MoveEndpointByRange($epEnd, $r, $epStart)
-                $runs = @()
-                $curB = $null
-                $curI = $null
-                $curBuf = ""
-                $pos = 0
-                $chunkSize = 12
-                while ($pos -lt $walkLimit -and $runSw.ElapsedMilliseconds -lt 220) {
-                    $step = [Math]::Min($chunkSize, $walkLimit - $pos)
-                    $chunkRange = $r.Clone()
-                    $moved = $chunkRange.MoveEndpointByUnit($epEnd, $unitChar, $step)
-                    if ($moved -eq 0) { break }
-                    if ($chunkRange.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) {
-                        $chunkRange.MoveEndpointByRange($epEnd, $doc, $epEnd)
-                    }
-                    $cw = $chunkRange.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
-                    $ci = $chunkRange.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
-                    if ($cw -ne $mixedVal -and $ci -ne $mixedVal) {
-                        $seg = [string]$chunkRange.GetText($step + 2)
-                        if ([string]::IsNullOrEmpty($seg)) { break }
-                        $b = $false; if ($null -ne $cw) { $b = ([int]$cw -ge 600) }
-                        $itFlag = $false; if ($null -ne $ci) { $itFlag = [bool]$ci }
-                        if ($null -eq $curB) {
-                            $curB = $b; $curI = $itFlag; $curBuf = $seg
-                        } elseif ($b -eq $curB -and $itFlag -eq $curI) {
-                            $curBuf += $seg
-                        } else {
-                            $runs += @{ t = $curBuf; b = $curB; i = $curI }
-                            $curB = $b; $curI = $itFlag; $curBuf = $seg
-                        }
-                        $pos += $moved
-                        $r.MoveEndpointByRange($epStart, $chunkRange, $epEnd)
-                        $r.MoveEndpointByRange($epEnd, $r, $epStart)
-                        continue
-                    }
-                    # Mixed chunk: subdivide cleanly one character/surrogate-pair at a time within time budget
-                    $subCount = $step
-                    for ($j = 0; $j -lt $subCount -and $pos -lt $walkLimit -and $runSw.ElapsedMilliseconds -lt 220; $j++) {
-                        $moved1 = $r.MoveEndpointByUnit($epEnd, $unitChar, 1)
-                        if ($moved1 -eq 0) { $pos = $walkLimit; break }
-                        if ($r.CompareEndpoints($epEnd, $doc, $epEnd) -gt 0) { $pos = $walkLimit; break }
-                        $chRaw = [string]$r.GetText(2)
-                        if ([string]::IsNullOrEmpty($chRaw)) { $pos = $walkLimit; break }
-                        if ($chRaw.Length -ge 2 -and [char]::IsHighSurrogate($chRaw[0]) -and [char]::IsLowSurrogate($chRaw[1])) {
-                            $ch = $chRaw.Substring(0, 2)
-                        } else {
-                            $ch = $chRaw.Substring(0, 1)
-                        }
-                        $cw1 = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute)
-                        $ci1 = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute)
-                        $b1 = $false; if ($cw1 -ne $mixedVal -and $null -ne $cw1) { $b1 = ([int]$cw1 -ge 600) }
-                        $it1 = $false; if ($ci1 -ne $mixedVal -and $null -ne $ci1) { $it1 = [bool]$ci1 }
-                        if ($null -eq $curB) {
-                            $curB = $b1; $curI = $it1; $curBuf = $ch
-                        } elseif ($b1 -eq $curB -and $it1 -eq $curI) {
-                            $curBuf += $ch
-                        } else {
-                            $runs += @{ t = $curBuf; b = $curB; i = $curI }
-                            $curB = $b1; $curI = $it1; $curBuf = $ch
-                        }
-                        $pos += 1
-                        $r.MoveEndpointByRange($epStart, $r, $epEnd)
-                    }
-                }
-                if ($curBuf.Length -gt 0) {
-                    $runs += @{ t = $curBuf; b = $curB; i = $curI }
-                }
-                $out.runs = $runs
-                $out.runsTruncated = ($pos -lt $docText.Length)
+            if (($docFw -isnot [int] -or $docIt -isnot [bool]) -and
+                (-not $isReadOnly -or $ctName -eq "Edit") -and -not $truncated -and
+                $docText.Length -gt 0 -and $docText.Length -le $maxRuns) {
+                try { $out.runs = @(Get-FormatRuns $doc $docText) } catch {}
+                $out.runsTruncated = -not $out.runs
             }
         } else {
             $vpObj = $null
@@ -284,6 +312,11 @@ function Read-Snapshot($req) {
     }
 
     if ($isMinimal) { return $out }
+    if (-not $isPwd -and $started.ElapsedMilliseconds -lt 110 -and
+        $ctName -in @("Edit", "Group", "Document", "Button", "ComboBox", "CheckBox", "Slider")) {
+        try { $out.visible = @(Get-VisibleLines $el) } catch {}
+    }
+    if ($started.ElapsedMilliseconds -gt 185) { return $out }
     # Walk up to 2 ancestor containers for nearby toolbar TogglePattern / Checkbox controls
     if ($maxToggles -gt 0) {
         $tgSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -424,10 +457,24 @@ function Find-ElementByText($req) {
     if ($null -eq $root) { return @{ ok = $true; found = $false } }
     $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     $queue = New-Object System.Collections.Generic.Queue[object]
-    $queue.Enqueue($root)
     $swTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    # Start inside the active document if possible. Browser toolbars otherwise consume
+    # the bounded traversal before the actual controls in the viewport are reached.
+    $node = [System.Windows.Automation.AutomationElement]::FocusedElement
+    try {
+        for ($i = 0; $i -lt 5 -and $null -ne $node -and $swTimer.ElapsedMilliseconds -lt 35; $i++) {
+            if ($node.Current.IsPassword) { break }
+            if ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) {
+                $queue.Enqueue($node)
+                break
+            }
+            $node = $walker.GetParent($node)
+        }
+    } catch {}
+    $queue.Enqueue($root)
     $visited = 0
     $best = $null
+    $bestRank = 0
     while ($queue.Count -gt 0 -and $visited -lt 140 -and $swTimer.ElapsedMilliseconds -lt 180) {
         $cur = $queue.Dequeue()
         $visited++
@@ -444,13 +491,19 @@ function Find-ElementByText($req) {
                     $nx = [int][Math]::Round(($cx - $ol) * 1000.0 / [Math]::Max(1.0, $sw))
                     $ny = [int][Math]::Round(($cy - $ot) * 1000.0 / [Math]::Max(1.0, $sh))
                     $hit = @{ ok = $true; found = $true; source = "uia"; name = (CleanText $nm 48); controlType = $cct; px = $cx; py = $cy; nx = $nx; ny = $ny }
-                    if ($isInteractive -or $nm.Trim().ToLowerInvariant() -eq $q) { return $hit }
-                    if ($null -eq $best) { $best = $hit }
+                    # A page title or paragraph can also contain the button label.
+                    $label = $nm.Trim().ToLowerInvariant()
+                    $exact = $label -eq $q -or ($label -replace '^[\p{So}\s]+', '') -eq $q
+                    if ($isInteractive -and $exact) { return $hit }
+                    $rank = 1 + 2 * [int]$exact + [int]$isInteractive
+                    if ($rank -gt $bestRank) { $best = $hit; $bestRank = $rank }
                 }
             }
             $child = $walker.GetFirstChild($cur)
             $cadded = 0
-            while ($null -ne $child -and $cadded -lt 25 -and $swTimer.ElapsedMilliseconds -lt 180) {
+            # Chromium exposes many flat document children. Keep the same global time/node caps.
+            $childLimit = if ($cur.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { 80 } else { 25 }
+            while ($null -ne $child -and $cadded -lt $childLimit -and $swTimer.ElapsedMilliseconds -lt 180) {
                 $queue.Enqueue($child)
                 $child = $walker.GetNextSibling($child)
                 $cadded++
@@ -565,7 +618,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $req = $line | ConvertFrom-Json
         $reqId = $req.id
         if ($req.cmd -eq "quit") { break }
-        if ($req.cmd -eq "find_element") {
+        if ($req.cmd -eq "page_text") {
+            $res = Read-PageText
+        } elseif ($req.cmd -eq "find_element") {
             $res = Find-ElementByText $req
         } elseif ($req.cmd -eq "ocr_find") {
             $res = Ocr-FindText $req

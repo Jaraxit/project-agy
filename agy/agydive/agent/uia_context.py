@@ -58,7 +58,7 @@ def _collapse_runs(
             else:
                 if cur == sel_start:
                     out_chars.append("«")
-                if cur == sel_end:
+                if cur == sel_end and cur != start_u16:
                     out_chars.append("»")
             if ch != "\r":
                 out_chars.append("↵" if ch == "\n" else ch)
@@ -119,7 +119,16 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
         sel_obj = snap.get("selection")
         sel_s = sel_obj.get("start") if (isinstance(sel_obj, dict) and isinstance(sel_obj.get("start"), int)) else None
         sel_e = sel_obj.get("end") if (isinstance(sel_obj, dict) and isinstance(sel_obj.get("end"), int)) else None
+        raw_text = str(snap.get("text") or "")
         runs = snap.get("runs")
+        # A partial run walk must never replace the full UIA text or imply exact totals.
+        if snap.get("runsTruncated") or not (isinstance(runs, list) and runs
+                and all(isinstance(r, dict) and isinstance(r.get("t"), str)
+                        and isinstance(r.get("b"), bool) and isinstance(r.get("i"), bool) for r in runs)
+                and "".join(r["t"] for r in runs) == raw_text):
+            runs = []
+        count_styles = not snap.get("textTruncated") and bool(raw_text)
+
         markup = (
             _collapse_runs(runs, max_chars=650, sel_start=sel_s, sel_end=sel_e)
             if (isinstance(runs, list) and runs)
@@ -128,7 +137,7 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
         if "text" in snap:
             txt = str(snap.get("text") or "").replace("\r", "").replace("\n", "↵")
             suffix = "…" if snap.get("textTruncated") else ""
-            tlen = int(snap.get("textLen") or len(txt))
+            tlen = len(txt)  # Unicode code points, UIA selection offsets remain UTF-16
             doc_attrs: list[str] = []
             if "docBold" in snap:
                 doc_attrs.append("B=" + ("ON" if snap["docBold"] else "OFF"))
@@ -139,16 +148,14 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
             if snap.get("docSize") is not None:
                 dsz = snap["docSize"]
                 doc_attrs.append("size=mixed" if dsz == "mixed" else f"{dsz}pt")
-            if markup and isinstance(runs, list):
+            if count_styles and runs:
                 b_cnt = 0
                 i_cnt = 0
                 bi_cnt = 0
                 plain_cnt = 0
-                cov = 0
                 for rn in runs:
                     rt = str(rn.get("t") or "").replace("\r", "")
                     n = len(rt)
-                    cov += n
                     rb = bool(rn.get("b"))
                     ri = bool(rn.get("i"))
                     if rb and ri:
@@ -164,9 +171,11 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
                 stat = f"B={b_cnt} I={i_cnt} plain={plain_cnt}"
                 if bi_cnt:
                     stat += f" BI={bi_cnt}"
-                if snap.get("runsTruncated") or (tlen and cov < tlen):
-                    stat += f" cov={cov}/{tlen}"
                 doc_attrs.insert(0, stat)
+            elif count_styles and all(isinstance(snap.get(k), bool) for k in ("docBold", "docItalic")):
+                b = tlen if snap["docBold"] else 0
+                i = tlen if snap["docItalic"] else 0
+                doc_attrs.insert(0, f"B={b} I={i} plain={0 if b or i else tlen} BI={min(b, i)}")
             attr_str = f" ({', '.join(doc_attrs)})" if doc_attrs else ""
             if markup:
                 lines.append(f"[UIA] Текст с разметкой({tlen}{suffix}){attr_str}: {markup}")
@@ -233,6 +242,15 @@ def format_uia_snapshot(snap: dict[str, Any] | None, *, max_total_chars: int = 1
                 citems.append(f'{ct_i} "{nm_i}"({c.get("x")},{c.get("y")})')
         if citems:
             lines.append("[UIA] Элементы: " + ", ".join(citems))
+
+    if not snap.get("isPassword"):
+        visible = snap.get("visible")
+        if isinstance(visible, list):
+            # Keep the viewport separate from the editor, omitting duplicate field text.
+            rows = [s.strip() for s in visible if isinstance(s, str) and s.strip() != raw_text.strip()]
+            viewport = " | ".join(" ".join(s.replace("\ufffc", "").split()) for s in rows if s)
+            if viewport:
+                lines.append("[UIA] Visible: " + viewport[:850])
 
     # Avoid emitting a noisy block with nothing actionable (e.g., bare Pane with no text/toggle).
     if len(lines) == 1 and "Текст:" not in lines[0] and "Toggle=" not in lines[0]:
@@ -470,6 +488,10 @@ class UiaContextReader:
                 "minimal": bool(minimal),
             }
         )
+
+    def page_text(self) -> dict[str, Any] | None:
+        """Read a bounded accessible document only on an explicit READ_PAGE action."""
+        return self._send_cmd({"cmd": "page_text"}, timeout_s=0.35)
 
     def find_element_center(
         self,
