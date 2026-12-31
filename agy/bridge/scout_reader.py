@@ -1166,7 +1166,7 @@ def _web_read(req: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "url": url, "error": why}
     max_chars = max(200, min(MAX_TEXT_BYTES, int(req.get("maxChars") or 8000)))
     try:
-        r = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-ScoutReader/2.4.6"})
+        r = urllib.request.Request(url, headers={"User-Agent": "ProjectAGY-ScoutReader/2.4.6.1"})
         with open_public_url(r, timeout=12, max_hops=5) as res:
             final_url = str(res.geturl() or url)
             ctype = str(res.headers.get("Content-Type") or "").lower()

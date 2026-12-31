@@ -1801,6 +1801,49 @@ class V244AuditRegressionTests(unittest.TestCase):
             self.assertIsNotNone(blocked)
             self.assertTrue(blocked["disabled"])
 
+    def test_v2461_legacy_geminiweb_ignored_and_updater_helpers(self) -> None:
+        from core import config, updater as upd
+
+        cfg = config.ProjectAgyConfig()
+        cfg.apply_dict({"modules": {"geminiWeb": True, "agyScout": True}})
+        self.assertNotIn("geminiWeb", cfg.modules)
+        self.assertEqual(set(cfg.modules.keys()), {"agyDive", "agyPhone", "agyConsole", "agyQuickTask", "agyScout"})
+        self.assertTrue(cfg.modules["agyScout"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "app"
+            stage = Path(td) / "stage"
+            root.mkdir()
+            stage.mkdir()
+            (root / "requirements.txt").write_text("numpy==1.0\n", encoding="utf-8")
+            (stage / "requirements.txt").write_text("numpy==1.0\n", encoding="utf-8")
+            changed, _ = upd._requirements_changed(root, stage, edition="agy")
+            self.assertFalse(changed)
+            (stage / "requirements.txt").write_text("numpy==2.0\n", encoding="utf-8")
+            changed, req_p = upd._requirements_changed(root, stage, edition="agy")
+            self.assertTrue(changed)
+            self.assertEqual(req_p, root / "requirements.txt")
+
+            # AgyConsole sidecar sync updates allowed web assets only
+            src_pulse = Path(td) / "zip" / "agy-console" / "sidecars" / "pulse"
+            dst_pulse = Path(td) / "plugin" / "pulse"
+            bak_dir = Path(td) / "bak"
+            src_pulse.mkdir(parents=True)
+            dst_pulse.mkdir(parents=True)
+            (src_pulse / "index.html").write_text("v2.4.6.1", encoding="utf-8")
+            (src_pulse / "ignore.exe").write_text("skip", encoding="utf-8")
+            (dst_pulse / "index.html").write_text("old", encoding="utf-8")
+            ok, count, err = upd._sync_agy_console_sidecar(src_pulse, dst_pulse, bak_dir)
+            self.assertTrue(ok, err)
+            self.assertEqual(count, 1)
+            self.assertEqual((dst_pulse / "index.html").read_text(encoding="utf-8"), "v2.4.6.1")
+            self.assertFalse((dst_pulse / "ignore.exe").exists())
+
+            # build_restart_command produces detached wait-pid invocation
+            (root / "project_agy.py").write_text("# stub\n", encoding="utf-8")
+            cmd = upd.build_restart_command(root, edition="agystorm", wait_pid=1234, executable="pythonw.exe")
+            self.assertEqual(cmd, ["pythonw.exe", str((root / "project_agy.py").resolve()), "--edition", "agystorm", "--wait-pid", "1234"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

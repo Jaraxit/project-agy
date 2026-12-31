@@ -4,6 +4,31 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.6.1] - 2026-12-31
+
+**Release Date:** 2026-12-31 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
+
+### English
+- **Removed `Gemini Web` completely:** deleted `agy/integrations/gemini-web/` and `docs/assets/gemini-web-composer.png`, removed all `geminiWeb` code/config/UI/CI/license references (preserving backward compatibility when loading legacy `data/config.json` files), and fixed CI's `agystorm` check (`sttEngine == 'tinyasr'`).
+- **Official Standalone Installers (Console + Native WPF GUI):**
+  - Added `install.ps1` (one-line PowerShell installer: `irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex`) with Python `3.10–3.13` detection/`winget` setup, release download, `.venv`, TinyASR + TTS download, 52-tool MCP registration, `AgyConsole` plugin sync, shortcuts, `-Uninstall`, and `-Silent` flags.
+  - Added native Windows WPF GUI Setup Wizard (`installer/ProjectAGY-Setup.ps1` + `Install Project AGY.bat`) with EN/RU switcher, edition cards (`Project AGY` / `AGYstorm`), folder picker, module/model toggles (**`AgyScout` unchecked/OFF by default**), and live log console (safe PS 5.1 log polling).
+- **Real Self-Updater (`core/updater.py`, `bridge/server.py`, `AgyHub`, `project_agy.py`):**
+  - Added automatic `AgyConsole` sidecar UI sync with rollback, `requirements*.txt` SHA-256 diff + optional `pip install`, graceful daemon auto-restart (`on_restart` / `--wait-pid` / `POST /api/update/restart`), AgyHub `#updateBanner` with throttled 6 h auto-check and automatic page reload, plus `Update Project AGY.bat` and `--check-update` / `--update` CLI flags.
+- **Version badge (`v2.4.6.1`) added to every visual module:** AgyHub header/footer/updater, AgyDive floating overlay HUD (`renderer.py`), AgyConsole HUD bar, Electron Desktop Hub window/tray/splash (`main.js`, keeping `package.json` valid semver `2.4.6`), Windows tray tooltip & menu (`core/tray.py`), and both installers.
+- **Complete `README.md` rework & GitHub standards:** added plain-language everyday guide & analog comparison, explicit **AgyScout Privacy TL;DR** (OFF by default, screenshots OFF by default, fully disableable), **AgyDive vs OpenAI Skydive quota economy** (`44.27 s` vs `47.42 s` internal `gui-v2f`), dedicated **Modularity** section, refreshed bilingual screenshots in `docs/assets/` (zero personal data), deep engineering breakdown with Mermaid diagram, `docs/INSTALL.md`, `CODE_OF_CONDUCT.md`, and `.github/PULL_REQUEST_TEMPLATE.md`.
+
+### Русский
+- **Полностью удалён `Gemini Web`:** удалены `agy/integrations/gemini-web/` и `docs/assets/gemini-web-composer.png`, вычищены все упоминания `geminiWeb` из кода, конфигов, AgyHub, CI и `THIRD_PARTY_NOTICES.md` (старый `data/config.json` с ключом `geminiWeb` продолжает загружаться без ошибок); в CI исправлена проверка `agystorm` (`sttEngine == 'tinyasr'`).
+- **Настоящие установщики (консольный + нативный GUI WPF):**
+  - Добавлен `install.ps1` (одной строкой в PowerShell: `irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex`) с автопроверкой/установкой Python, скачиванием релиза, `.venv`, TinyASR + TTS, регистрацией 52 MCP-инструментов, установкой `AgyConsole`, ярлыками и флагами `-Silent`/`-Uninstall`.
+  - Добавлен нативный WPF-мастер установки (`installer/ProjectAGY-Setup.ps1` + `Install Project AGY.bat`) с переключателем EN/RU, выбором редакции, папки, модулей (**`AgyScout` выключен по умолчанию**), моделей и живым логом.
+- **Настоящее автообновление:** синхронизация UI `AgyConsole` с откатом, проверка изменений `requirements*.txt` + `pip install`, автоматический мягкий перезапуск демона (`on_restart` / `--wait-pid` / `POST /api/update/restart`), баннер обновлений и автоперезагрузка AgyHub, плюс `Update Project AGY.bat` и флаги `--check-update` / `--update`.
+- **Пометка версии `v2.4.6.1` во всех визуальных модулях:** AgyHub, плавающий HUD AgyDive, верхняя панель AgyConsole, Electron-оболочка Desktop Hub, трей Windows и оба установщика.
+- **Полный реворк `README.md` и стандарты GitHub:** понятное описание и сценарии для обычных пользователей, сравнение с аналогами, акцент на экономичности **AgyDive** против **OpenAI Skydive** (`44.27 с` против `47.42 с`), заметный блок о приватности **`AgyScout` (ВЫКЛ по умолчанию, скриншоты ВЫКЛ по умолчанию)**, отдельный раздел про модульность, обновлённые двуязычные скриншоты (без личных данных), глубокая инженерная секция с Mermaid-диаграммой, `docs/INSTALL.md`, `CODE_OF_CONDUCT.md` и `.github/PULL_REQUEST_TEMPLATE.md`.
+
+---
+
 ## [2.4.6] - 2026-12-31
 
 **Release Date:** 2026-12-31 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)

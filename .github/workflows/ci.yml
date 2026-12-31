@@ -25,12 +25,24 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = "agy"
-          python -c "from core.config import ProjectAgyConfig; c = ProjectAgyConfig(); c.apply_edition_profile('agystorm'); assert c.edition == 'agystorm'; assert c.disableXhigh is True; assert c.fallbackModel == ''; assert c.lowSpec is True; assert c.cpuOnly is True; assert c.sttEngine == 'gigaam'; assert c.ttsProvider == 'local_piper'; assert c.voiceName == 'ru_RU-irina-medium'; print('OK: agystorm edition profile verified')"
+          python -c "from core.config import ProjectAgyConfig; c = ProjectAgyConfig(); c.apply_edition_profile('agystorm'); assert c.edition == 'agystorm'; assert c.disableXhigh is True; assert c.fallbackModel == ''; assert c.lowSpec is True; assert c.cpuOnly is True; assert c.sttEngine == 'tinyasr'; assert c.ttsProvider == 'local_piper'; assert c.voiceName == 'ru_RU-irina-medium'; print('OK: agystorm edition profile verified')"
       - name: Run stdlib-only Python unit test suites
         shell: pwsh
         run: |
           $env:PYTHONPATH = "agy"
           python -m unittest agydive.agent.test_agent nevada.test_nevada
+      - name: Validate PowerShell installers
+        shell: pwsh
+        run: |
+          foreach ($f in @('install.ps1', 'installer/ProjectAGY-Setup.ps1')) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "$f : $_" }
+              exit 1
+            }
+          }
+          Write-Host "OK: PowerShell installers parsed cleanly"
       - name: Secret hygiene check
         shell: pwsh
         run: |
@@ -78,18 +90,10 @@ jobs:
       - name: Syntax-check JS and MJS sources
         run: |
           set -e
-          for dir in agy-console agy/bridge/public agy/integrations/gemini-web/plugins/tailscale-bridge/bin; do
-            find "$dir" -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n1 node --check
+          for dir in agy-console agy/bridge/public agy/desktop-hub; do
+            find "$dir" -type f \( -name '*.js' -o -name '*.mjs' \) -not -path '*/node_modules/*' -print0 | xargs -0 -r -n1 node --check
           done
           echo "OK: all JS/MJS files passed node --check"
-
-  rust-check:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Cargo check Gemini Web daemon
-        working-directory: agy/integrations/gemini-web
-        run: cargo check --locked
 
   android-build:
     runs-on: ubuntu-latest

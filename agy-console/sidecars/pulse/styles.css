@@ -278,6 +278,17 @@ body.crt-on .crt-overlay {
   box-shadow: 0 0 6px var(--err);
 }
 
+.ver-badge {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--fg-dim);
+  opacity: 0.85;
+}
+
 .mode-badge {
   font-size: 9px;
   font-weight: 700;

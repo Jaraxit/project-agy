@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgyHub — Project AGY</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=2.4.6" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.4.6.1" />
 </head>
 <body data-actor="antigravity" data-theme="agy" data-low-spec="false">
   <div class="ambient"></div>
@@ -23,7 +23,7 @@
           <div class="brand-row">
             <span class="brand-title">AgyHub</span>
             <span class="badge edition-badge" id="editionBadge">AGY</span>
-            <span class="ver-pill">v2.4.6</span>
+            <span class="ver-pill">v2.4.6.1</span>
           </div>
           <div class="actor-inline">
             <span class="live-dot"></span>
@@ -54,9 +54,16 @@
       </div>
     </header>
 
-    <!-- Subsystem Load Error Banner -->
+    <!-- Subsystem Load Error & Update Banners -->
     <div class="notice-banner" id="subsystemErrorBanner" style="display:none;border-color:rgba(230,28,29,0.55);background:rgba(230,28,29,0.12);color:#fecaca"></div>
     <div class="notice-banner" id="agyCliBanner" style="display:none;border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.12);color:#fde68a"></div>
+    <div class="notice-banner" id="updateBanner" style="display:none;border-color:rgba(34,197,94,0.48);background:rgba(22,163,74,0.14);color:#dcfce7">
+      <span id="updateBannerText">—</span>
+      <div class="row nowrap compact-row">
+        <button class="btn success small-btn" id="updateBannerBtn" type="button" onclick="applyUpdate()" data-i18n="btn_upd_restart">Обновить и перезапустить</button>
+        <button class="btn ghost small-btn" type="button" onclick="dismissUpdateBanner()" aria-label="Dismiss">×</button>
+      </div>
+    </div>
 
     <!-- Active Call Banner -->
     <div class="call-banner glass" id="callBanner">
@@ -81,7 +88,7 @@
       <button class="tab" data-tab="modules" onclick="switchTab('modules')" type="button">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         <span data-i18n="tab_modules">Модули</span>
-        <span class="tab-badge" id="navModBadge">4/6</span>
+        <span class="tab-badge" id="navModBadge">4/5</span>
       </button>
       <button class="tab" data-tab="scout" style="display:none" onclick="switchTab('scout')" type="button">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12L21 3"/></svg> AgyScout <span id="scoutPendingBadge" class="tab-badge warn-badge" hidden></span><span id="scoutUnread" class="tab-badge" hidden></span>
@@ -116,7 +123,7 @@
         </button>
         <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
           <span class="kpi-label" data-i18n="kpi_modules">Модули</span>
-          <strong class="kpi-value" id="kpiModsVal">4 / 6</strong>
+          <strong class="kpi-value" id="kpiModsVal">4 / 5</strong>
           <div class="kpi-bar"><div class="kpi-bar-fill" id="kpiModsBar" style="width:100%"></div></div>
         </button>
         <button class="kpi-card glass" type="button" onclick="switchTab('modules')">
@@ -700,7 +707,7 @@
             <h2 data-i18n="sec_updates">Обновления (GitHub)</h2>
             <div class="muted small" data-i18n="upd_hint">Публичный репозиторий или приватный доступ Collaborator</div>
           </div>
-          <span class="badge" id="updCurVer">v2.4.6</span>
+          <span class="badge" id="updCurVer">v2.4.6.1</span>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -718,7 +725,7 @@
         <div class="row" style="margin-top:8px;flex-wrap:wrap">
           <button class="btn ghost small-btn" type="button" onclick="saveUpdateConfig()" data-i18n="btn_save">Сохранить</button>
           <button class="btn primary small-btn" type="button" onclick="checkUpdates()" data-i18n="btn_check_upd">Проверить</button>
-          <button class="btn success small-btn" id="updApplyBtn" type="button" onclick="applyUpdate()" style="display:none" data-i18n="btn_apply_upd">Обновить сейчас</button>
+          <button class="btn success small-btn" id="updApplyBtn" type="button" onclick="applyUpdate()" style="display:none" data-i18n="btn_upd_restart">Обновить и перезапустить</button>
         </div>
         <div class="small muted" id="updStatusText" style="margin-top:8px">—</div>
         <pre class="mono" id="updNotesBox" style="display:none;max-height:150px;overflow:auto;margin-top:8px"></pre>
@@ -734,7 +741,7 @@
     </section>
 
     <footer class="hub-footer muted small">
-      <span><strong>AgyHub</strong> · Project AGY v2.4.6</span>
+      <span><strong>AgyHub</strong> · Project AGY v2.4.6.1</span>
       <span id="wsStatusFoot">WS: —</span>
     </footer>
   </div>
@@ -742,6 +749,6 @@
   <!-- Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=2.4.6"></script>
+  <script src="/static/app.js?v=2.4.6.1"></script>
 </body>
 </html>

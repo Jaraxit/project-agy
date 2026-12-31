@@ -371,7 +371,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.6"
+    VERSION = "2.4.6.1"
 
     def __init__(
         self,
@@ -385,6 +385,7 @@ class BridgeServer:
         *,
         host: Optional[str] = None,
         port: Optional[int] = None,
+        on_restart: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.event_bus = event_bus
@@ -393,6 +394,7 @@ class BridgeServer:
         self.agydive = agydive
         self.nevada = nevada
         self.chimes = chimes
+        self.on_restart = on_restart
 
         self.host = host or str(_cfg_get(config, "host", default="0.0.0.0"))
         self.port = int(port if port is not None else _cfg_get(config, "port", default=8765))
@@ -926,7 +928,6 @@ class BridgeServer:
             "agyConsole": bool(d.get("agyConsole", True)),
             "agyQuickTask": bool(d.get("agyQuickTask", True)),
             "agyScout": bool(d.get("agyScout", False)),
-            "geminiWeb": bool(d.get("geminiWeb", False)),
         }
 
     def _disabled_mcp_list(self) -> List[str]:
@@ -2266,6 +2267,7 @@ class BridgeServer:
             Route("/api/prompt-config", self._route_prompt_config_post, methods=["POST"]),
             Route("/api/update/check", self._route_update_check, methods=["GET"]),
             Route("/api/update/apply", self._route_update_apply, methods=["POST"]),
+            Route("/api/update/restart", self._route_update_restart, methods=["POST"]),
             Route("/api/update/config", self._route_update_config, methods=["POST"]),
             Route("/api/events", self._route_events, methods=["GET"]),
             Route("/api/logs", self._route_logs, methods=["GET"]),
@@ -4445,7 +4447,6 @@ class BridgeServer:
                 "models": ["tinyasr_en_ru_uk", "tinyasr_tinylid", "silero_vad_v5", "silero_vad", "silero_v5_ru", "ru_RU-irina-medium"],
             },
             "agyConsole": {"mcpTools": [], "models": []},
-            "geminiWeb": {"mcpTools": [], "models": []},
             "agyScout": {"mcpTools": ["phone_message", "pc_toast", "push_notify", "check-processes"], "models": []},
         }
         mcp_items = []
@@ -4615,6 +4616,32 @@ class BridgeServer:
         res["tokenMasked"] = _upd.mask_token(tok)
         return JSONResponse(res)
 
+    def _trigger_delayed_restart(self, *, edition: str = "agy", delay_s: float = 1.2) -> bool:
+        """Schedule graceful daemon restart after current HTTP response flushes."""
+        def _do_restart() -> None:
+            if callable(self.on_restart):
+                try:
+                    self.on_restart("update_restart")
+                    return
+                except Exception:
+                    LOG.exception("on_restart callback failed; falling back to detached spawn")
+            from core import updater as _upd
+            _upd.schedule_daemon_restart(PROJECT_ROOT, edition=edition, wait_pid=os.getpid())
+            if self._uvicorn_server is not None:
+                self._uvicorn_server.should_exit = True
+
+        t = threading.Timer(max(0.4, float(delay_s)), _do_restart)
+        t.daemon = True
+        t.start()
+        return True
+
+    async def _route_update_restart(self, request: Request) -> Response:
+        if not self._is_authorized_request(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        edition = str(_cfg_get(self.config, "edition", "edition", "agy") or "agy")
+        self._trigger_delayed_restart(edition=edition, delay_s=0.9)
+        return JSONResponse({"ok": True, "restarting": True})
+
     async def _route_update_apply(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -4622,6 +4649,10 @@ class BridgeServer:
             return JSONResponse({"ok": False, "error": "Update already in progress"}, status_code=409)
         async with self._update_lock:
             from core import updater as _upd
+
+            body = await self._json_body(request)
+            want_restart = bool(body.get("restart", True)) if isinstance(body, dict) else True
+            sync_deps = bool(body.get("syncDeps", True)) if isinstance(body, dict) else True
 
             repo = str(_cfg_get(self.config, "update_repo", "updateRepo", _upd.DEFAULT_REPO) or _upd.DEFAULT_REPO)
             tok = str(_cfg_get(self.config, "update_github_token", "updateGithubToken", "") or "")
@@ -4633,7 +4664,10 @@ class BridgeServer:
                 current_version=self.VERSION,
                 token=tok,
                 edition=edition,
+                sync_deps=sync_deps,
             )
+            if res.get("ok") and res.get("updated") and want_restart:
+                res["restarting"] = self._trigger_delayed_restart(edition=edition, delay_s=1.2)
             return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
     async def _route_tunnel_stop(self, request: Request) -> Response:

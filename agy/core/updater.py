@@ -32,7 +32,7 @@ import zipfile
 
 log = logging.getLogger("project_agy.updater")
 
-APP_VERSION = "2.4.6"
+APP_VERSION = "2.4.6.1"
 DEFAULT_REPO = "Jaraxit/project-agy"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _WIN_RESERVED_NAMES = frozenset(
@@ -422,6 +422,179 @@ def _locate_payload_root(extracted_dir: Path) -> Path:
     return extracted_dir
 
 
+def _locate_console_payload(extracted_dir: Path) -> Path | None:
+    """Find ``agy-console/sidecars/pulse`` inside an extracted GitHub zipball."""
+    direct = extracted_dir / "agy-console" / "sidecars" / "pulse"
+    if direct.is_dir():
+        return direct
+    for child in extracted_dir.iterdir():
+        if not child.is_dir():
+            continue
+        cand = child / "agy-console" / "sidecars" / "pulse"
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _sync_agy_console_sidecar(
+    src_pulse_dir: Path,
+    dst_pulse_dir: Path,
+    backup_dir: Path,
+) -> tuple[bool, int, str]:
+    """Safely update AgyConsole sidecar UI files with rollback on error."""
+    allowed_exts = {".html", ".css", ".js", ".mjs"}
+    copied = 0
+    replaced: list[tuple[Path, Path | None]] = []
+    try:
+        for src in src_pulse_dir.rglob("*"):
+            if not src.is_file() or src.suffix.lower() not in allowed_exts:
+                continue
+            rel = src.relative_to(src_pulse_dir)
+            dst = (dst_pulse_dir / rel).resolve()
+            if not dst.is_relative_to(dst_pulse_dir.resolve()):
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            bak_path: Path | None = None
+            if dst.exists():
+                bak = backup_dir / "_agy_console" / rel
+                bak.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dst, bak)
+                bak_path = bak
+            tmp_dst = dst.with_name(f".{dst.name}.{os.getpid()}.upd_tmp")
+            try:
+                shutil.copy2(src, tmp_dst)
+                os.replace(tmp_dst, dst)
+            finally:
+                try:
+                    tmp_dst.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            replaced.append((dst, bak_path))
+            copied += 1
+        return True, copied, ""
+    except Exception as exc:
+        for dst_r, bak_r in reversed(replaced):
+            try:
+                if bak_r is not None and bak_r.exists():
+                    shutil.copy2(bak_r, dst_r)
+                elif dst_r.exists():
+                    dst_r.unlink()
+            except Exception:
+                pass
+        return False, 0, str(exc)
+
+
+def _requirements_changed(
+    old_root: Path,
+    new_root: Path,
+    edition: str = "agy",
+) -> tuple[bool, Path | None]:
+    """Return ``(changed, req_path)`` comparing old and new requirements file SHA-256."""
+    want_storm = str(edition or "agy").strip().lower() == "agystorm"
+    req_name = "requirements-storm.txt" if want_storm else "requirements.txt"
+    new_req = new_root / req_name
+    if not new_req.is_file():
+        return False, None
+    old_req = old_root / req_name
+    if not old_req.is_file():
+        return True, old_root / req_name
+    return _file_sha256(old_req) != _file_sha256(new_req), old_root / req_name
+
+
+def _sync_pip_requirements(req_path: Path, *, python_exe: str | None = None, timeout: float = 300.0) -> tuple[bool, str]:
+    """Best-effort pip sync when requirements file changed during update."""
+    import sys as _sys
+
+    exe = python_exe or _sys.executable
+    if not req_path.is_file():
+        return True, ""
+    try:
+        proc = subprocess.run(
+            [exe, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", str(req_path)],
+            cwd=str(req_path.parent),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()[:400]
+            return False, err or f"pip exited with code {proc.returncode}"
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def build_restart_command(
+    root_dir: str | Path,
+    *,
+    edition: str = "agy",
+    wait_pid: int | None = None,
+    executable: str | None = None,
+) -> list[str]:
+    """Build a detached command to relaunch Project AGY / AGYstorm after an update."""
+    import sys as _sys
+
+    root = Path(root_dir).resolve()
+    venv_pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
+    venv_python = root / ".venv" / "Scripts" / "python.exe"
+    entry = root / "project_agy.py"
+    want_storm = str(edition or "agy").strip().lower() == "agystorm"
+    vbs = root / ("Start Project AGYstorm.vbs" if want_storm else "Start Project AGY.vbs")
+
+    if executable:
+        py = str(executable)
+    elif venv_pythonw.is_file():
+        py = str(venv_pythonw)
+    elif venv_python.is_file():
+        py = str(venv_python)
+    else:
+        py = _sys.executable
+
+    if entry.is_file() and py:
+        cmd = [py, str(entry)]
+        if want_storm:
+            cmd.extend(["--edition", "agystorm"])
+        if wait_pid and int(wait_pid) > 0:
+            cmd.extend(["--wait-pid", str(int(wait_pid))])
+        return cmd
+    if vbs.is_file():
+        return ["wscript.exe", str(vbs)]
+    return [py, str(entry)]
+
+
+def schedule_daemon_restart(
+    root_dir: str | Path,
+    *,
+    edition: str = "agy",
+    wait_pid: int | None = None,
+    executable: str | None = None,
+) -> dict[str, Any]:
+    """Spawn a detached replacement process waiting on ``wait_pid`` before acquiring mutex."""
+    root = Path(root_dir).resolve()
+    cmd = build_restart_command(root, edition=edition, wait_pid=wait_pid, executable=executable)
+    flags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(root),
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+        return {"ok": True, "pid": int(proc.pid), "command": cmd}
+    except Exception as exc:
+        log.exception("Failed scheduling daemon restart")
+        return {"ok": False, "error": str(exc), "command": cmd}
+
+
 def _file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -455,6 +628,9 @@ def apply_update(
     force: bool = False,
     expected_sha256: str = "",
     require_digest: bool = False,
+    sync_deps: bool = True,
+    sync_console: bool = True,
+    console_plugin_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Download and apply the latest GitHub release safely without touching user data."""
     root = Path(root_dir).resolve()
@@ -524,12 +700,24 @@ def apply_update(
                     "error": f"git pull завершился с ошибкой: {(pull.stderr or pull.stdout).strip()[:300]}",
                     "method": "git",
                 }
+            # Sync AgyConsole plugin if present in checkout
+            console_synced = False
+            console_files = 0
+            if sync_console:
+                src_pulse = _locate_console_payload(root.parent) or _locate_console_payload(root)
+                dst_pulse = Path(console_plugin_dir) if console_plugin_dir else (Path.home() / ".gemini" / "config" / "plugins" / "pulse-console" / "sidecars" / "pulse")
+                if src_pulse and dst_pulse.is_dir():
+                    c_ok, c_cnt, _ = _sync_agy_console_sidecar(src_pulse, dst_pulse, root / "data" / "update_backup" / "git_console")
+                    console_synced = c_ok
+                    console_files = c_cnt
             return {
                 "ok": True,
                 "updated": True,
                 "method": "git",
                 "updatedVersion": info.get("latestVersion"),
                 "output": (pull.stdout or "").strip()[:500],
+                "agyConsoleSynced": console_synced,
+                "agyConsoleFiles": console_files,
                 "restartRequired": True,
             }
         except Exception as exc:
@@ -583,6 +771,7 @@ def apply_update(
             return {"ok": False, "error": f"Архив обновления отклонён проверкой безопасности: {exc}", "method": "zip"}
 
         payload_root = _locate_payload_root(stage_dir)
+        req_changed, req_path = _requirements_changed(root, payload_root, edition=edition)
         copied = 0
         backed_up = 0
         replaced_records: list[tuple[Path, Path | None]] = []
@@ -649,10 +838,28 @@ def apply_update(
                 "method": "zip",
             }
 
+        console_synced = False
+        console_files = 0
+        console_warn = ""
+        if sync_console:
+            src_pulse = _locate_console_payload(stage_dir)
+            dst_pulse = (
+                Path(console_plugin_dir)
+                if console_plugin_dir
+                else (Path.home() / ".gemini" / "config" / "plugins" / "pulse-console" / "sidecars" / "pulse")
+            )
+            if src_pulse and dst_pulse.is_dir():
+                console_synced, console_files, console_warn = _sync_agy_console_sidecar(src_pulse, dst_pulse, backup_dir)
+
+    deps_synced = False
+    deps_warn = ""
+    if sync_deps and req_changed and req_path is not None:
+        deps_synced, deps_warn = _sync_pip_requirements(req_path)
+
     if backed_up > 0:
         _prune_old_backups(backup_root, keep=3)
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "updated": True,
         "method": "zip",
@@ -662,18 +869,28 @@ def apply_update(
         "filesBackedUp": backed_up,
         "sha256Verified": sha256_verified,
         "backupDir": str(backup_dir) if backed_up > 0 else "",
+        "requirementsChanged": req_changed,
+        "depsSynced": deps_synced,
+        "agyConsoleSynced": console_synced,
+        "agyConsoleFiles": console_files,
         "restartRequired": True,
     }
+    warnings = [w for w in (console_warn, deps_warn) if w]
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 __all__ = [
     "APP_VERSION",
     "DEFAULT_REPO",
     "apply_update",
+    "build_restart_command",
     "check_for_update",
     "is_newer",
     "mask_token",
     "parse_semver",
     "resolve_github_token",
+    "schedule_daemon_restart",
     "validate_repo",
 ]

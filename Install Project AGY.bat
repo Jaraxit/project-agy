@@ -1,0 +1,10 @@
+@echo off
+title Project AGY Setup v2.4.6.1
+cd /d "%~dp0"
+if exist "installer\ProjectAGY-Setup.ps1" (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "%~dp0installer\ProjectAGY-Setup.ps1" %*
+) else if exist "install.ps1" (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Gui %*
+) else (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex"
+)

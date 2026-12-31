@@ -16,6 +16,19 @@ const START_VBS = path.join(PROJECT_ROOT, "Start Project AGY.vbs");
 const ICON_PATH = path.join(__dirname, "icon.png");
 const ICON_STORM_PATH = path.join(__dirname, "icon-storm.png");
 
+function readAppVersion() {
+  try {
+    const initPath = path.join(PROJECT_ROOT, "core", "__init__.py");
+    if (fs.existsSync(initPath)) {
+      const txt = fs.readFileSync(initPath, "utf8");
+      const m = txt.match(/__version__\s*=\s*["']([^"']+)["']/);
+      if (m && m[1]) return m[1];
+    }
+  } catch {}
+  return "2.4.6.1";
+}
+const APP_VERSION = readAppVersion();
+
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
@@ -86,7 +99,7 @@ function splashHtml(accent, message) {
         `@keyframes s{to{transform:rotate(360deg)}}` +
         `.sub{font-size:13px;color:#9D9696;}` +
         `</style></head><body><div class="box"><div class="logo">AGY</div>` +
-        `<strong>AgyHub</strong><div class="spin"></div><div class="sub">${safeMsg}</div></div></body></html>`
+        `<strong>AgyHub <span style="opacity:.6;font-weight:500;font-size:12px">v${APP_VERSION}</span></strong><div class="spin"></div><div class="sub">${safeMsg}</div></div></body></html>`
     )
   );
 }
@@ -122,7 +135,7 @@ function createTray(hub) {
   if (!img || img.isEmpty()) return;
   try {
     tray = new Tray(img.resize({ width: 16, height: 16 }));
-    tray.setToolTip("AgyHub — Project AGY");
+    tray.setToolTip(`AgyHub v${APP_VERSION} — Project AGY`);
     const menu = Menu.buildFromTemplate([
       {
         label: "Open AgyHub",
@@ -184,7 +197,7 @@ async function createMainWindow() {
     height: 820,
     minWidth: 940,
     minHeight: 620,
-    title: "AgyHub — Project AGY",
+    title: `AgyHub v${APP_VERSION} — Project AGY`,
     backgroundColor: "#050507",
     autoHideMenuBar: true,
     icon,

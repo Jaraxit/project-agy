@@ -1,5 +1,5 @@
 {
-  "modules": {"agyDive": true, "agyPhone": true, "agyConsole": true, "agyQuickTask": true, "agyScout": false, "geminiWeb": false},
+  "modules": {"agyDive": true, "agyPhone": true, "agyConsole": true, "agyQuickTask": true, "agyScout": false},
   "host": "0.0.0.0",
   "port": 8765,
   "pairingToken": "CHANGE_ME_OR_LEAVE_EMPTY_FOR_AUTO",
@@ -13,7 +13,7 @@
   "chatModel": "gemini-helium-low",
   "agyMode": "auto",
   "agydiveMode": "auto",
-  "sttEngine": "smart",
+  "sttEngine": "tinyasr",
   "ttsProvider": "silero",
   "voiceName": "baya",
   "voiceRate": "+0%",

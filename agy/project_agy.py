@@ -130,6 +130,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--silent", action="store_true", help="Start Nevada in silent (HUD-only) mode")
     parser.add_argument("--edition", choices=["agy", "agystorm"], default=None, help="Edition profile (agy or CPU-only agystorm)")
     parser.add_argument("--wait-pid", type=int, default=0, help="Wait for previous daemon PID to exit before acquiring mutex")
+    parser.add_argument("--check-update", action="store_true", help="Check GitHub for Project AGY updates and exit")
+    parser.add_argument("--update", action="store_true", help="Download and apply the latest GitHub release and exit")
+    parser.add_argument("--no-restart", action="store_true", help="Do not relaunch daemon after --update")
     parser.add_argument("--selftest", action="store_true", help="Run subsystem self-check and exit")
     parser.add_argument("--check-only", action="store_true", help="Validate config, models, imports and exit")
     return parser.parse_args(argv)
@@ -297,6 +300,7 @@ def _try_build_bridge(
     nevada: Any | None,
     chime_player: chimes.ChimePlayer,
     logger: Any,
+    on_restart: Any | None = None,
 ) -> Any | None:
     try:
         BridgeServer = _try_import_bridge()
@@ -312,6 +316,7 @@ def _try_build_bridge(
             agydive=agydive,
             nevada=nevada,
             chimes=chime_player,
+            on_restart=on_restart,
         )
     except Exception:
         logger.exception("Failed to initialize BridgeServer")
@@ -1431,10 +1436,14 @@ class ProjectAgyApp:
         elif action == "panic_stop":
             self.panic_stop(reason="tray_panic")
         elif action == "restart":
-            self._restart_requested = True
-            self._stop_event.set()
+            self.request_restart("tray_restart")
         elif action == "exit":
             self._stop_event.set()
+
+    def request_restart(self, reason: str = "restart") -> None:
+        self._exit_reason = reason
+        self._restart_requested = True
+        self._stop_event.set()
 
     def health(self) -> dict[str, Any]:
         voice_h: dict[str, Any] = {"enabled": False}
@@ -1505,6 +1514,7 @@ class ProjectAgyApp:
                 self.nevada,
                 self.chimes,
                 self.logger,
+                on_restart=self.request_restart,
             )
         if self.bridge is not None:
             try:
@@ -1766,10 +1776,80 @@ def _wait_for_pid_exit(pid: int, timeout_s: float = 10.0) -> bool:
     return not state.is_pid_running(target)
 
 
+def run_check_update(args: argparse.Namespace) -> int:
+    import json
+    from core import updater as _upd
+
+    cfg = config.ProjectAgyConfig.load(create_if_missing=False)
+    edition = args.edition or cfg.edition or "agy"
+    info = _upd.check_for_update(
+        repo=cfg.updateRepo or _upd.DEFAULT_REPO,
+        current_version=__version__,
+        token=cfg.updateGithubToken or "",
+        edition=edition,
+        root_dir=PROJECT_ROOT,
+    )
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0 if info.get("ok") else 1
+
+
+def run_cli_update(args: argparse.Namespace) -> int:
+    from core import updater as _upd
+
+    cfg = config.ProjectAgyConfig.load(create_if_missing=False)
+    edition = args.edition or cfg.edition or "agy"
+    repo = cfg.updateRepo or _upd.DEFAULT_REPO
+    print(f"Checking {repo} (current: v{__version__}, edition: {edition})...")
+    info = _upd.check_for_update(
+        repo=repo,
+        current_version=__version__,
+        token=cfg.updateGithubToken or "",
+        edition=edition,
+        root_dir=PROJECT_ROOT,
+    )
+    if not info.get("ok"):
+        print(f"[ERROR] {info.get('error', 'Update check failed')}")
+        return 1
+    if not info.get("updateAvailable"):
+        print(f"[OK] Project AGY v{__version__} is already up to date.")
+        return 0
+    print(f"Updating v{__version__} -> v{info.get('latestVersion')} ({info.get('method')})...")
+    res = _upd.apply_update(
+        root_dir=PROJECT_ROOT,
+        repo=repo,
+        current_version=__version__,
+        token=cfg.updateGithubToken or "",
+        edition=edition,
+        sync_deps=True,
+        sync_console=True,
+    )
+    if not res.get("ok"):
+        print(f"[ERROR] {res.get('error', 'Update failed')}")
+        return 1
+    print(
+        f"[OK] Updated to v{res.get('updatedVersion')} "
+        f"(files: {res.get('filesUpdated', 0)}, consoleSynced: {res.get('agyConsoleSynced', False)}, "
+        f"depsSynced: {res.get('depsSynced', False)})."
+    )
+    for w in res.get("warnings") or []:
+        print(f"[WARN] {w}")
+    if not args.no_restart:
+        r = _upd.schedule_daemon_restart(PROJECT_ROOT, edition=edition)
+        if r.get("ok"):
+            print(f"[OK] Relaunched Project AGY (pid={r.get('pid')}).")
+        else:
+            print(f"[WARN] Auto-restart failed: {r.get('error')}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     _ensure_stdio_for_pythonw()
     _enable_dpi_awareness()
     args = parse_args(argv)
+    if args.check_update:
+        return run_check_update(args)
+    if args.update:
+        return run_cli_update(args)
     if args.check_only:
         return run_check_only(args)
     if args.selftest:

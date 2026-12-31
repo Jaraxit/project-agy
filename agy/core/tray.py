@@ -16,6 +16,7 @@ import tempfile
 import threading
 from typing import Any, Callable
 
+from . import __version__
 from .events import get_logger
 from .identity import Actor, SILENT_COLOR, get_actor_meta, get_assistant_name
 
@@ -412,7 +413,7 @@ class TrayIcon:
             label = self._chain_label or self._actor.upper()
             st = self._state_text or "idle"
             gaming_tag = " [GAME]" if self._gaming else ""
-        tip = f"{self._tooltip_prefix} — {label}{gaming_tag} ({st})"
+        tip = f"{self._tooltip_prefix} v{__version__} — {label}{gaming_tag} ({st})"
         return tip[:127]
 
     def _show_context_menu(self, user32: Any, hwnd: int, POINT: Any) -> None:
@@ -431,7 +432,7 @@ class TrayIcon:
             def add(flags: int, cmd_id: int, label: str) -> None:
                 user32.AppendMenuW(hmenu, flags, cmd_id, label)
 
-            add(MF_STRING, IDM_OPEN_CC, "Открыть AgyHub")
+            add(MF_STRING, IDM_OPEN_CC, f"Открыть AgyHub (v{__version__})")
             add(MF_SEPARATOR, 0, "")
             add(
                 MF_STRING | (MF_CHECKED if actor == "antigravity" else MF_UNCHECKED),

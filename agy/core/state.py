@@ -112,7 +112,7 @@ def write_runtime(
     *,
     port: int,
     host: str = "0.0.0.0",
-    version: str = "2.4.6",
+    version: str = "2.4.6.1",
     started_at: float | None = None,
     health: dict[str, Any] | None = None,
     status: str = "running",

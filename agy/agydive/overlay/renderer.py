@@ -11,6 +11,11 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+try:
+    from core import __version__ as _AGY_VERSION
+except Exception:
+    _AGY_VERSION = "2.4.6.1"
+
 from .theme import (
     ACTION_COLORS,
     MODE_COLORS,
@@ -1145,6 +1150,7 @@ def render_hud_bar(
     mic_level: float = 0.0,
     model_label: str = "Gemini",
     latency_ms: int | None = None,
+    version_label: str | None = None,
     override_toast: str | None = None,
     override_alpha: float = 1.0,
     hovered_part: str | None = None,
@@ -1172,7 +1178,13 @@ def render_hud_bar(
     mic_w = s_px(38 if mic_active else 28, s)
     sil_w = s_px(28, s)
     stop_w = s_px(56, s)
-    meta_text_pre = f"{model_label} • {int(latency_ms)} ms" if latency_ms is not None else f"{model_label}"
+    ver_text = (version_label if version_label is not None else f"v{_AGY_VERSION}").strip()
+    meta_parts = [model_label]
+    if latency_ms is not None:
+        meta_parts.append(f"{int(latency_ms)} ms")
+    if ver_text:
+        meta_parts.append(ver_text)
+    meta_text_pre = " • ".join(meta_parts)
     meta_tw_pre, _ = _measure_text(None, meta_text_pre, font_meta)
     min_input_w = s_px(120, s)
     left_fixed_w = s_px(28, s) + badge_w + s_px(6, s) + mp_w + s_px(6, s) + mic_w + s_px(5, s) + sil_w + s_px(7, s)
@@ -1364,9 +1376,7 @@ def render_hud_bar(
     d.rounded_rectangle((sq_cx - sq_r, cy - sq_r, sq_cx + sq_r, cy + sq_r), radius=1.1 * s, fill=rgba((254, 205, 211), 255))
     d.text((stop_x0 + s_px(20, s), cy + 0.2 * s), "Стоп", font=font_stop, fill=rgba((255, 241, 242), 255), anchor="lm")
 
-    meta_text = f"{model_label}"
-    if latency_ms is not None:
-        meta_text = f"{model_label} • {int(latency_ms)} ms"
+    meta_text = meta_text_pre
     meta_tw, _ = _measure_text(d, meta_text, font_meta)
     meta_x1 = stop_x0 - s_px(9, s)
     meta_x0 = meta_x1 - meta_tw - s_px(9, s)

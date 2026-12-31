@@ -14,11 +14,6 @@ Project AGY incorporates or downloads the following open-source software and mod
 - **Model:** `silero_vad.onnx` (v5/v6, downloaded on demand into `models/tinyasr/silero_vad_v5.onnx`)
 - **License:** MIT License.
 
-## Antigravity-gemini-but-website (Optional Gemini Web Integration)
-- **Source:** https://github.com/Vumb-VibeCoder/Antigravity-gemini-but-website
-- **Author:** `Vumb-VibeCoder`
-- **License:** MIT License.
-
 ## Other On-Demand Speech Backends & Models
 - **sherpa-onnx:** Apache License 2.0 (`https://github.com/k2-fsa/sherpa-onnx`)
 - **GigaAM v3 (`gigaam`):** Sber GigaAM open model release (`https://github.com/salute-developers/GigaAM`)
