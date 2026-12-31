@@ -16,6 +16,8 @@ from .events import Mode
 _log = logging.getLogger("project_agy.agydive.config")
 
 VALID_MODES: frozenset[str] = frozenset({"auto", "guide", "action", "pause"})
+DEFAULT_SCOUT_MAX_EDGE = 960
+DEFAULT_SESSION_MAX_IMAGES = 5
 
 
 def find_default_agy_path() -> str:
@@ -63,7 +65,7 @@ class AppConfig:
     agy_path: str = field(default_factory=find_default_agy_path)
     acp_cwd: str = field(default_factory=default_runtime_dir)
     session_rotate_turns: int = 24
-    session_max_images: int = 6
+    session_max_images: int = DEFAULT_SESSION_MAX_IMAGES
     acp_timeout_s: float = 20.0
     adaptive_thinking: bool = False
 
@@ -83,13 +85,15 @@ class AppConfig:
     move_threshold_px: int = 14
     esc_stops: bool = True
     settle_delay_ms: int = 35
+    transition_settle_ms: int = 495  # AUTO workflows only, counted from the last pointer action.
+    quick_finish: bool = True
     cursor_glide_ms: int = 25
     fast_path_enabled: bool = True
     uia_context_enabled: bool = True
     trace_logs: bool = True
 
-    # Adaptive capture profiles (v2: 800x450@q52 = crisp text & compact payload; --turbo = 640x360@q52)
-    scout_max_edge: int = 800
+    # Scout 960x540@q52 on 16:9 screens. Turbo stays at 640x360@q52.
+    scout_max_edge: int = DEFAULT_SCOUT_MAX_EDGE
     scout_quality: int = 52
     turbo: bool = False
     turbo_max_edge: int = 640
@@ -126,6 +130,7 @@ class AppConfig:
         self.mode = m  # type: ignore[assignment]
         self.language = "en" if str(self.language or "ru").strip().lower().startswith("en") else "ru"
         self.max_steps = max(1, min(32, int(self.max_steps)))
+        self.transition_settle_ms = max(0, min(1000, int(self.transition_settle_ms)))
         self.continuous_max_steps = max(self.max_steps, min(200, int(self.continuous_max_steps)))
         self.watch_poll_interval_s = max(0.05, float(self.watch_poll_interval_s))
         self.watch_timeout_s = max(0.2, float(self.watch_timeout_s))

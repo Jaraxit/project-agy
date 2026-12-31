@@ -46,6 +46,7 @@ class FakeFrame:
     cursor_norm_x: int = 500
     cursor_norm_y: int = 500
     foreground_title: str = "Chrome"
+    foreground_hwnd: int = 7
     changed: bool = True
     diff_score: float = 12.5
     total_ms: float = 11.4
@@ -421,6 +422,25 @@ class TestSafetyGate(unittest.TestCase):
 
 
 class TestConfigAndEvents(unittest.TestCase):
+    def test_controller_and_agent_use_same_scout_profile(self):
+        from agydive.facade import DiveConfig
+        cfg = DiveConfig().to_app_config()
+        self.assertEqual((cfg.scout_profile(), cfg.session_max_images), ((960, 52), 5))
+        custom = DiveConfig(scout_max_edge=800, session_max_images=9,
+                            quick_finish=False, transition_settle_ms=0).to_app_config()
+        self.assertEqual((custom.scout_profile(), custom.session_max_images), ((800, 52), 9))
+        self.assertFalse(custom.quick_finish)
+        self.assertEqual(custom.transition_settle_ms, 0)
+        self.assertEqual(DiveConfig(turbo=True).to_app_config().scout_profile()[0], 640)
+
+    def test_numbered_workflows_in_both_languages(self):
+        from agydive.agent.orchestrator import is_continuous_goal
+        self.assertTrue(is_continuous_goal("Выполни все 7 заданий по этой инструкции"))
+        self.assertTrue(is_continuous_goal("Заверши все 3 этапа"))
+        self.assertTrue(is_continuous_goal("Finish all 12 tasks."))
+        self.assertFalse(is_continuous_goal("Open page 12"))
+        self.assertFalse(is_continuous_goal("Выдели все 14 строк"))
+
     def test_config_defaults_json_env_and_redaction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "cfg.json"
@@ -434,14 +454,14 @@ class TestConfigAndEvents(unittest.TestCase):
         default_cfg = AppConfig(gemini_api_key=None)
         self.assertEqual(default_cfg.model, "gemini-helium-low")
         self.assertEqual(default_cfg.fallback_model, "gemini-helium-xhigh")
-        self.assertEqual(default_cfg.scout_profile(), (800, 52))
+        self.assertEqual(default_cfg.scout_profile(), (960, 52))
         self.assertEqual(default_cfg.escalation_model, "gemini-helium-xhigh")
         self.assertEqual(default_cfg.escalate_after_unchanged, 3)
         self.assertEqual(default_cfg.escalate_after_errors, 2)
         self.assertGreaterEqual(default_cfg.escalation_timeout_s, 60.0)
         self.assertEqual(default_cfg.max_steps, 16)
         self.assertEqual(default_cfg.session_rotate_turns, 24)
-        self.assertEqual(default_cfg.session_max_images, 6)
+        self.assertEqual(default_cfg.session_max_images, 5)
         self.assertEqual(default_cfg.language, "ru")
         clamped_cfg = AppConfig(turbo_max_edge=100, turbo_quality=5, language="en")
         self.assertEqual(clamped_cfg.turbo_max_edge, 320)
@@ -489,6 +509,105 @@ class TestConfigAndEvents(unittest.TestCase):
 
 
 class TestOrchestratorMockE2E(unittest.TestCase):
+    def test_warm_session_refreshes_gui_instructions_and_restores_default(self):
+        from agydive.agent.orchestrator import _GUI_BATCH_POLICY, SYSTEM_PROMPT_P12
+        app, _, _, backend, _, _ = self._make_app([["CLICK 100 200\n"], ["DONE\n"], ["DONE\n"]])
+        try:
+            backend.needs_system_prompt = False
+            app._stable_finish = lambda _: True
+            with patch.object(backend, "prompt_stream", wraps=backend.prompt_stream) as stream:
+                app.run_turn("Complete all 4 tasks")
+                app.run_turn("Show me the toolbar", continuous=False)
+                requests = [item.args[0] for item in stream.call_args_list]
+                self.assertIn(_GUI_BATCH_POLICY, requests[0])
+                self.assertNotIn(_GUI_BATCH_POLICY, requests[1])
+                self.assertIn(SYSTEM_PROMPT_P12, requests[2])
+                self.assertNotIn(_GUI_BATCH_POLICY, requests[2])
+        finally:
+            app.stop()
+
+    def test_tree_dsl_labels_and_limits(self):
+        node = parse_dsl_line('TREE 140 230 "Data files > Photos/img.png"')
+        self.assertEqual((node.x, node.y, node.text), (140, 230, "Data files/Photos/img.png"))
+        for bad in ('TREE 1 2 "a//b"', "TREE 3 4 ../tmp", "TREE 1005 5 foo", "TREE dir",
+                    'TREE 20 30 "1/2/3/4/5/6/7/8/9"'):
+            self.assertIsNone(parse_dsl_line(bad))
+
+    def test_tree_local_hit_bounds_and_foreground(self):
+        from agydive.agent.uia_context import UiaContextReader
+        reader = UiaContextReader()
+        with patch.object(reader, "_send_cmd") as send:
+            for x, y, ok in [(530, 530, True), (499, 480, False), (1700, 545, False), (530, 1200, False)]:
+                send.return_value = dict(ok=True, found=True, px=x, py=y)
+                self.assertEqual(bool(reader.find_tree_row("docs", (500, 500), FakeFrame())), ok)
+                self.assertEqual(send.call_args.args[0]["hwnd"], 7)
+            self.assertIsNone(reader.find_tree_row("docs", (500, 500), FakeFrame(foreground_hwnd=0)))
+
+    def test_tree_follows_fresh_hits_and_stops_on_miss(self):
+        from unittest.mock import Mock
+        from agydive.agent.uia_context import UiaContextReader
+        for ok in [True, False]:
+            app, _, _, _, clicks, keys = self._make_app([['TREE 200 200 "red/ball"\nKEY tab\n'], ["DONE\n"]])
+            try:
+                app.uia = Mock(spec=UiaContextReader)
+                app.uia.enabled = True
+                app.uia.snapshot.return_value = None
+                hits = [dict(px=520, py=320), dict(px=540, py=360)] if ok else [None, None]
+                app.uia.find_tree_row.side_effect = hits
+                app._stable_finish = lambda frame: True
+                app.run_turn("Complete the task", continuous=True)
+                self.assertEqual(len(clicks), 3 if ok else 1)
+                self.assertEqual(keys, ["tab"] if ok else [])
+                if ok:
+                    self.assertEqual(app.uia.find_tree_row.call_args.args[1], (520, 320))
+                app.uia.find_text_target.assert_not_called()
+            finally:
+                app.stop()
+
+    def test_quick_finish_only_after_action_for_finite_auto(self):
+        for goal, calls in [("Complete the upload", 2), ("Monitor and finish new jobs", 3)]:
+            app, _, _, be, _, _ = self._make_app([["CLICK 100 120\n"], ["DONE\n"], ["DONE\n"]])
+            try:
+                app._stable_finish = lambda frame: True
+                app._watch_for_screen_change = lambda *a, **kw: False
+                app.run_turn(goal, continuous=True)
+                self.assertEqual(be.calls, calls)
+            finally:
+                app.stop()
+
+    def test_local_confirmation_requires_real_stable_frames(self):
+        app, eng, _, _, _, _ = self._make_app([["DONE\n"]])
+        try:
+            self.assertFalse(app._stable_finish(FakeFrame()))
+            with patch.object(app._abort_event, "wait", return_value=False):
+                app._jpeg_thumb_luma = lambda jpeg: bytes([1]) * 128
+                self.assertTrue(app._stable_finish(FakeFrame()))
+                self.assertFalse(app._stable_finish(FakeFrame(foreground_title="another")))
+                self.assertFalse(app._stable_finish(FakeFrame(foreground_hwnd=99)))
+                with patch.object(app, "_jpeg_thumb_luma", side_effect=[bytes(128), bytes(128), bytes([6])*128]):
+                    self.assertFalse(app._stable_finish(FakeFrame()))
+                with patch.object(app, "_jpeg_thumb_luma", side_effect=[b"\xff"*3+bytes(125), bytes(128), bytes(128)]):
+                    self.assertTrue(app._stable_finish(FakeFrame()))
+                with patch.object(app, "_jpeg_thumb_luma", side_effect=[bytes(128), bytes([15])*128]):
+                    self.assertFalse(app._stable_finish(FakeFrame()))
+                app._steer_event.set()
+                self.assertFalse(app._stable_finish(FakeFrame()))
+        finally:
+            app.stop()
+
+    def test_automated_pointer_transition_budget(self):
+        app, _, _, _, _, _ = self._make_app([["CLICK 100 120\n"], ["DONE\n"], ["DONE\n"]])
+        try:
+            app.config.settle_delay_ms = 35
+            app.config.transition_settle_ms = 480
+            app._watch_for_screen_change = lambda *a, **kw: False
+            with patch.object(app._abort_event, "wait", return_value=False) as wait:
+                app.run_turn("Complete the form", continuous=True)
+                self.assertTrue(any(0.3 < c.args[0] <= 0.48 for c in wait.call_args_list if c.args))
+            self.assertFalse(app._gui_workflow)
+        finally:
+            app.stop()
+
     def _make_app(self, scripts: list[list[str]], *, mode: str = "auto", delay_s: float = 0.0):
         cfg = AppConfig(
             mode=mode,  # type: ignore[arg-type]
@@ -538,7 +657,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             self.assertEqual(ov.rings[0][0], 1280)
             self.assertEqual(ov.rings[0][1], int(round(0.98 * 1440)))
             self.assertIn("Панель задач внизу", ov.streamed[-1][0])
-            self.assertEqual(eng.capture.full_calls[0], (800, 52))
+            self.assertEqual(eng.capture.full_calls[0], (960, 52))
         finally:
             app.stop()
 
@@ -1301,7 +1420,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
                 ["gemini-helium-low", "gemini-helium-low", "gemini-helium-low", "gemini-helium-xhigh"],
             )
             self.assertGreaterEqual(seen_calls[3][1], 60.0)
-            self.assertEqual(eng.capture.full_calls, [(800, 52)] * 3 + [(1280, 68)])
+            self.assertEqual(eng.capture.full_calls, [(960, 52)] * 3 + [(1280, 68)])
             self.assertIn(("gemini-helium-xhigh", None), ov.model_infos)
             # Next fresh turn snaps back to fast gemini-helium-low!
             seen_calls.clear()
@@ -1310,7 +1429,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
         finally:
             app.stop()
 
-        # 2. Normal multi-step task WITH visible progress stays on fast helium-low @ 800x450 even on step_idx >= 3!
+        # Normal multi-step work with visible progress stays on the scout profile.
         app_ok, eng_ok, _, be_ok, _, _ = self._make_app(
             [
                 ["SAY 1\n", "CLICK 100 100\n"],
@@ -1327,7 +1446,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             eng_ok.capture.full_calls.clear()
             app_ok.run_turn("Выполни цепочку кликов")
             self.assertEqual(ok_models, ["gemini-helium-low"] * 4)
-            self.assertEqual(eng_ok.capture.full_calls, [(800, 52)] * 4)
+            self.assertEqual(eng_ok.capture.full_calls, [(960, 52)] * 4)
         finally:
             app_ok.stop()
 
@@ -1396,7 +1515,7 @@ class TestOrchestratorMockE2E(unittest.TestCase):
             eng_emp.capture.full_calls.clear()
             app_emp.run_turn("Пустой ответ дважды")
             self.assertEqual(emp_models, ["gemini-helium-low", "gemini-helium-low", "gemini-helium-xhigh"])
-            self.assertEqual(eng_emp.capture.full_calls, [(800, 52), (1280, 68), (1280, 68)])
+            self.assertEqual(eng_emp.capture.full_calls, [(960, 52), (1280, 68), (1280, 68)])
         finally:
             app_emp.stop()
 

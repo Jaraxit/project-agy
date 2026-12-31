@@ -86,6 +86,7 @@ function Get-VisibleLines($el) {
         if ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) {
             $pattern = $null
             if (-not $node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) { return }
+            if (([string]$pattern.DocumentRange.GetText(8193)).Length -gt 8192) { return }
             $remaining = 1150
             $count = 0
             $ranges = $pattern.GetVisibleRanges()
@@ -440,6 +441,61 @@ function Read-Snapshot($req) {
     return $out
 }
 
+function Find-TreeRow($req) {
+    # Anchor searches at the last click. Only real, visible text below that row
+    # is eligible. Never activate hidden UIA nodes or search another window.
+    $miss = @{ ok = $true; found = $false }
+    $fg = [AgyUiaWake]::GetForegroundWindow()
+    if ($fg -eq [IntPtr]::Zero -or $fg.ToInt64() -ne [long]$req.hwnd) { return $miss }
+    $x = [int]$req.x
+    $y = [int]$req.y
+    $q = ([string]$req.query).Trim()
+    if (-not $q) { return $miss }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $node = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($x,$y))
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $found = $null
+    for ($i=0; $node -and $i -lt 12 -and $timer.ElapsedMilliseconds -lt 120; $i++) {
+        if ($node.Current.IsPassword -or $node.Current.IsOffscreen) { return $miss }
+        if ($node.Current.ControlType -in @([System.Windows.Automation.ControlType]::Document,
+                                           [System.Windows.Automation.ControlType]::Tree)) {
+            # Use one batched query. Document text ranges can cross rows and
+            # include a clipped neighbour even on an exact substring match.
+            $cache = [System.Windows.Automation.CacheRequest]::new()
+            $cache.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+            $cache.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)
+            $visible = [System.Windows.Automation.AndCondition]::new(
+                [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsOffscreenProperty,$false),
+                [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsPasswordProperty,$false))
+            $cache.Push()
+            try { $rows = $node.FindAll([System.Windows.Automation.TreeScope]::Descendants, $visible) }
+            finally { $cache.Pop() }
+            if (-not $rows -or $rows.Count -gt 500) { return $miss }
+            foreach ($row in $rows) {
+                if ($timer.ElapsedMilliseconds -gt 270) { return $miss }
+                $name = ([string]$row.Cached.Name).Trim()
+                if ($name -ne $q -and ($name -replace '^[\p{So}\p{Cs}\s]+', '') -ne $q) { continue }
+                $rect = $row.Cached.BoundingRectangle
+                if ($rect.IsEmpty -or $rect.Height -lt 2 -or $rect.Width -lt 2) { continue }
+                $cx = [int]($rect.Left + $rect.Width / 2)
+                $cy = [int]($rect.Top + $rect.Height / 2)
+                if ($cy -le $y + 3 -or $cy -gt $y + $req.h * 0.25 -or
+                    [Math]::Abs($cx - $x) -gt $req.w * 0.14) { continue }
+                $hit = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($cx,$cy))
+                if (-not $hit -or $hit.Current.IsPassword -or $hit.Current.IsOffscreen) { continue }
+                $label = ([string]$hit.Current.Name).Trim()
+                if ($label -ne $q -and ($label -replace '^[\p{So}\p{Cs}\s]+', '') -ne $q) { continue }
+                if ($found -and [Math]::Abs($found.py - $cy) -gt 3) { return $miss }
+                $found = @{ ok=$true; found=$true; px=$cx; py=$cy; source="tree" }
+            }
+            break
+        }
+        $node = $walker.GetParent($node)
+    }
+    if ($found -and [AgyUiaWake]::GetForegroundWindow() -eq $fg) { return $found }
+    return $miss
+}
+
 function Find-ElementByText($req) {
     $q = ([string]$req.query).Trim().ToLowerInvariant()
     if ($q -eq "") { return @{ ok = $false; found = $false; reason = "empty_query" } }
@@ -620,6 +676,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($req.cmd -eq "quit") { break }
         if ($req.cmd -eq "page_text") {
             $res = Read-PageText
+        } elseif ($req.cmd -eq "tree_row") {
+            $res = Find-TreeRow $req
         } elseif ($req.cmd -eq "find_element") {
             $res = Find-ElementByText $req
         } elseif ($req.cmd -eq "ocr_find") {

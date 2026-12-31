@@ -8,13 +8,13 @@
 
 **[English](README.md) | Русский**
 
-[![Version](https://img.shields.io/badge/version-v2.4.6.1-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.6.1)
+[![Version](https://img.shields.io/badge/version-v2.4.7-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
 [![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](docs/INSTALL.md)
 [![TinyASR](https://img.shields.io/badge/STT-TinyASR%2038MB%20Default-7A14FF?style=for-the-badge)](https://github.com/dkaraush/tinyasr)
 [![MCP Tools](https://img.shields.io/badge/MCP-52%20Tools-F59E0B?style=for-the-badge)](#модульность)
-[![Android APK](https://img.shields.io/badge/AgyPhone-APK%202.4.0-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Jaraxit/project-agy/releases)
+[![Android APK](https://img.shields.io/badge/AgyPhone-APK%202.4.7-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Jaraxit/project-agy/releases)
 [![CI](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml/badge.svg?style=for-the-badge)](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml)
 
 [Установка](#быстрая-установка) · [Для обычных пользователей](#для-обычных-пользователей) · [Модульность](#модульность) · [Автообновление](#автообновление) · [Бенчмарки](#бенчмарки) · [Для инженеров](#для-инженеров-и-разработчиков)
@@ -52,7 +52,7 @@
 
 | Инструмент | Управление экраном | Офлайн-голос | Звонки / мост на телефон | Модульность | Стоимость и экономия квот |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Project AGY (`v2.4.6.1`)** | **Да** (`AgyDive`) | **Да** (`TinyASR` 38 МБ) | **Да** (`AgyPhone` APK) | **5 модулей + 52 MCP** | **Бесплатный OSS · минимум квот Gemini** |
+| **Project AGY (`v2.4.7`)** | **Да** (`AgyDive`) | **Да** (`TinyASR` 38 МБ) | **Да** (`AgyPhone` APK) | **5 модулей + 52 MCP** | **Бесплатный OSS · минимум квот Gemini** |
 | **OpenAI Skydive / Operator** | Да | Только облако | Нет | Закрытый монолит | **Дорогая подписка · только США · лимит 1 ч/нед** |
 | **Siri / Alexa / Алиса** | Нет | В основном облако | Ограничено | Закрытый | Подписка / привязка к экосистеме |
 | **AutoHotkey / Power Automate** | Только скрипты | Нет | Нет | Скрипты | Бесплатно / корпоративная лицензия |
@@ -61,7 +61,7 @@
 
 > [!TIP]
 > **Почему `AgyDive`, а не OpenAI Skydive?**
-> OpenAI Skydive требует дорогой подписки, заблокирован по региону (только США) и имеет жёсткий лимит **1 час в неделю**. **`AgyDive` крайне экономный по квотам Gemini**: сжимает кадры, работает во всех регионах и не упирается в недельный лимит 1 час. В **выпущенном релизе `v2.4.6.1`** реальный прогон Benchmark v2 (`20/20`, `0` ошибок) занял **`94.46 с`** (`28` шагов). Предварительный результат **`44.27 с` против `47.42 с` у Skydive** (`15` шагов, `0` thought tokens, `0` ошибок) получен на экспериментальной сборке **`v2.4.7` (в разработке)** и ещё не входит в `v2.4.6.1`.
+> OpenAI Skydive доступен только в США, требует дорогой подписки и ограничен лимитом **1 час в неделю**. **`AgyDive` крайне экономный по квотам Gemini** и работает во всех регионах. В **`v2.4.7`** AgyDive выполнил все 20 заданий Benchmark V2 в трёх прогонах со стандартными настройками: **лучшее время `44.92 с`** (на `2.50 с` быстрее Skydive `47.42 с`), **медиана `52.72 с`** (`-44.2%` к `94.46 с` у `v2.4.6.1`), `0` ошибок, `0` зависаний. [Результаты по этапам](docs/agydive-benchmark-v2.json).
 
 ---
 
@@ -113,7 +113,7 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 1. **5 независимых модулей:**
    - `AgyQuickTask / Nevada` — офлайн wake word, голосовой и тихий HUD быстрых команд.
    - `AgyDive` — визуальный агент рабочего стола, оверлей 60 FPS и тихий режим `tester`.
-   - `AgyPhone` — приложение-компаньон Android (`2.4.0`), звонки, ответы из уведомлений и просмотр лимитов.
+   - `AgyPhone` — приложение-компаньон Android (`2.4.7`), звонки, ответы из уведомлений и просмотр лимитов.
    - `AgyConsole` — боковая матрица Antigravity (диффы, мысли, доска Swarm, прогресс-бары фоновых задач).
    - `AgyScout` — **опциональный и выключенный по умолчанию** (`agyScout: false`, `scoutScreenshotsEnabled: false`). Строго read-only фоновый монитор с явными подтверждениями `Approve / Decline`.
 2. **52 отдельно переключаемых MCP-инструмента**, сгруппированных по `PHONE`, `PC`, `CORE`, `POWER` и `DIAG` — любой инструмент можно отключить прямо в AgyHub.
@@ -134,11 +134,11 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 | :---: | :---: |
 | ![Обзор AgyHub EN](docs/assets/agyhub-en.png) | ![Обзор AgyHub RU](docs/assets/agyhub-ru.png) |
 
-### Оверлей AgyDive и матрица AgyConsole (`v2.4.6.1`)
+### Оверлей AgyDive и матрица AgyConsole (`v2.4.7`)
 
-| AgyDive (версия `v2.4.6.1` в HUD) | AgyConsole (версия `v2.4.6.1` в HUD) |
+| AgyDive (версия `v2.4.7` в HUD) | AgyConsole (версия `v2.4.7` в HUD) |
 | :---: | :---: |
-| ![Оверлей AgyDive v2.4.6.1](docs/assets/demo-agydive.png) | ![Матрица AgyConsole v2.4.6.1](docs/assets/demo-agyconsole.png) |
+| ![Оверлей AgyDive v2.4.7](docs/assets/demo-agydive.png) | ![Матрица AgyConsole v2.4.7](docs/assets/demo-agyconsole.png) |
 
 ### AgyScout (опциональный read-only монитор — выключен по умолчанию)
 
@@ -175,11 +175,12 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 | **Benchmark v1** (30 заданий) | `AgyDive v2.4.5.2` | `30 / 30` | `143.70 s` | На `52.6%` быстрее `v2.4.0` |
 | **Benchmark v1** (30 заданий) | `OpenAI Skydive` (референс) | `30 / 30` | `93.50 s` | Только США, лимит 1 ч/нед |
 | **Benchmark v2** (20 GUI-заданий) | `AgyDive v2.4.5.2` (база) | `20 / 20` | `81.74 s` | `28` шагов, `0` ошибок |
-| **Benchmark v2** (20 GUI-заданий) | **`AgyDive v2.4.6.1`** (текущий релиз, замер) | **`20 / 20`** | **`94.46 s`** | `28` шагов, `1` заминка, `avgLLM 3229 ms`, `0` ошибок |
-| **Benchmark v2** (20 GUI-заданий) | **`OpenAI Skydive`** (референс) | `20 / 20` | **`47.42 s`** | Только США, дорогая подписка, 1 ч/нед |
-| **Benchmark v2** (20 GUI-заданий) | **`AgyDive v2.4.7` *(предварительно, в разработке)*** | **`20 / 20`** | **`44.27 s`** | `gui-v2f` WIP: `15` шагов, `0` thought tokens, `0` ошибок |
+| **Benchmark v2** (20 GUI-заданий) | **`AgyDive v2.4.6.1`** (предыдущий релиз) | **`20 / 20`** | **`94.46 s`** | `28` шагов, `1` заминка, `avgLLM 3229 ms`, `0` ошибок |
+| **Benchmark v2** (20 GUI-заданий) | **OpenAI Skydive** | 20 / 20 | **47.42 с** | Один контрольный прогон |
+| **Benchmark v2** (20 GUI-заданий) | AgyDive 2.4.7, ранняя сборка | 20 / 20 | **44.27 с** | Лучший из трёх, 15 шагов, медиана 54.03 с |
+| **Benchmark v2** (20 GUI-заданий) | **AgyDive 2.4.7** | 20 / 20 | **44.92 с** | Лучший из трёх, 15 шагов, медиана 52.72 с |
 
-> **Примечание:** `44.27 s` (`gui-v2f`, `960×540@q52`) — **предварительный результат ветки `v2.4.7`**, которая ещё находится в разработке и **не включена в `v2.4.6.1`**. Оба результата измерены на одном и том же наборе из 20 GUI-заданий (`SkydiveBenchmarkV2.html`).
+> Время измеряется таймером страницы от старта до выполнения всех заданий. Для 2.4.7 использованы Gemini Helium Low, кадры 960×540, JPEG 52 и ротация сессии после пяти кадров. Значение 44.27 с относится к предварительному прогону `gui-v2f`. Время зависит от задержки модели и выбранных действий. [Все замеры](docs/agydive-benchmark-v2.json).
 
 ---
 
@@ -217,20 +218,20 @@ flowchart LR
   - Постоянный ACP `--stdio` клиент с проверками безопасности и динамическим сборщиком промптов.
   - **Захват:** DXGI Desktop Duplication с откатом, масштабирование Per-Monitor V2 DPI, адаптивное JPEG-сжатие.
   - **Ввод и UIA:** Win32 `SendInput` + тёплый постоянный PowerShell STA воркер UI Automation (сначала читает точное дерево контролов, потом переходит к визуальным координатам).
-  - **Оверлей (`agydive/overlay/`):** click-through окна Win32 layered 60 FPS (`renderer.py` + `win32_layered.py` + `hud_window.py`) на Pillow + NumPy с кэшем стеклянной подложки, динамическими зонами клика и пометкой версии (`v2.4.6.1`).
+  - **Оверлей (`agydive/overlay/`):** click-through окна Win32 layered 60 FPS (`renderer.py` + `win32_layered.py` + `hud_window.py`) на Pillow + NumPy с кэшем стеклянной подложки, динамическими зонами клика и пометкой версии (`v2.4.7`).
 - **Мост, безопасность и автоапдейтер (`agy/bridge/`, `agy/core/updater.py`):**
   - Starlette/Uvicorn HTTP + WebSockets с сессионными Bearer-токенами, проверками Origin/CSRF/CSWSH, rate limiting и опциональным Cloudflare Tunnel.
   - **Автоапдейтер:** проверка SHA-256, защита от symlink/ADS/зарезервированных имён/path traversal/zip-bomb, защита `data/` и `models/`, атомарная замена с автоматическим откатом, синхронизация sidecar `AgyConsole`, сверка SHA-256 `requirements*.txt` + опциональный `pip install` и мягкий отвязанный перезапуск.
   - **AgyScout (`bridge/scout_reader.py`):** 35 строго read-only инструментов (SSRF-фильтр, скрытие секретов, SQLite `?mode=ro`, Registry `KEY_READ`).
 - **MCP-сервер на 52 инструмента (`agy/mcp/project_agy_mcp.py`):** телефон, ПК, UI Automation, OCR, диагностика, точки отката, общая память, `tester` и `check-limit` по stdio JSON-RPC.
 - **Android-клиент `AgyPhone` (`android/`):** Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `ForegroundService`, R8 APK (~`1.95 МБ`), отображение лимитов Antigravity, интерфейс RU/EN.
-- **Sidecar `AgyConsole` (`agy-console/`):** Node.js плагин-матрица, отслеживающий транскрипты Antigravity и логи фоновых задач в реальном времени с посимвольными диффами, тикером Swarm board, прогресс-барами и меткой `v2.4.6.1`.
+- **Sidecar `AgyConsole` (`agy-console/`):** Node.js плагин-матрица, отслеживающий транскрипты Antigravity и логи фоновых задач в реальном времени с посимвольными диффами, тикером Swarm board, прогресс-барами и меткой `v2.4.7`.
 
 ### Структура репозитория
 
 ```text
 project-agy/
-├── install.ps1                    # Консольный установщик в 1 строку (v2.4.6.1)
+├── install.ps1                    # Консольный установщик в 1 строку (v2.4.7)
 ├── Install Project AGY.bat        # 1-клик запуск WPF-мастера установки
 ├── installer/ProjectAGY-Setup.ps1 # Нативный Windows WPF-мастер (EN/RU)
 ├── agy/                           # Ядро Python (демон, мост, голос, agydive, nevada, mcp)

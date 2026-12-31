@@ -4,6 +4,24 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.7] - 2026-12-31
+
+**Release Date:** 2026-12-31 · **AgyPhone:** `2.4.7` (`versionCode = 28`)
+
+### English
+- AgyDive groups independent actions, expands visible tree paths with UI Automation and waits for short interface transitions before taking the next screenshot. Auto mode now recognizes numbered groups of tasks in English and Russian.
+- The default capture profile uses a 960-pixel long edge and five images per session. Low-spec mode keeps its smaller frames. Finite workflows can confirm completion with two local screen samples.
+- All three [Benchmark V2 runs](docs/agydive-benchmark-v2.json) completed 20/20. Median 52.72 s, best 44.92 s. The earlier preview recorded 44.27 s.
+- Rebuilt signed R8 release `AgyPhone.apk` (`2.4.7`, `versionCode = 28`) and added `"made by Jaraxit"` / `"сделано Jaraxit"` author credit next to the version in AgyHub and AgyPhone.
+- Increased chime stream lead-in/tail silence padding (`core/chimes.py`: `140/60 ms` → `220/300 ms`) so cold WASAPI and Bluetooth A2DP buffers never clip Nevada's startup/wake sound.
+
+### Русский
+- AgyDive объединяет независимые действия, раскрывает видимые ветки дерева через UI Automation и даёт интерфейсу время переключиться перед следующим снимком. Режим Auto распознаёт группы заданий с указанным количеством на русском и английском языках.
+- Стандартный профиль использует кадры с длинной стороной 960 пикселей и пять изображений на сессию. Облегчённый режим сохраняет уменьшенные кадры. Для конечных задач агент может подтвердить завершение двумя локальными снимками.
+- Все три [прогона Benchmark V2](docs/agydive-benchmark-v2.json) завершились с 20/20. Медиана составила 52.72 с, лучший результат составил 44.92 с. Предварительная сборка показала 44.27 с.
+- Пересобран подписанный R8-релиз `AgyPhone.apk` (`2.4.7`, `versionCode = 28`) и добавлена подпись `"сделано Jaraxit"` / `"made by Jaraxit"` рядом с версией в AgyHub и AgyPhone.
+- Увеличена тихая подложка в начале и конце сигналов (`core/chimes.py`: `140/60 мс` → `220/300 мс`), чтобы буферы WASAPI и Bluetooth A2DP не обрезали звук запуска и активации Nevada.
+
 ## [2.4.6.1] - 2026-12-31
 
 **Release Date:** 2026-12-31 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)

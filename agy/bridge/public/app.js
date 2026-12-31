@@ -247,6 +247,7 @@
       upd_confirm: "Обновить Project AGY из GitHub и автоматически перезапустить? Папки data/ и models/ сохранятся.",
       upd_done: "Обновление применено!",
       upd_tok_set: "Токен сохранён",
+      made_by: "сделано Jaraxit",
     },
     en: {
       ready_sub: "Ready for commands",
@@ -491,6 +492,7 @@
       upd_confirm: "Update Project AGY from GitHub and restart automatically? data/ and models/ will be preserved.",
       upd_done: "Update applied!",
       upd_tok_set: "Token saved",
+      made_by: "made by Jaraxit",
     },
   };
 

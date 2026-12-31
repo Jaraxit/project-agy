@@ -1,0 +1,256 @@
+{
+  "suite": "Skydive Benchmark V2",
+  "sha256": "2c7b40e71ab84bf1532b8d9f4a0c7a66beee485e664531ce4b6ae72c8fa3ad63",
+  "fixedSeed": true,
+  "unit": "seconds",
+  "stageTimesSec": "cumulative",
+  "reference": {
+    "label": "OpenAI Skydive",
+    "elapsedSec": 47.42,
+    "stageTimesSec": {
+      "stage1": 4.62,
+      "stage2": 14.25,
+      "stage3": 30.95,
+      "stage4": 39.2,
+      "stage5": 47.42
+    },
+    "passedNow": 20,
+    "won": true
+  },
+  "v2.4.5.2": {
+    "label": "v2452-baseline",
+    "model": "gemini-helium-low",
+    "scoutProfile": [
+      800,
+      52
+    ],
+    "won": true,
+    "passedNow": 20,
+    "stageTimesSec": {
+      "stage1": 9.47,
+      "stage2": 20.66,
+      "stage3": 45.04,
+      "stage4": 68.78,
+      "stage5": 81.74
+    },
+    "elapsedSec": 81.74,
+    "wallSec": 95.47,
+    "steps": 28,
+    "errors": 0,
+    "stalls": 0,
+    "rotations": 4,
+    "avg_llm_ms": 2791.7,
+    "total_thought_tokens": 2275,
+    "extraStageViews": 4,
+    "input_tokens": 193521,
+    "cached_tokens": 446189,
+    "output_tokens": 3216
+  },
+  "v2.4.6.1": {
+    "label": "v2461-release",
+    "model": "gemini-helium-low",
+    "scoutProfile": [
+      800,
+      52
+    ],
+    "won": true,
+    "passedNow": 20,
+    "stageTimesSec": {
+      "stage1": 9.08,
+      "stage2": 18.21,
+      "stage3": 62.8,
+      "stage4": 82.16,
+      "stage5": 94.46
+    },
+    "elapsedSec": 94.46,
+    "wallSec": 107.62,
+    "steps": 28,
+    "errors": 0,
+    "stalls": 1,
+    "rotations": 4,
+    "avg_llm_ms": 3229.1,
+    "total_thought_tokens": 2712,
+    "extraStageViews": 4,
+    "input_tokens": 175201,
+    "cached_tokens": 467092,
+    "output_tokens": 3978
+  },
+  "v2.4.7-preview": [
+    {
+      "label": "gui-v2e",
+      "model": "gemini-helium-low",
+      "scoutProfile": [
+        960,
+        52
+      ],
+      "won": true,
+      "passedNow": 20,
+      "stageTimesSec": {
+        "stage1": 7.83,
+        "stage2": 13.24,
+        "stage3": 31.17,
+        "stage4": 43.62,
+        "stage5": 54.03
+      },
+      "elapsedSec": 54.03,
+      "wallSec": 62.51,
+      "steps": 15,
+      "errors": 0,
+      "stalls": 0,
+      "rotations": 2,
+      "avg_llm_ms": 3289.2,
+      "total_thought_tokens": 0,
+      "extraStageViews": 0,
+      "input_tokens": 93867,
+      "cached_tokens": 226685,
+      "output_tokens": 829
+    },
+    {
+      "label": "gui-v2f",
+      "model": "gemini-helium-low",
+      "scoutProfile": [
+        960,
+        52
+      ],
+      "won": true,
+      "passedNow": 20,
+      "stageTimesSec": {
+        "stage1": 5.46,
+        "stage2": 10.11,
+        "stage3": 24.41,
+        "stage4": 35.04,
+        "stage5": 44.27
+      },
+      "elapsedSec": 44.27,
+      "wallSec": 49.89,
+      "steps": 15,
+      "errors": 0,
+      "stalls": 0,
+      "rotations": 2,
+      "avg_llm_ms": 2415.0,
+      "total_thought_tokens": 0,
+      "extraStageViews": 0,
+      "input_tokens": 94054,
+      "cached_tokens": 226900,
+      "output_tokens": 802
+    },
+    {
+      "label": "gui-v2g",
+      "model": "gemini-helium-low",
+      "scoutProfile": [
+        960,
+        52
+      ],
+      "won": true,
+      "passedNow": 20,
+      "stageTimesSec": {
+        "stage1": 6.6,
+        "stage2": 10.93,
+        "stage3": 43.44,
+        "stage4": 54.75,
+        "stage5": 64.79
+      },
+      "elapsedSec": 64.79,
+      "wallSec": 72.3,
+      "steps": 21,
+      "errors": 0,
+      "stalls": 1,
+      "rotations": 4,
+      "avg_llm_ms": 2720.5,
+      "total_thought_tokens": 533,
+      "extraStageViews": 0,
+      "input_tokens": 163595,
+      "cached_tokens": 280382,
+      "output_tokens": 1777
+    }
+  ],
+  "v2.4.7": [
+    {
+      "label": "rc247-default-a",
+      "model": "gemini-helium-low",
+      "scoutProfile": [
+        960,
+        52
+      ],
+      "won": true,
+      "passedNow": 20,
+      "stageTimesSec": {
+        "stage1": 6.33,
+        "stage2": 10.78,
+        "stage3": 24.45,
+        "stage4": 34.7,
+        "stage5": 44.92
+      },
+      "elapsedSec": 44.92,
+      "wallSec": 53.31,
+      "steps": 15,
+      "errors": 0,
+      "stalls": 0,
+      "rotations": 2,
+      "avg_llm_ms": 2713.2,
+      "total_thought_tokens": 0,
+      "extraStageViews": 0,
+      "input_tokens": 93938,
+      "cached_tokens": 226741,
+      "output_tokens": 831
+    },
+    {
+      "label": "rc247-default-b",
+      "model": "gemini-helium-low",
+      "scoutProfile": [
+        960,
+        52
+      ],
+      "won": true,
+      "passedNow": 20,
+      "stageTimesSec": {
+        "stage1": 8.07,
+        "stage2": 17.98,
+        "stage3": 30.22,
+        "stage4": 43.49,
+        "stage5": 52.72
+      },
+      "elapsedSec": 52.72,
+      "wallSec": 65.19,
+      "steps": 18,
+      "errors": 0,
+      "stalls": 0,
+      "rotations": 3,
+      "avg_llm_ms": 2579.1,
+      "total_thought_tokens": 1539,
+      "extraStageViews": 0,
+      "input_tokens": 143053,
+      "cached_tokens": 237226,
+      "output_tokens": 2425
+    },
+    {
+      "label": "rc247-default-c",
+      "model": "gemini-helium-low",
+      "scoutProfile": [
+        960,
+        52
+      ],
+      "won": true,
+      "passedNow": 20,
+      "stageTimesSec": {
+        "stage1": 10.77,
+        "stage2": 19.56,
+        "stage3": 35.03,
+        "stage4": 45.14,
+        "stage5": 54.73
+      },
+      "elapsedSec": 54.73,
+      "wallSec": 62.71,
+      "steps": 17,
+      "errors": 0,
+      "stalls": 0,
+      "rotations": 3,
+      "avg_llm_ms": 2875.7,
+      "total_thought_tokens": 1218,
+      "extraStageViews": 0,
+      "input_tokens": 117787,
+      "cached_tokens": 258444,
+      "output_tokens": 2018
+    }
+  ]
+}

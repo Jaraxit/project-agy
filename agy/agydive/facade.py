@@ -11,7 +11,10 @@ from typing import Any, Callable
 
 from PIL import Image
 
-from .agent.config import AppConfig, find_default_agy_path, default_runtime_dir
+from .agent.config import (
+    AppConfig, DEFAULT_SCOUT_MAX_EDGE, DEFAULT_SESSION_MAX_IMAGES,
+    find_default_agy_path, default_runtime_dir,
+)
 from .agent.events import AgentStateEvent, DslAction, EventBus as LocalEventBus, SafetyPromptEvent
 from .agent.orchestrator import AgyDiveApp
 from .engine import DesktopEngine
@@ -103,7 +106,7 @@ class DiveConfig:
     agy_path: str = field(default_factory=find_default_agy_path)
     acp_cwd: str = field(default_factory=default_runtime_dir)
     session_rotate_turns: int = 30
-    session_max_images: int = 6
+    session_max_images: int = DEFAULT_SESSION_MAX_IMAGES
     acp_timeout_s: float = 20.0
     escalation_timeout_s: float = 60.0
 
@@ -117,7 +120,7 @@ class DiveConfig:
     hud_position: str = "bottom"
     bubble_fade_after_s: float = 5.0
 
-    scout_max_edge: int = 800
+    scout_max_edge: int = DEFAULT_SCOUT_MAX_EDGE
     scout_quality: int = 52
     turbo: bool = False
     dense_max_edge: int = 1280
@@ -132,6 +135,8 @@ class DiveConfig:
     esc_stops: bool = True
     cursor_glide_ms: int = 25
     settle_delay_ms: int = 35
+    transition_settle_ms: int = 495
+    quick_finish: bool = True
     extra_system_prompt: str = ""
     hotkey_toggle: str = "ctrl+alt+space"
 
@@ -172,6 +177,8 @@ class DiveConfig:
             esc_stops=self.esc_stops,
             cursor_glide_ms=self.cursor_glide_ms,
             settle_delay_ms=self.settle_delay_ms,
+            transition_settle_ms=self.transition_settle_ms,
+            quick_finish=self.quick_finish,
             extra_system_prompt=self.extra_system_prompt,
             hotkey_toggle=self.hotkey_toggle,
         )

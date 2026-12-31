@@ -1,4 +1,4 @@
-# Installing & Updating Project AGY (`v2.4.6.1`)
+# Installing & Updating Project AGY (`v2.4.7`)
 
 Project AGY provides **two official Windows installers** (zero manual Antigravity prompt required) plus a **built-in self-updater**.
 

@@ -204,10 +204,10 @@ class ChimePlayer:
             except Exception:
                 io_lock = nullcontext()
 
-            # Pad 140 ms lead-in + 60 ms tail silence so Bluetooth A2DP headphones
-            # (e.g. Nothing Headphones) never swallow short wake/done chimes on stream open.
-            pre_pad = np.zeros(int(sample_rate * 0.14), dtype=np.float32)
-            post_pad = np.zeros(int(sample_rate * 0.06), dtype=np.float32)
+            # Pad 220 ms lead-in + 300 ms tail silence so cold WASAPI and Bluetooth A2DP
+            # output buffers never clip the head or tail of short wake/done/restart chimes.
+            pre_pad = np.zeros(int(sample_rate * 0.22), dtype=np.float32)
+            post_pad = np.zeros(int(sample_rate * 0.30), dtype=np.float32)
             arr = np.concatenate([
                 pre_pad,
                 np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0,

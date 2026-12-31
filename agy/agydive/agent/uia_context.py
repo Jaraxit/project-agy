@@ -493,6 +493,25 @@ class UiaContextReader:
         """Read a bounded accessible document only on an explicit READ_PAGE action."""
         return self._send_cmd({"cmd": "page_text"}, timeout_s=0.35)
 
+    def find_tree_row(self, query: str, anchor: tuple[int, int], frame: Any) -> dict[str, Any] | None:
+        """Resolve a visible, exact label near a just-expanded row, without an OCR fallback."""
+        hwnd = getattr(frame, "foreground_hwnd", 0)
+        if not hwnd or not query.strip():
+            return None
+        x, y = anchor
+        w, h = frame.orig_width, frame.orig_height
+        res = self._send_cmd(
+            {"cmd": "tree_row", "hwnd": int(hwnd), "x": x, "y": y, "query": query, "w": w, "h": h},
+            timeout_s=0.35, bypass_cooldown=True,
+        )
+        if not isinstance(res, dict) or not res.get("ok") or not res.get("found"):
+            return None
+        px, py = int(res["px"]), int(res["py"])
+        if not (0 <= px - frame.orig_left < w and 0 <= py - frame.orig_top < h
+                and abs(px - x) <= w * 0.14 and y + 3 < py <= y + h * 0.25):
+            return None
+        return dict(res, nx=round(1000 * (px-frame.orig_left) / w), ny=round(1000 * (py-frame.orig_top) / h))
+
     def find_element_center(
         self,
         query: str,

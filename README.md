@@ -8,13 +8,13 @@
 
 **English | [Русский](README.ru.md)**
 
-[![Version](https://img.shields.io/badge/version-v2.4.6.1-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.6.1)
+[![Version](https://img.shields.io/badge/version-v2.4.7-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
 [![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](docs/INSTALL.md)
 [![TinyASR](https://img.shields.io/badge/STT-TinyASR%2038MB%20Default-7A14FF?style=for-the-badge)](https://github.com/dkaraush/tinyasr)
 [![MCP Tools](https://img.shields.io/badge/MCP-52%20Tools-F59E0B?style=for-the-badge)](#modularity)
-[![Android APK](https://img.shields.io/badge/AgyPhone-APK%202.4.0-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Jaraxit/project-agy/releases)
+[![Android APK](https://img.shields.io/badge/AgyPhone-APK%202.4.7-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Jaraxit/project-agy/releases)
 [![CI](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml/badge.svg?style=for-the-badge)](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml)
 
 [Quick Start](#quick-install) · [For Everyday Users](#for-everyday-users) · [Modularity](#modularity) · [Auto-Update](#auto-update) · [Benchmarks](#benchmarks) · [For Engineers](#for-engineers--developers) · **[Русская версия](README.ru.md)**
@@ -52,7 +52,7 @@
 
 | Tool | Screen Control | Offline Voice | Mobile Calls / Bridge | Modularity | Cost & Quota Economy |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Project AGY (`v2.4.6.1`)** | **Yes** (`AgyDive`) | **Yes** (`TinyASR` 38 MB) | **Yes** (`AgyPhone` APK) | **5 modules + 52 MCP** | **Free OSS · ultra-low Gemini quota** |
+| **Project AGY (`v2.4.7`)** | **Yes** (`AgyDive`) | **Yes** (`TinyASR` 38 MB) | **Yes** (`AgyPhone` APK) | **5 modules + 52 MCP** | **Free OSS · ultra-low Gemini quota** |
 | **OpenAI Skydive / Operator** | Yes | Cloud only | No | Closed monolith | **Pricey plan · US-only · 1 hr/week cap** |
 | **Siri / Alexa / Alice** | No | Cloud-heavy | Limited | Closed | Subscription / ecosystem lock-in |
 | **AutoHotkey / Power Automate** | Scripted only | No | No | Scripts | Free / enterprise license |
@@ -61,7 +61,7 @@
 
 > [!TIP]
 > **Why `AgyDive` instead of OpenAI Skydive?**
-> OpenAI Skydive requires an expensive subscription, is region-locked (US-only), and enforces a strict **1 hour per week** usage cap. **`AgyDive` is extraordinarily quota-economical**: it runs on standard Gemini quotas, compresses frames smartly, and works across all regions. In the **released `v2.4.6.1`**, `AgyDive` completes Benchmark v2 (`20/20`, `0` errors) in **`94.46 s`** (measured live; `28` steps). In **`v2.4.7` (preliminary preview, currently in development)**, our experimental `gui-v2f` build has already reached **`44.27 s` vs Skydive's `47.42 s`** (`15` steps, `0` thought tokens, `0` errors) — this faster build is not yet included in `v2.4.6.1`.
+> OpenAI Skydive is US-only, requires an expensive subscription, and enforces a strict **1 hour per week** cap. **`AgyDive` is extraordinarily quota-economical** on standard Gemini quotas across all regions. In **`v2.4.7`**, AgyDive completed all 20 Benchmark V2 tasks in three runs with default settings: **fastest `44.92 s`** (`2.50 s` faster than Skydive's `47.42 s`), **median `52.72 s`** (`-44.2%` vs `v2.4.6.1`'s `94.46 s`), `0` errors, `0` stalls. [See the stage timings](docs/agydive-benchmark-v2.json).
 
 ---
 
@@ -113,7 +113,7 @@ Everything in Project AGY is designed to be turned on, turned off, or swapped in
 1. **5 Independent Modules:**
    - `AgyQuickTask / Nevada` — offline wake word, voice & silent quick-command HUD.
    - `AgyDive` — visual desktop agent, 60 FPS overlay, and silent `tester` runner.
-   - `AgyPhone` — Android companion APK (`2.4.0`), calls, push replies, quota panel.
+   - `AgyPhone` — Android companion APK (`2.4.7`), calls, push replies, quota panel.
    - `AgyConsole` — realtime Antigravity sidecar matrix (diffs, thoughts, Swarm board, background task progress bars).
    - `AgyScout` — **OPTIONAL & OFF by default** (`agyScout: false`, `scoutScreenshotsEnabled: false`). Strictly read-only background monitor with explicit `Approve / Decline` gates.
 2. **52 Individually Toggleable MCP Tools** grouped by `PHONE`, `PC`, `CORE`, `POWER`, and `DIAG` — disable any single tool right in AgyHub.
@@ -134,11 +134,11 @@ Everything in Project AGY is designed to be turned on, turned off, or swapped in
 | :---: | :---: |
 | ![AgyHub Overview EN](docs/assets/agyhub-en.png) | ![AgyHub Overview RU](docs/assets/agyhub-ru.png) |
 
-### AgyDive Overlay & AgyConsole Live Matrix (`v2.4.6.1`)
+### AgyDive Overlay & AgyConsole Live Matrix (`v2.4.7`)
 
-| AgyDive (`v2.4.6.1` HUD Badge) | AgyConsole (`v2.4.6.1` HUD Badge) |
+| AgyDive (`v2.4.7` HUD Badge) | AgyConsole (`v2.4.7` HUD Badge) |
 | :---: | :---: |
-| ![AgyDive Overlay v2.4.6.1](docs/assets/demo-agydive.png) | ![AgyConsole Matrix v2.4.6.1](docs/assets/demo-agyconsole.png) |
+| ![AgyDive Overlay v2.4.7](docs/assets/demo-agydive.png) | ![AgyConsole Matrix v2.4.7](docs/assets/demo-agyconsole.png) |
 
 ### AgyScout (Optional Read-Only Monitor — OFF by Default)
 
@@ -175,11 +175,12 @@ Empirical 18-clip 16 kHz evaluation (`10 RU Piper`, `4 EN SAPI`, `2 noisy 12 dB`
 | **Benchmark v1** (30 tasks) | `AgyDive v2.4.5.2` | `30 / 30` | `143.70 s` | `-52.6%` faster than `v2.4.0` |
 | **Benchmark v1** (30 tasks) | `OpenAI Skydive` (reference) | `30 / 30` | `93.50 s` | US-only, 1 hr/week cap |
 | **Benchmark v2** (20 GUI tasks) | `AgyDive v2.4.5.2` (baseline) | `20 / 20` | `81.74 s` | `28` steps, `0` errors |
-| **Benchmark v2** (20 GUI tasks) | **`AgyDive v2.4.6.1`** (current release, measured) | **`20 / 20`** | **`94.46 s`** | `28` steps, `1` stall, `avgLLM 3229 ms`, `0` errors |
-| **Benchmark v2** (20 GUI tasks) | **`OpenAI Skydive`** (reference) | `20 / 20` | **`47.42 s`** | US-only, pricey plan, 1 hr/week cap |
-| **Benchmark v2** (20 GUI tasks) | **`AgyDive v2.4.7` *(preliminary preview, WIP)*** | **`20 / 20`** | **`44.27 s`** | `gui-v2f` in development: `15` steps, `0` thought tokens, `0` errors |
+| **Benchmark v2** (20 GUI tasks) | **`AgyDive v2.4.6.1`** (previous release) | **`20 / 20`** | **`94.46 s`** | `28` steps, `1` stall, `avgLLM 3229 ms`, `0` errors |
+| **Benchmark v2** (20 GUI tasks) | **OpenAI Skydive** | 20 / 20 | **47.42 s** | One reference run |
+| **Benchmark v2** (20 GUI tasks) | AgyDive 2.4.7 preview | 20 / 20 | **44.27 s** | Best of three, 15 steps, median 54.03 s |
+| **Benchmark v2** (20 GUI tasks) | **AgyDive 2.4.7** | 20 / 20 | **44.92 s** | Best of three, 15 steps, median 52.72 s |
 
-> **Note:** `44.27 s` (`gui-v2f`, `960×540@q52`) is a **preliminary `v2.4.7` preview result** from an in-development branch and is **not yet shipped in `v2.4.6.1`**. Both were measured against the exact same 20-task GUI suite (`SkydiveBenchmarkV2.html`).
+> Times use the page timer from start to completion. The 2.4.7 runs used Gemini Helium Low, 960×540 frames at JPEG quality 52 and session rotation after five frames. The 44.27 s result came from the earlier `gui-v2f` preview. Timing depends on model latency and action selection. [See all measurements](docs/agydive-benchmark-v2.json).
 
 ---
 
@@ -217,20 +218,20 @@ flowchart LR
   - Persistent ACP `--stdio` client with safety gating and dynamic prompt builder.
   - **Capture:** DXGI Desktop Duplication with fallback, Per-Monitor V2 DPI scaling, adaptive JPEG framing.
   - **Input & UIA:** Win32 `SendInput` + warm persistent PowerShell STA UI Automation worker (reads exact control trees before falling back to vision coordinates).
-  - **Overlay (`agydive/overlay/`):** 60 FPS Win32 layered click-through windows (`renderer.py` + `win32_layered.py` + `hud_window.py`) using Pillow + NumPy cached glass backdrops and dynamic hit regions with version badge (`v2.4.6.1`).
+  - **Overlay (`agydive/overlay/`):** 60 FPS Win32 layered click-through windows (`renderer.py` + `win32_layered.py` + `hud_window.py`) using Pillow + NumPy cached glass backdrops and dynamic hit regions with version badge (`v2.4.7`).
 - **Bridge, Security & Self-Updater (`agy/bridge/`, `agy/core/updater.py`):**
   - Starlette/Uvicorn HTTP + WebSockets with per-session Bearer tokens, Origin/CSRF/CSWSH checks, rate limiting, and optional Cloudflare Tunnel.
   - **Self-Updater:** SHA-256 verification, symlink/ADS/reserved-name/path-traversal/zip-bomb rejection, `data/` and `models/` protection, atomic file replace with automatic rollback, `AgyConsole` sidecar sync, `requirements*.txt` SHA-256 diff + optional `pip install`, and graceful detached restart.
   - **AgyScout (`bridge/scout_reader.py`):** 35 strictly read-only inspection tools (SSRF guard, secret redaction, SQLite `?mode=ro`, Registry `KEY_READ`).
 - **52-Tool MCP Server (`agy/mcp/project_agy_mcp.py`):** Exposes phone, PC, UI Automation, OCR, diagnostics, checkpoint, shared memory, `tester`, and `check-limit` tools over stdio JSON-RPC.
 - **AgyPhone Android (`android/`):** Kotlin + Jetpack Compose + `TYPE_APPLICATION_OVERLAY` + `ForegroundService`, R8-minified APK (~`1.95 MB`), live Antigravity quota display, bilingual RU/EN UI.
-- **AgyConsole (`agy-console/`):** Node.js plugin matrix watching Antigravity transcripts & background task logs in real time with typewriter diffs, Swarm board ticker, progress bars, and `v2.4.6.1` HUD badge.
+- **AgyConsole (`agy-console/`):** Node.js plugin matrix watching Antigravity transcripts & background task logs in real time with typewriter diffs, Swarm board ticker, progress bars, and `v2.4.7` HUD badge.
 
 ### Repository Layout
 
 ```text
 project-agy/
-├── install.ps1                    # 1-line PowerShell console installer (v2.4.6.1)
+├── install.ps1                    # 1-line PowerShell console installer (v2.4.7)
 ├── Install Project AGY.bat        # 1-click launcher for WPF GUI Setup Wizard
 ├── installer/ProjectAGY-Setup.ps1 # Native Windows WPF Setup Wizard (EN/RU)
 ├── agy/                           # Core Python runtime (daemon, bridge, voice, agydive, nevada, mcp)

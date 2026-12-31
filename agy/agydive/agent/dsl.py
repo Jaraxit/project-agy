@@ -43,6 +43,7 @@ _KNOWN_VERBS: frozenset[str] = frozenset(
         "SCROLL",
         "SCROLL_TO",
         "CLICK_TEXT",
+        "TREE",
         "WEB_SEARCH",
         "READ_PAGE",
         "TYPE",
@@ -123,7 +124,7 @@ def _tokenize_coord_args(rest: str) -> list[str]:
 
 
 _RAW_PAYLOAD_VERBS: frozenset[str] = frozenset(
-    {"TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "READ_PAGE", "CLICK_TEXT", "SCROLL_TO"}
+    {"TYPE", "TYPE_TEXT", "TYPETEXT", "TYPE-TEXT", "LAUNCH", "WEB_SEARCH", "READ_PAGE", "CLICK_TEXT", "SCROLL_TO", "TREE"}
 )
 _INLINE_DELIM_RE = re.compile(r"[|;]")
 
@@ -486,7 +487,7 @@ def parse_dsl_line(
             return None
         return DslAction(verb="CLICK_TEXT", text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode)
 
-    if verb == "SCROLL_TO":
+    if verb in ("SCROLL_TO", "TREE"):
         if not rest.strip():
             return None
         m_xy = re.match(
@@ -503,9 +504,18 @@ def parse_dsl_line(
                 txt = _strip_matching_outer_quotes(m_xy.group(3).strip()).strip()
                 if not txt:
                     return None
+                if verb == "TREE":
+                    labels = [s.strip() for s in re.split(r"[/\\>→]", txt)]
+                    if len(labels) > 8 or any(not s or s in (".", "..") or len(s) > 80 for s in labels):
+                        return None
+                    if (sx, sy) != (sx_raw, sy_raw):
+                        return None
+                    txt = "/".join(labels)
                 return DslAction(
-                    verb="SCROLL_TO", x=sx, y=sy, text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode
+                    verb=verb, x=sx, y=sy, text=txt, raw_line=raw_line, turn_id=turn_id, coord_mode=coord_mode
                 )
+        if verb == "TREE":
+            return None
         txt = _strip_matching_outer_quotes(rest.strip()).strip()
         if not txt:
             return None
