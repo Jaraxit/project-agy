@@ -6,6 +6,8 @@
 
 **Modular Windows AI Ecosystem — Voice & Silent Assistant, Visual Screen Agent, Android Bridge, Live Diff Console, and Optional Read-Only Monitor**
 
+**English | [Русский](README.ru.md)**
+
 [![Version](https://img.shields.io/badge/version-v2.4.6.1-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.6.1)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
@@ -15,7 +17,7 @@
 [![Android APK](https://img.shields.io/badge/AgyPhone-APK%202.4.0-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Jaraxit/project-agy/releases)
 [![CI](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml/badge.svg?style=for-the-badge)](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml)
 
-[Quick Start](#quick-install) · [For Everyday Users](#for-everyday-users) · [Modularity](#modularity) · [Auto-Update](#auto-update) · [Benchmarks](#benchmarks) · [For Engineers](#for-engineers--developers) · **[Русская версия](#-русская-версия)**
+[Quick Start](#quick-install) · [For Everyday Users](#for-everyday-users) · [Modularity](#modularity) · [Auto-Update](#auto-update) · [Benchmarks](#benchmarks) · [For Engineers](#for-engineers--developers) · **[Русская версия](README.ru.md)**
 
 </div>
 
@@ -274,40 +276,4 @@ python -m unittest voice.test_tinyasr agydive.agent.test_agent agydive.overlay.t
 
 ---
 
-## 🇷🇺 Русская версия
-
-> [!IMPORTANT]
-> **Приватность (`AgyScout`):** **`AgyScout` выключен по умолчанию** (`agyScout: false`), не отмечен в установщике и **полностью отключается** одним переключателем. **Периодические скриншоты экрана также выключены по умолчанию** (`scoutScreenshotsEnabled: false`) и отключаются независимо. Даже при ручном включении `AgyScout` работает строго в режиме **read-only** и не вносит изменений без явного подтверждения `Approve`.
-
-### Что это простыми словами
-
-**Project AGY** превращает Windows-ПК в модульного ИИ-помощника, с которым можно общаться голосом, текстом или с телефона:
-
-- **Голос и тихие команды (`Nevada` / `AgyQuickTask`):** офлайн wake word и распознавание речи на **TinyASR (~38 МБ, RU/EN/UK)** — ~60 мс задержка, без видеокарты.
-- **Управление экраном (`AgyDive`):** нажимает кнопки, переключает настройки Windows/программ, проверяет живой UI и рисует плавный 60 FPS оверлей.
-- **Мост на Android (`AgyPhone`):** звонки, быстрые ответы из уведомлений, статусы фоновых задач и лимиты Antigravity прямо на телефоне.
-- **Живая матрица кода (`AgyConsole`):** боковая панель Antigravity с диффами, мыслями, прогресс-барами фоновых задач и доской Swarm.
-- **Опциональный read-only монитор (`AgyScout`):** **выключен по умолчанию**; при включении следит за ошибками/логами и спрашивает разрешение перед любым действием.
-
-### Почему `AgyDive`, а не OpenAI Skydive?
-
-OpenAI Skydive требует дорогой подписки, работает только в США и имеет жёсткий лимит **1 час в неделю**. **`AgyDive` крайне экономный по лимитам Gemini**: использует компактные кадры, работает в любом регионе и не упирается в недельный лимит 1 час. В **текущем релизе `v2.4.6.1`** реальный прогон Benchmark v2 дал **`94.46 с`** (`20/20`, `28` шагов, `0` ошибок). Предварительный результат **`44.27 с` против `47.42 с` у Skydive** (`15` шагов, `0` thought tokens) относится к **`v2.4.7` (предварительная сборка в разработке)** и ещё не входит в `v2.4.6.1`.
-
-### Установка и автообновление (без Antigravity!)
-
-- **Консольный установщик (1 строка в PowerShell):**
-  ```powershell
-  irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
-  ```
-- **Графический мастер установки (GUI, без Python):** запустите **`Install Project AGY.bat`** (или `.\install.ps1 -Gui`).
-- **Настоящее автообновление:** кнопка **«Обновить и перезапустить»** в AgyHub (проверяет релизы на GitHub, сохраняет `data/` и `models/`, обновляет `AgyConsole` и зависимости, сама перезапускает демон и перезагружает страницу) или **`Update Project AGY.bat`** / `python project_agy.py --update`.
-
-### Модульность и две редакции
-
-- **5 независимых модулей** (`AgyQuickTask`, `AgyDive`, `AgyPhone`, `AgyConsole` и опциональный `AgyScout` — выкл. по умолчанию).
-- **52 отдельных MCP-инструмента** и **7 секций системного промпта** для Antigravity.
-- **Сменные движки речи:** `TinyASR` (по умолчанию, `6.7% RU CER`, `270 мс` старт, `58.7 МБ` RAM) / `GigaAM v3` / `Whisper large-v3`; `Silero v5` / `Piper` / `Edge` / `SAPI`.
-- **Две редакции:** `Project AGY` (`#E61C1D`) и лёгкий CPU-only `Project AGYstorm` (`#7A14FF`) для слабых ПК и ноутбуков.
-- **Пометка версии `v2.4.6.1`** отображается во всех визуальных модулях (AgyHub, AgyDive HUD, AgyConsole, Electron Desktop, трей, установщики).
-
-Подробная инструкция по установке и флагам CLI — в [`docs/INSTALL.md`](docs/INSTALL.md). Полная история версий — в [`CHANGELOG.md`](CHANGELOG.md).
+**Русская документация:** полная версия README на русском языке находится в [`README.ru.md`](README.ru.md).
