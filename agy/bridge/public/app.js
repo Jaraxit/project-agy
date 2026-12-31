@@ -117,7 +117,7 @@
       tgl_silent: "AgyQuickTask на ПК",
       tgl_silent_sub: "Без голоса и звуков на колонках",
       tgl_gaming: "Игровой режим",
-      tgl_gaming_sub: "GigaAM на CPU (0 VRAM)",
+      tgl_gaming_sub: "TinyASR / GigaAM на CPU (0 VRAM)",
       tgl_auto_gaming: "Авто-игровой режим (>60%)",
       tgl_auto_gaming_sub: "Включается при нагрузке ПК другими программами",
       tgl_commentator: "Комментатор (15с)",
@@ -208,7 +208,7 @@
       requires_mod: "Требует",
       mod_disabled_note: "выкл.",
       voice_mdl_missing: "Для выбранного голоса не установлена модель:",
-      stt_mdl_missing: "Модель STT ещё не скачана (пока автоматически работает GigaAM):",
+      stt_mdl_missing: "Модель STT ещё не скачана (активен запасной TinyASR / GigaAM):",
       agy_cli_missing: "Не найден agy.exe (Antigravity CLI). Установите в PowerShell:",
       tunnel_title: "Внешний доступ (Cloudflare)",
       tunnel_off: "Выключен (только дома / VPN)",
@@ -358,7 +358,7 @@
       tgl_silent: "AgyQuickTask on PC",
       tgl_silent_sub: "No voice or chimes on speakers",
       tgl_gaming: "Gaming mode",
-      tgl_gaming_sub: "GigaAM on CPU (0 VRAM)",
+      tgl_gaming_sub: "TinyASR / GigaAM on CPU (0 VRAM)",
       tgl_auto_gaming: "Auto gaming mode (>60%)",
       tgl_auto_gaming_sub: "Enables when non-AGY apps load the PC",
       tgl_commentator: "Commentator (15s)",
@@ -449,7 +449,7 @@
       requires_mod: "Requires",
       mod_disabled_note: "off",
       voice_mdl_missing: "Selected voice requires missing model:",
-      stt_mdl_missing: "Selected STT model isn't downloaded yet (GigaAM fallback is active):",
+      stt_mdl_missing: "Selected STT model isn't downloaded yet (TinyASR / GigaAM fallback active):",
       agy_cli_missing: "agy.exe (Antigravity CLI) not found. Install in PowerShell:",
       tunnel_title: "Remote access (Cloudflare)",
       tunnel_off: "Off (LAN / VPN only)",
@@ -1656,7 +1656,7 @@
     document.getElementById("cfgDiveMode").value = cfg.agydiveMode || "auto";
     setModelChoices(cfg);
     document.getElementById("cfgPublicUrl").value = cfg.publicUrl || "";
-    document.getElementById("cfgStt").value = cfg.sttEngine || "smart";
+    document.getElementById("cfgStt").value = cfg.sttEngine || "tinyasr";
     if (typeof updateSttModelWarning === "function") updateSttModelWarning();
     document.getElementById("cfgTts").value = cfg.ttsProvider || "silero";
     document.getElementById("cfgRate").value = cfg.voiceRate || "+0%";

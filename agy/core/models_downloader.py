@@ -7,6 +7,7 @@ categories with explicit module dependencies, certifi SSL, and HTTP Range resume
 
 from __future__ import annotations
 
+import gzip
 import logging
 import os
 from pathlib import Path
@@ -31,6 +32,39 @@ _SILERO_HUB_LOCK = threading.Lock()
 # Official k2-fsa/sherpa-onnx, snakers4/silero-models & HuggingFace releases
 MODEL_CATALOG: dict[str, dict[str, Any]] = {
     # ── Speech Recognition (STT) ──────────────────────────────────────────────
+    "tinyasr_en_ru_uk": {
+        "id": "tinyasr_en_ru_uk",
+        "label": "TinyASR EN/RU/UK INT4 (~31.9 MB, default CPU, Apache-2.0)",
+        "category": "stt",
+        "group": "core",
+        "usedBy": ["agyQuickTask"],
+        "kind": "gzip_file",
+        "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-ru-uk.tzf.gz",
+        "dest_rel": "tinyasr/en-ru-uk.tzf",
+        "size_mb": 31.9,
+    },
+    "tinyasr_tinylid": {
+        "id": "tinyasr_tinylid",
+        "label": "TinyLID language detector (~3.7 MB, Apache-2.0)",
+        "category": "stt",
+        "group": "core",
+        "usedBy": ["agyQuickTask"],
+        "kind": "gzip_file",
+        "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz",
+        "dest_rel": "tinyasr/tinylid.bin",
+        "size_mb": 3.7,
+    },
+    "silero_vad_v5": {
+        "id": "silero_vad_v5",
+        "label": "Silero VAD v5/v6 for TinyASR (~2.1 MB, MIT)",
+        "category": "stt",
+        "group": "core",
+        "usedBy": ["agyQuickTask"],
+        "kind": "file",
+        "url": "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx",
+        "dest_rel": "tinyasr/silero_vad_v5.onnx",
+        "size_mb": 2.1,
+    },
     "silero_vad": {
         "id": "silero_vad",
         "label": "Silero VAD (0.6 MB)",
@@ -138,9 +172,10 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
 }
 
 MODEL_BUNDLES: dict[str, list[str]] = {
-    "all_core": ["silero_vad", "gigaam", "whisper_large_v3", "silero_v5_ru", "ru_RU-irina-medium"],
-    "all_storm_core": ["silero_vad", "gigaam", "ru_RU-irina-medium"],
-    "all_stt": ["silero_vad", "gigaam", "whisper_large_v3"],
+    "all_core": ["tinyasr_en_ru_uk", "tinyasr_tinylid", "silero_vad_v5", "silero_vad", "silero_v5_ru", "ru_RU-irina-medium"],
+    "all_storm_core": ["tinyasr_en_ru_uk", "tinyasr_tinylid", "silero_vad_v5", "silero_vad", "ru_RU-irina-medium"],
+    "all_tinyasr": ["tinyasr_en_ru_uk", "tinyasr_tinylid", "silero_vad_v5"],
+    "all_stt": ["tinyasr_en_ru_uk", "tinyasr_tinylid", "silero_vad_v5", "silero_vad", "gigaam", "whisper_large_v3"],
     "all_tts": [
         "silero_v5_ru",
         "ru_RU-irina-medium",
@@ -153,6 +188,7 @@ MODEL_BUNDLES: dict[str, list[str]] = {
 
 # Explicit mapping from STT engine identifiers in AgyHub -> required model id.
 STT_ENGINE_TO_MODEL: dict[str, str] = {
+    "tinyasr": "tinyasr_en_ru_uk",
     "gigaam": "gigaam",
     "whisper_turbo": "whisper_turbo",
     "whisper_large_v3": "whisper_large_v3",
@@ -227,6 +263,8 @@ class ModelDownloader:
         if kind == "file":
             dest = self.models_dir / meta["dest_rel"]
             return dest.with_suffix(dest.suffix + ".part")
+        if kind == "gzip_file":
+            return self.models_dir / ".downloads" / f"{mid}.gz.part"
         if kind == "tar_bz2":
             return self.models_dir / ".downloads" / f"{mid}.tar.bz2.part"
         return None
@@ -412,6 +450,25 @@ class ModelDownloader:
             elif kind == "file":
                 dest = self.models_dir / meta["dest_rel"]
                 self._download_file(meta["url"], dest, mid, tmp_path=self._part_path_for(mid, meta))
+            elif kind == "gzip_file":
+                part_gz = self._part_path_for(mid, meta)
+                assert part_gz is not None
+                dl_dir = self.models_dir / ".downloads"
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix="agy_gz_", dir=str(dl_dir)) as td:
+                    gz_arc = Path(td) / f"{mid}.gz"
+                    self._download_file(meta["url"], gz_arc, mid, tmp_path=part_gz)
+                    self._set_job(mid, "extracting", 0.96)
+                    dest = self.models_dir / meta["dest_rel"]
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    stage = dest.with_suffix(dest.suffix + f".tmp_{os.getpid()}")
+                    try:
+                        with gzip.open(gz_arc, "rb") as fin, stage.open("wb") as fout:
+                            shutil.copyfileobj(fin, fout, length=1024 * 1024)
+                        os.replace(stage, dest)
+                    except Exception:
+                        stage.unlink(missing_ok=True)
+                        raise
             elif kind == "tar_bz2":
                 part_arc = self._part_path_for(mid, meta)
                 assert part_arc is not None

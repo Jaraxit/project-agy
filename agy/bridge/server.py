@@ -371,7 +371,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.5.2"
+    VERSION = "2.4.6"
 
     def __init__(
         self,
@@ -837,7 +837,7 @@ class BridgeServer:
             "voiceModel": _cfg_get(self.config, "voice_model", "voiceModel", "gemini-helium-low"),
             "voiceName": _cfg_get(self.config, "voice_name", "voiceName", "baya"),
             "voiceRate": _cfg_get(self.config, "voice_rate", "voiceRate", "+0%"),
-            "sttEngine": _cfg_get(self.config, "stt_engine", "sttEngine", "smart"),
+            "sttEngine": _cfg_get(self.config, "stt_engine", "sttEngine", "tinyasr"),
             "ttsProvider": _cfg_get(self.config, "tts_provider", "ttsProvider", "silero"),
             "agyMode": _cfg_get(self.config, "agy_mode", "agyMode", "accept-edits"),
             "agydiveMode": _cfg_get(self.config, "agydive_mode", "agydiveMode", "auto"),
@@ -1042,13 +1042,14 @@ class BridgeServer:
         if self.voice is not None and hasattr(self.voice, "health"):
             try:
                 raw = dict(self.voice.health())
+                tiny = raw.get("tinyasr") if isinstance(raw.get("tinyasr"), dict) else {}
                 giga = raw.get("gigaam") if isinstance(raw.get("gigaam"), dict) else {}
                 whisp = raw.get("whisper") if isinstance(raw.get("whisper"), dict) else {}
                 tts = raw.get("tts") if isinstance(raw.get("tts"), dict) else {}
                 stt_ready = bool(
                     raw.get("sttReady")
                     if "sttReady" in raw
-                    else (giga.get("ready") or whisp.get("ready") or giga.get("assets_found"))
+                    else (tiny.get("ready") or tiny.get("assets_found") or giga.get("ready") or whisp.get("ready") or giga.get("assets_found"))
                 )
                 tts_ready = bool(
                     raw.get("ttsReady")
@@ -1115,7 +1116,7 @@ class BridgeServer:
         if self.voice is None or not hasattr(self.voice, "transcribe_wav_bytes"):
             raise RuntimeError("Голосовой движок не подключён")
         wav_bytes = base64.b64decode(audio_b64)
-        engine = str(_cfg_get(self.config, "stt_engine", "sttEngine", "smart"))
+        engine = str(_cfg_get(self.config, "stt_engine", "sttEngine", "tinyasr"))
         res = await asyncio.to_thread(
             self.voice.transcribe_wav_bytes,
             wav_bytes,
@@ -4441,7 +4442,7 @@ class BridgeServer:
             },
             "agyQuickTask": {
                 "mcpTools": ["nevada_command", "voice_speak"],
-                "models": ["silero_vad", "gigaam", "whisper_large_v3", "silero_v5_ru", "ru_RU-irina-medium"],
+                "models": ["tinyasr_en_ru_uk", "tinyasr_tinylid", "silero_vad_v5", "silero_vad", "silero_v5_ru", "ru_RU-irina-medium"],
             },
             "agyConsole": {"mcpTools": [], "models": []},
             "geminiWeb": {"mcpTools": [], "models": []},

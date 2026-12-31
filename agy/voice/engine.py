@@ -29,6 +29,7 @@ from .audio_utils import (
     discover_gigaam_assets,
     discover_local_piper_assets,
     discover_silero_vad_asset,
+    discover_tinyasr_assets,
     normalize_for_diff,
     resample_audio,
     wav_bytes_to_float32,
@@ -40,6 +41,7 @@ from .stt_unified import (
     GigaAMStt,
     MicStreamer,
     SileroSpeechGate,
+    TinyASRStt,
     TranscriptionResult,
     VADConfig,
     WhisperTurboStt,
@@ -54,7 +56,7 @@ log = logging.getLogger("project_agy.voice")
 class VoiceConfig:
     models_dir: str | None = None
     # STT routing
-    stt_engine: str = "smart"  # "smart" (large-v3 fp16 + GigaAM verify) | "whisper_large_v3" | "whisper_turbo" | "gigaam"
+    stt_engine: str = "tinyasr"  # "tinyasr" (default CPU EN/RU/UK) | "smart" (large-v3 fp16 + GigaAM) | "whisper_large_v3" | "whisper_turbo" | "gigaam"
     language: str = "ru"  # "ru" | "auto" (ru/uk/en) | "en" | "uk"
     whisper_device: str = "auto"  # "auto" | "cuda" | "cpu"
     whisper_compute_type: str = "auto"
@@ -87,7 +89,7 @@ class VoiceConfig:
     post_tts_echo_guard_s: float = 1.1
     # Wake word & personal vocab
     wake_enabled: bool = True
-    wake_engine: str = "whisper"  # "whisper" (default, unbiased + GigaAM verify) | "gigaam" (CPU-only / AGYstorm)
+    wake_engine: str = "tinyasr"  # "tinyasr" (default CPU EN/RU/UK) | "whisper" (CUDA + GigaAM verify) | "gigaam" (CPU RU)
     wake_cooldown_s: float = 2.0
     wake_min_duration_s: float = 0.38
     wake_max_no_speech_prob: float = 0.45
@@ -159,6 +161,14 @@ class UnifiedVoiceEngine:
         self.silero_gate = SileroSpeechGate(
             models_dir=self.config.models_dir,
             sample_rate=self.config.sample_rate,
+        )
+        self.tinyasr = TinyASRStt(
+            models_dir=self.config.models_dir,
+            num_threads=self.config.gigaam_threads,
+            sample_rate=self.config.sample_rate,
+            language=self.config.language,
+            hotwords=self.config.hotwords,
+            personal_vocab=self.personal_vocab,
         )
         self.gigaam = GigaAMStt(
             models_dir=self.config.models_dir,
@@ -307,9 +317,11 @@ class UnifiedVoiceEngine:
 
     @staticmethod
     def _normalize_stt_engine(mode: str) -> str:
-        m = (mode or "smart").strip().lower()
+        m = (mode or "tinyasr").strip().lower()
         aliases = {
-            "auto": "smart",
+            "auto": "tinyasr",
+            "tinyasr": "tinyasr",
+            "tiny": "tinyasr",
             "smart": "smart",
             "turbo": "whisper_turbo",
             "whisper": "whisper_turbo",
@@ -320,7 +332,7 @@ class UnifiedVoiceEngine:
             "cpu": "gigaam",
         }
         if m not in aliases:
-            raise ValueError(f"Unsupported STT engine mode: {mode!r} (expected smart|whisper_turbo|whisper_large_v3|gigaam)")
+            raise ValueError(f"Unsupported STT engine mode: {mode!r} (expected tinyasr|smart|whisper_turbo|whisper_large_v3|gigaam)")
         return aliases[m]
 
     def pause_wake(self, paused: bool) -> None:
@@ -354,6 +366,11 @@ class UnifiedVoiceEngine:
         else:
             new_hw = base_hw
         self.config.hotwords = new_hw
+        if hasattr(self, "tinyasr") and self.tinyasr is not None:
+            try:
+                self.tinyasr.hotwords = new_hw
+            except Exception:
+                pass
         if hasattr(self, "whisper") and self.whisper is not None:
             try:
                 self.whisper.hotwords = new_hw
@@ -379,7 +396,12 @@ class UnifiedVoiceEngine:
         if running:
             def _reload() -> None:
                 try:
-                    if norm == "gigaam":
+                    if norm == "tinyasr":
+                        if not self.tinyasr.is_ready and self.tinyasr.has_assets():
+                            self.tinyasr.load()
+                        if self.config.unload_whisper_on_gaming and self._stt_engine == "tinyasr":
+                            return
+                    elif norm == "gigaam":
                         if not self.gigaam.is_ready and self.gigaam.has_assets():
                             self.gigaam.load()
                         if self.config.unload_whisper_on_gaming and self._stt_engine == "gigaam":
@@ -392,7 +414,7 @@ class UnifiedVoiceEngine:
                             stale = (
                                 self._stop_event.is_set()
                                 or self._gaming_mode
-                                or self._stt_engine == "gigaam"
+                                or self._stt_engine in ("gigaam", "tinyasr")
                                 or self._engine_gen != my_gen
                             )
                         if stale and self.config.unload_whisper_on_gaming:
@@ -484,16 +506,18 @@ class UnifiedVoiceEngine:
                 self.silero_gate.load()
             if self.config.adaptive_denoise and self.whisper.denoiser.has_assets():
                 self.whisper.denoiser.load()
-            if self.gigaam.has_assets():
+            if self.tinyasr.has_assets():
+                self.tinyasr.load()
+            if (want_engine in ("gigaam", "smart") or not self.tinyasr.has_assets()) and self.gigaam.has_assets():
                 self.gigaam.load()
-            if not gaming and want_engine != "gigaam" and not self._stop_event.is_set():
+            if not gaming and want_engine in ("smart", "whisper_large_v3", "whisper_turbo") and not self._stop_event.is_set():
                 alias = "turbo" if want_engine == "whisper_turbo" else "large-v3"
                 self.whisper.load(model=alias, warmup=True)
                 with self._state_lock:
                     stale = (
                         self._stop_event.is_set()
                         or self._gaming_mode
-                        or self._stt_engine == "gigaam"
+                        or self._stt_engine in ("gigaam", "tinyasr")
                         or self._engine_gen != my_gen
                     )
                 if stale and self.config.unload_whisper_on_gaming:
@@ -542,13 +566,20 @@ class UnifiedVoiceEngine:
         else:
             req = self._stt_engine
         if self._gaming_mode and explicit_engine is None:
-            return "gigaam"
+            return "tinyasr" if self.tinyasr.is_ready else "gigaam"
         if req == "gigaam":
             return "gigaam"
-        # Out-of-the-box fallback: if chosen Whisper model isn't ready/downloaded yet,
-        # use GigaAM CPU automatically while preserving the user's preferred sttEngine!
-        if explicit_engine is None and not self.whisper.is_ready and self.gigaam.is_ready:
+        if req == "tinyasr":
+            if self.tinyasr.is_ready or self.tinyasr.has_assets() or not self.gigaam.is_ready:
+                return "tinyasr"
             return "gigaam"
+        # Out-of-the-box fallback: if chosen Whisper model isn't ready/downloaded yet,
+        # use TinyASR (or GigaAM) CPU automatically while preserving the user's preferred sttEngine!
+        if explicit_engine is None and not self.whisper.is_ready:
+            if self.tinyasr.is_ready:
+                return "tinyasr"
+            if self.gigaam.is_ready:
+                return "gigaam"
         if req == "smart":
             # Full Whisper large-v3 float16 CUDA + adaptive GTCRN + GigaAM verify!
             return "whisper_large_v3"
@@ -569,6 +600,20 @@ class UnifiedVoiceEngine:
 
         if target == "gigaam":
             return self.gigaam.transcribe_array(audio_16k, is_final=is_final)
+
+        if target == "tinyasr":
+            try:
+                return self.tinyasr.transcribe_array(
+                    audio_16k,
+                    language=req_lang,
+                    is_final=is_final,
+                    unbiased=unbiased,
+                )
+            except Exception as exc:
+                self._last_error = f"TinyASR fallback -> GigaAM: {exc}"
+                if self.gigaam.has_assets():
+                    return self.gigaam.transcribe_array(audio_16k, is_final=is_final)
+                raise
 
         # Whisper target with graceful fallback to GigaAM CPU (zero crash on CUDA loss)
         whisper_alias = "turbo" if target == "whisper_turbo" else "large-v3"
@@ -636,7 +681,14 @@ class UnifiedVoiceEngine:
                         pass
             return res
         except Exception as exc:
-            self._last_error = f"Whisper fallback -> GigaAM: {exc}"
+            self._last_error = f"Whisper fallback -> CPU: {exc}"
+            if self.tinyasr.has_assets():
+                return self.tinyasr.transcribe_array(
+                    audio_16k,
+                    language=req_lang,
+                    is_final=is_final,
+                    unbiased=unbiased,
+                )
             if self.gigaam.has_assets():
                 return self.gigaam.transcribe_array(audio_16k, is_final=is_final)
             raise
@@ -756,6 +808,7 @@ class UnifiedVoiceEngine:
             "wake_paused": self._wake_paused,
             "active_listening": self._is_active_listening(),
             "silent": self.tts.silent,
+            "tinyasr": self.tinyasr.status(),
             "gigaam": self.gigaam.status(),
             "whisper": self.whisper.status(),
             "silero_vad": self.silero_gate.status(),
@@ -763,6 +816,7 @@ class UnifiedVoiceEngine:
             "tts": self.tts.status(),
             "mic": self.mic.status(),
             "assets": {
+                "tinyasr": bool(discover_tinyasr_assets(self.config.models_dir)),
                 "gigaam": bool(discover_gigaam_assets(self.config.models_dir)),
                 "piper": bool(discover_local_piper_assets(self.config.models_dir)),
                 "silero_vad": bool(discover_silero_vad_asset(self.config.models_dir)),
@@ -1050,9 +1104,14 @@ class UnifiedVoiceEngine:
             if cooldown_s > 0.0 and (now_wake - self._last_wake_ts) < cooldown_s:
                 return
 
-            pref_wake = str(getattr(self.config, "wake_engine", "whisper") or "whisper").strip().lower()
+            pref_wake = str(getattr(self.config, "wake_engine", "tinyasr") or "tinyasr").strip().lower()
+            use_tinyasr_primary = (
+                pref_wake in ("tinyasr", "tiny")
+                and (self.tinyasr.is_ready or self.tinyasr.has_assets())
+            )
             use_whisper_primary = (
-                pref_wake != "gigaam"
+                not use_tinyasr_primary
+                and pref_wake == "whisper"
                 and not self._gaming_mode
                 and self.whisper.is_ready
             )
@@ -1091,7 +1150,25 @@ class UnifiedVoiceEngine:
                         stems.append(base[:4] if len(base) >= 4 else base[:3])
                 return any(w.startswith(s) for w in words for s in stems if s)
 
-            if use_whisper_primary:
+            if use_tinyasr_primary:
+                try:
+                    res = self.tinyasr.transcribe_array(
+                        audio,
+                        language=self.config.language,
+                        is_final=True,
+                        unbiased=True,
+                    )
+                except Exception as exc:
+                    self._last_error = f"TinyASR wake fallback: {exc}"
+                    res = None
+                if res is not None and res.text:
+                    if self._is_tts_echo(res.text):
+                        log.info("Ignored TTS self-echo on wake gate: %r", res.text)
+                        return
+                    w = self.wake.detect(res.text)
+                    if not w.matched and w.reason != "no_match":
+                        _log_reject(w.reason, res.text)
+            elif use_whisper_primary:
                 # Primary wake engine: UNBIASED Whisper (hotwords=None, initial_prompt=None)
                 # eliminates phantom "Невада." hallucinations from prompt/hotword echoing.
                 try:

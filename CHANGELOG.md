@@ -4,18 +4,53 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.6] - 2026-12-31
+
+**Release Date:** 2026-12-31 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
+
+### English
+- **TinyASR (`en-ru-uk`, INT4 Zipformer, Apache-2.0) is now the default offline STT & wake engine for both `Project AGY` and `Project AGYstorm`:**
+  - Bundled `agy/voice/bin/tinyasr.dll` (`1.13 MB`, built unmodified from `dkaraush/tinyasr` with `--release --features c-api`, `tinyasr_version() == 10`).
+  - Added thread-safe ctypes backend `agy/voice/tinyasr_stt.py` (`TinyASRStt`) + `discover_tinyasr_assets()` in `agy/voice/audio_utils.py` with atomic `.gz` unpacking and Silero VAD v5/v6 support (`models/tinyasr/silero_vad_v5.onnx`, separate from `sherpa_onnx`'s v4 VAD).
+  - Fixed language routing uses the configured language (`ru`/`en`/`uk`) by default to avoid short-clip RU/UK misclassification in `tinylid`; `auto` mode restricts `tinylid` to `en,ru` unless Ukrainian is requested.
+  - Added `gzip_file` downloader support (`tinyasr_en_ru_uk`, `tinyasr_tinylid`, `silero_vad_v5`) in `agy/core/models_downloader.py`, updated `MODEL_BUNDLES` (`all_core`, `all_storm_core`, `all_tinyasr`, `all_stt`), `STT_ENGINE_TO_MODEL`, `AgyHub` UI (`index.html`/`app.js`), `server.py`, and `project_agy.py`. Whisper `large-v3`/`turbo` and GigaAM v3 remain selectable/fallback engines.
+- **Glued wake-word fix (`agy/voice/wake.py`):** Handles rare leading token gluing (e.g. `"Невадастоп."` → wake `"невада"`, command `"стоп"`) while blocking adjective endings (`-ский`, `-ская`, ...).
+- **Verified Head-to-Head Benchmark (`18` 16 kHz clips: 10 RU Piper, 4 EN SAPI, 2 noisy 12 dB, 2 silence/noise):**
+  - **`TinyASR (fixed lang, CPU 4t)`:** **`270 ms`** load · **`58.7 MB`** RSS Δ · **`59.6 ms`** avg latency · **`6.7%` RU CER** (`17.9%` WER) · **`8.3%` EN WER** (`2.8%` CER) · **`0.0%` noisy WER** · **`0/2` hallucinations** · `5/6` wake (prior to glued-word fix).
+  - `GigaAM v3 int8 (CPU 4t)`: `1478 ms` load · `271.4 MB` RSS Δ · `129.9 ms` avg · `10.8%` RU CER (`16.0%` WER) · `39.9%` EN WER · `52.4%` noisy WER · `0/2` hallucinations · `4/6` wake.
+  - `Whisper large-v3 (CUDA, auto)`: `6508 ms` load · `654.9 MB` RSS Δ · `1183.4 ms` avg · `11.0%` RU CER (`14.3%` WER) · `4.2%` EN WER · `0.0%` noisy WER · `1/2` hallucination (`'AgyDive.'` on white noise) · `6/6` wake.
+- **Docs & Licenses:** Added `THIRD_PARTY_NOTICES.md` (TinyASR/TinyLID Apache-2.0, YODAS v3 CC BY 3.0, Silero VAD v5/v6 MIT, Gemini Web MIT) and reformatted `v2.4.5.2` changelog & GitHub release notes in Project AGY's bilingual style.
+
+### Русский
+- **TinyASR (`en-ru-uk`, INT4 Zipformer, Apache-2.0) теперь офлайн STT и wake-движок по умолчанию для `Project AGY` и `Project AGYstorm`:**
+  - Встроена `agy/voice/bin/tinyasr.dll` (`1.13 MB`, собрана без правок из `dkaraush/tinyasr` с `--release --features c-api`, `tinyasr_version() == 10`).
+  - Добавлены потокобезопасный ctypes-адаптер `agy/voice/tinyasr_stt.py` (`TinyASRStt`) и `discover_tinyasr_assets()` в `agy/voice/audio_utils.py` с атомарной распаковкой `.gz` и отдельной `models/tinyasr/silero_vad_v5.onnx` (v5/v6, не ломая v4 для `sherpa_onnx`).
+  - По умолчанию используется заданный язык (`ru`/`en`/`uk`), чтобы короткие русские фразы не путались с украинским в `tinylid`; в режиме `auto` кандидаты ограничены `en,ru`.
+  - В `agy/core/models_downloader.py` добавлен тип `gzip_file` (`tinyasr_en_ru_uk`, `tinyasr_tinylid`, `silero_vad_v5`), обновлены `MODEL_BUNDLES`, `STT_ENGINE_TO_MODEL`, `AgyHub` (`index.html`/`app.js`), `server.py` и `project_agy.py`. Whisper и GigaAM v3 сохранены как выбираемые/запасные движки.
+- **Фикс склеенного wake-слова (`agy/voice/wake.py`):** распознаёт склейку в начале фразы (`"Невадастоп."` → wake `"невада"`, команда `"стоп"`), отсекая прилагательные окончания (`-ский`, `-ская`, ...).
+- **Честный замер (`18` клипов 16 кГц: 10 RU Piper, 4 EN SAPI, 2 шум 12 dB, 2 тишина/шум):**
+  - **`TinyASR (CPU 4t)`:** загрузка **`270 ms`**, **`58.7 MB` RAM**, **`59.6 ms`**, RU CER **`6.7%`**, EN WER **`8.3%`**, шум **`0.0%` WER**, галлюцинации **`0/2`**.
+  - `GigaAM v3 int8 (CPU 4t)`: `1478 ms`, `271.4 MB`, `129.9 ms`, RU CER `10.8%`, EN WER `39.9%`, шум `52.4%` WER, `0/2`.
+  - `Whisper large-v3 (CUDA)`: `6508 ms`, `654.9 MB`, `1183.4 ms`, RU CER `11.0%`, EN WER `4.2%`, шум `0.0%` WER, `1/2` (`'AgyDive.'` на белом шуме).
+- **Документация и лицензии:** добавлен `THIRD_PARTY_NOTICES.md` и приведены в фирменный двуязычный формат заметки `v2.4.5.2`.
+
+---
+
 ## [2.4.5.2] - 2026-12-30
 
-**AgyDive P12-A** · AgyPhone remains at `2.4.0` (versionCode 27).
+**Release Date:** 2026-12-30 · **AgyPhone:** `2.4.0` (`versionCode = 27`, unchanged)
 
-- Read native UI Automation format ranges and verify text coverage before reporting exact bold and italic counts. Preserve UTF-16 selection boundaries.
-- Avoid a second capture in the same step. Two observations without progress request a higher resolution on the next step.
-- Prefer buttons over matching labels. Stop queued input when `CLICK_TEXT` misses its target.
-- Try UI Automation first for `READ_PAGE` and count the first image after an ACP session rotation.
+### English
+- **Native UIA format ranges & UTF-16 boundaries (`_uia_worker.ps1`, `uia_context.py`):** reads native UI Automation format ranges, verifies coverage before reporting exact bold/italic counts, and preserves UTF-16 selection boundaries.
+- **Capture & resolution discipline (`orchestrator.py`):** avoids a duplicate capture in the same step; requests higher resolution on the next step after two observations without progress; counts the first image after ACP session rotation.
+- **Target accuracy & safer batching (`orchestrator.py`):** prefers buttons over matching labels; stops queued input when `CLICK_TEXT` misses; tries UI Automation first in `READ_PAGE`.
+- **Benchmark v1 (`SkydiveBenchmark.html`, `gemini-helium-low`, `800×450@q52`, `max_images=6`):** best verified run **`30/30` in `143.70 s`** (`49` steps vs `190.94 s` / `59` steps on `v2.4.5.1`). Completion event recorded `30/30`; later poll after minute rollover showed `28/30`; timer-reset repeat excluded. **`217/217`** local tests passing (interactive Win32 window test excluded).
 
-The best verified Windows run of `SkydiveBenchmark.html` reached **30/30 in 143.70 s** over 49 steps, compared with 190.94 s and 59 steps on v2.4.5.1. Both used `gemini-helium-low` with 800×450 captures, JPEG quality 52 and six images per session. These are individual runs. The completion event recorded 30/30. A later poll after the minute changed showed 28/30. A repeat that reset the game timer was excluded.
-
-*Выпущено Antigravity при помощи Project AGY (https://github.com/Jaraxit/project-agy).*
+### Русский
+- **Нативные диапазоны форматирования UIA и UTF-16 (`_uia_worker.ps1`, `uia_context.py`):** проверка покрытия текста перед точными счётчиками bold/italic, сохранение границ выделения UTF-16.
+- **Дисциплина захватов (`orchestrator.py`):** убран повторный снимок за один шаг; повышение разрешения после двух наблюдений без прогресса; учёт первого изображения после ротации ACP-сессии.
+- **Точность целей и батчинг (`orchestrator.py`):** приоритет кнопок над метками; остановка очереди ввода при промахе `CLICK_TEXT`; UIA-first в `READ_PAGE`.
+- **Бенчмарк v1 (`SkydiveBenchmark.html`):** лучший подтверждённый прогон **`30/30` за `143.70 s`** (`49` шагов против `190.94 s` / `59` шагов в `v2.4.5.1`). **`217/217`** локальных тестов ОК.
 
 ---
 

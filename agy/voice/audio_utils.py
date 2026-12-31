@@ -350,6 +350,74 @@ def discover_local_piper_assets(
     return None
 
 
+def _gunzip_if_needed(target: Path, gz_path: Path) -> bool:
+    """Atomically decompress ``gz_path`` to ``target`` if ``target`` is missing."""
+    if target.is_file() and target.stat().st_size > 100_000:
+        return True
+    if not (gz_path.is_file() and gz_path.stat().st_size > 100_000):
+        return False
+    import gzip
+    import shutil
+
+    tmp = target.with_suffix(target.suffix + f".tmp_{os.getpid()}")
+    try:
+        with gzip.open(gz_path, "rb") as fin, tmp.open("wb") as fout:
+            shutil.copyfileobj(fin, fout, length=1024 * 1024)
+        os.replace(tmp, target)
+        return target.is_file() and target.stat().st_size > 100_000
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def discover_tinyasr_assets(
+    models_dir: str | os.PathLike[str] | None = None,
+) -> dict[str, str] | None:
+    """Locate TinyASR DLL, `en-ru-uk.tzf`, Silero VAD v5/v6, and optional `tinylid.bin`."""
+    dll_candidates: list[Path] = []
+    env_dll = os.environ.get("PROJECT_AGY_TINYASR_DLL", "").strip()
+    if env_dll:
+        dll_candidates.append(Path(env_dll))
+    voice_bin_dll = Path(__file__).resolve().parent / "bin" / "tinyasr.dll"
+    dll_candidates.append(voice_bin_dll)
+
+    model_bases = _iter_model_dir_candidates(models_dir)
+    for base in model_bases:
+        dll_candidates.append(base / "tinyasr" / "tinyasr.dll")
+
+    dll_path = next((p for p in dll_candidates if p.is_file() and p.stat().st_size > 100_000), None)
+    if dll_path is None:
+        return None
+
+    for base in model_bases:
+        tdir = base / "tinyasr"
+        if not tdir.is_dir():
+            continue
+        model_path = tdir / "en-ru-uk.tzf"
+        model_gz = tdir / "en-ru-uk.tzf.gz"
+        if not _gunzip_if_needed(model_path, model_gz):
+            continue
+        vad_path = tdir / "silero_vad_v5.onnx"
+        if not (vad_path.is_file() and vad_path.stat().st_size > 100_000):
+            continue
+        out = {
+            "models_dir": str(base),
+            "tinyasr_dir": str(tdir),
+            "dll": str(dll_path),
+            "model": str(model_path),
+            "vad": str(vad_path),
+        }
+        lid_path = tdir / "tinylid.bin"
+        lid_gz = tdir / "tinylid.bin.gz"
+        if _gunzip_if_needed(lid_path, lid_gz):
+            out["lid"] = str(lid_path)
+        return out
+    return None
+
+
 def discover_gigaam_assets(
     models_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, str] | None:

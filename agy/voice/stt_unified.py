@@ -1577,3 +1577,6 @@ class MicStreamer:
                 else:
                     self._next_retry_at = time.monotonic() + self._backoff_s
                     self._backoff_s = min(4.0, self._backoff_s * 2.0)
+
+
+from .tinyasr_stt import TinyASRStt  # noqa: E402,F401

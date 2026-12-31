@@ -156,6 +156,8 @@ def _try_import_bridge():
 
 
 def _inspect_models(models_dir: Path) -> dict[str, Any]:
+    tiny_model = models_dir / "tinyasr" / "en-ru-uk.tzf"
+    tiny_vad = models_dir / "tinyasr" / "silero_vad_v5.onnx"
     gigaam_model = models_dir / "gigaam" / "model.int8.onnx"
     gigaam_tokens = models_dir / "gigaam" / "tokens.txt"
     piper_exe = models_dir / "piper" / "piper.exe"
@@ -164,6 +166,7 @@ def _inspect_models(models_dir: Path) -> dict[str, Any]:
     vits_dmitri = models_dir / "vits-piper-ru_RU-dmitri-medium" / "ru_RU-dmitri-medium.onnx"
     return {
         "models_dir": str(models_dir),
+        "tinyasr_ready": tiny_model.exists() and tiny_vad.exists(),
         "gigaam_ready": gigaam_model.exists() and gigaam_tokens.exists(),
         "piper_dir_ready": piper_exe.exists() or piper_dll.exists(),
         "vits_irina_ready": vits_irina.exists(),
@@ -190,7 +193,7 @@ def _try_build_voice(cfg: config.ProjectAgyConfig, bus: events.EventBus, logger:
             "voice": cfg.voice_name,
             "rate": cfg.voice_rate,
             "wake_enabled": cfg.wake_enabled,
-            "wake_engine": getattr(cfg, "wake_engine", "gigaam" if low_spec else "whisper"),
+            "wake_engine": getattr(cfg, "wake_engine", "tinyasr"),
             "wake_actors": tuple(getattr(cfg, "wake_actors", ("nevada",))),
             "silent": cfg.nevada_silent,
             "gaming_mode": cfg.gaming_mode,

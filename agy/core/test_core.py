@@ -169,7 +169,7 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.voice_model, "gemini-helium-low")
             self.assertEqual(cfg.fallback_model, "gemini-helium-xhigh")
             self.assertEqual(cfg.chat_model, "gemini-helium-low")
-            self.assertEqual(cfg.stt_engine, "smart")
+            self.assertEqual(cfg.stt_engine, "tinyasr")
             self.assertEqual(cfg.tts_provider, "silero")
             self.assertEqual(cfg.voice_name, "baya")
             self.assertEqual(cfg.voice_rate, "+0%")
@@ -1206,13 +1206,17 @@ class V232FeaturesTests(unittest.TestCase):
     def test_models_bundles_categories_and_dependencies(self) -> None:
         from core.models_downloader import MODEL_BUNDLES, MODEL_CATALOG, VOICE_TO_MODEL, ModelDownloader
 
-        # Whisper large-v3 and Silero v5 MUST be inside base AGY package (all_core)!
-        self.assertIn("whisper_large_v3", MODEL_BUNDLES["all_core"])
+        # TinyASR EN/RU/UK + TinyLID + Silero VAD v5 MUST be inside both AGY and AGYstorm core bundles!
+        self.assertIn("tinyasr_en_ru_uk", MODEL_BUNDLES["all_core"])
+        self.assertIn("tinyasr_tinylid", MODEL_BUNDLES["all_core"])
+        self.assertIn("silero_vad_v5", MODEL_BUNDLES["all_core"])
         self.assertIn("silero_v5_ru", MODEL_BUNDLES["all_core"])
-        self.assertIn("gigaam", MODEL_BUNDLES["all_core"])
         self.assertIn("silero_vad", MODEL_BUNDLES["all_core"])
         self.assertIn("ru_RU-irina-medium", MODEL_BUNDLES["all_core"])
-        # AGYstorm stays lightweight (no large-v3 / silero_v5_ru)
+        # AGYstorm stays lightweight (TinyASR yes, large-v3 / silero_v5_ru no)
+        self.assertIn("tinyasr_en_ru_uk", MODEL_BUNDLES["all_storm_core"])
+        self.assertIn("tinyasr_tinylid", MODEL_BUNDLES["all_storm_core"])
+        self.assertIn("silero_vad_v5", MODEL_BUNDLES["all_storm_core"])
         self.assertNotIn("whisper_large_v3", MODEL_BUNDLES["all_storm_core"])
         self.assertNotIn("silero_v5_ru", MODEL_BUNDLES["all_storm_core"])
         # Explicit STT / TTS separation + usedBy metadata
@@ -1401,12 +1405,12 @@ class V234WakeAntiFalsePositiveTests(unittest.TestCase):
         from voice.engine import UnifiedVoiceEngine, VoiceConfig
         from voice.stt_unified import TranscriptionResult
 
-        # Default wakeEngine is whisper for AGY and gigaam for AGYstorm
+        # Default wakeEngine is tinyasr for both AGY and AGYstorm
         cfg_agy = ProjectAgyConfig()
-        self.assertEqual(cfg_agy.wake_engine, "whisper")
+        self.assertEqual(cfg_agy.wake_engine, "tinyasr")
         cfg_storm = ProjectAgyConfig()
         cfg_storm.apply_edition_profile("agystorm")
-        self.assertEqual(cfg_storm.wake_engine, "gigaam")
+        self.assertEqual(cfg_storm.wake_engine, "tinyasr")
 
         wakes: list = []
         eng = UnifiedVoiceEngine(
@@ -1664,8 +1668,8 @@ class V244AuditRegressionTests(unittest.TestCase):
             self.assertTrue(cfg.lowSpec and cfg.cpuOnly and cfg.disableXhigh)
             cfg.apply_edition_profile("agy")
             self.assertFalse(cfg.lowSpec or cfg.cpuOnly or cfg.disableXhigh)
-            self.assertEqual(cfg.sttEngine, "smart")
-            self.assertEqual(cfg.wakeEngine, "whisper")
+            self.assertEqual(cfg.sttEngine, "tinyasr")
+            self.assertEqual(cfg.wakeEngine, "tinyasr")
 
     def test_updater_semver_validation_and_zip_guards(self) -> None:
         import zipfile

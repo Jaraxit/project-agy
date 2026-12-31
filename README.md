@@ -31,7 +31,7 @@
 
 ---
 
-> **Project AGY v2.4.5.2** · AgyDive P12-A improves rich-text detection and avoids redundant screen captures. Best verified run on `SkydiveBenchmark.html` completed **30/30 in 143.70 s** over 49 steps. [Release notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.5.2)
+> **Project AGY v2.4.6** · **TinyASR (`en-ru-uk`, ~32 MB, Apache-2.0, 0 VRAM)** is now the **default offline STT & wake engine** for both **Project AGY** and **Project AGYstorm** — **`270 ms` load, `58.7 MB` RAM, `59.6 ms` avg CPU latency, `6.7%` RU CER, `8.3%` EN WER, `0.0%` noisy WER, `0/2` hallucinations**. Builds on `v2.4.5.2` (`AgyDive P12-A`, `143.70 s` on Benchmark v1). *(AgyPhone stays `2.4.0` / `versionCode=27`.)* [CHANGELOG.md](CHANGELOG.md) · [Release Notes](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.6) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
 <a name="en-geminiweb"></a>
 ## Gemini Web (Optional · MIT)
@@ -175,7 +175,7 @@ Both editions run from the **same unified `agy/` codebase** (`Start Project AGY.
 | Feature | Project AGY | Project AGYstorm |
 |---|---|---|
 | Target hardware | Modern PC with RTX GPU (CUDA) | Weak PC or old GPU (i5-2500K, GTX 560 1 GB, CPU-only) |
-| STT engine | `GigaAM v3 int8` wake + `Whisper large-v3` (`cuda`, `float16`) rescue and commands | `GigaAM v3 int8` ONNX only (`0 MB VRAM`, `3` CPU threads) |
+| STT engine | **`TinyASR en-ru-uk`** default (`~32 MB`, `0 MB VRAM`, `~60 ms` CPU; optional `Whisper large-v3` CUDA / `GigaAM v3`) | **`TinyASR en-ru-uk`** default (`~32 MB`, `0 MB VRAM`, `3` CPU threads; optional `GigaAM v3`) |
 | Denoiser and VAD | `Silero VAD` + `GTCRN` denoiser | `Silero VAD` (`0.6 MB`), denoiser off by default |
 | Offline TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 kHz` offline CPU (`~84 ms` warm) |
 | Model routing | `gemini-helium-low` with fallback `gemini-helium-xhigh` | **`gemini-helium-low` only** (`xhigh` completely disabled) |
@@ -268,7 +268,7 @@ Every single MCP tool exposed to the agent (toggleable individually inside **`Ag
 
 | Folder | Description |
 |---|---|
-| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.5.2`, including `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Unified codebase** for both **Project AGY** and **Project AGYstorm** (`--edition agystorm`), `v2.4.6`, including `voice/bin/tinyasr.dll`, `desktop-hub/` Electron shell, `integrations/gemini-web/`, and `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Unified **AgyPhone 2.4.0** (`versionCode=27`) Kotlin and Jetpack Compose client. |
 | `agy-console/` | Optional **AgyConsole** (formerly `Pulse Console`) sidecar UI plugin. |
 | `docs/assets/` | Isolated sandbox screenshots, animated GIF demos, and launcher icon previews. |
@@ -306,6 +306,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 | Component | License | Commercial Use Note |
 |---|---|---|
 | **Project AGY, AGYstorm, AgyPhone, AgyConsole source** | MIT | Permitted (own code). |
+| **`TinyASR` / `TinyLID`** (default STT) | Apache-2.0 | Permitted ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). |
 | **`GigaAM v3`** (STT) | MIT | Permitted. |
 | **`Antigravity-gemini-but-website`** (`agy/integrations/gemini-web/`, optional) | MIT | Permitted with attribution (`Vumb-VibeCoder`, `THIRD_PARTY_NOTICES.md`). Off by default. |
 | **`Google Antigravity` (`agy.exe`, ACP, MCP)** | Google Antigravity Terms | Permitted only with the **user's own account** over official interfaces (`agy acp --stdio`, `agy -p`, MCP). Do **not** redistribute `agy.exe`, extract OAuth tokens, proxy quotas, or resell accounts. |
@@ -334,7 +335,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 ---
 
-> **Project AGY v2.4.5.2** · AgyDive P12-A точнее определяет форматирование текста и убирает повторный захват экрана. Лучшее подтверждённое прохождение `SkydiveBenchmark.html` — **30/30 за 143,70 с** и 49 шагов. [Описание релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.5.2)
+> **Project AGY v2.4.6** · **TinyASR (`en-ru-uk`, ~32 MB, Apache-2.0, 0 VRAM)** стала **офлайн STT и wake-моделью по умолчанию** для **Project AGY** и **Project AGYstorm** — **загрузка `270 ms`, `58.7 MB` RAM, `59.6 ms` CPU, RU CER `6.7%`, EN WER `8.3%`, шум 12 dB `0.0%` WER, `0/2` галлюцинаций**. Поверх `v2.4.5.2` (`AgyDive P12-A`, `143.70 s` на Benchmark v1). *(AgyPhone остался `2.4.0` / `versionCode=27`.)* [CHANGELOG.md](CHANGELOG.md) · [Описание релиза](https://github.com/Jaraxit/project-agy/releases/tag/v2.4.6) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 <a name="ru-geminiweb"></a>
 ## Gemini Web (Опционально · MIT)
@@ -478,7 +479,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 | Характеристика | Project AGY | Project AGYstorm |
 |---|---|---|
 | Целевое железо | Современный ПК с RTX GPU (CUDA) | Слабый ПК или старая видеокарта (i5-2500K, GTX 560 1 ГБ, CPU) |
-| Движок STT | `GigaAM v3 int8` (wake) + `Whisper large-v3` (`cuda`, `float16`) для команд и спасения | Только `GigaAM v3 int8` ONNX (`0 МБ VRAM`, `3` потока CPU) |
+| Движок STT | **`TinyASR en-ru-uk`** по умолчанию (`~32 МБ`, `0 МБ VRAM`, `~60 ms` CPU; опционально `Whisper large-v3` CUDA / `GigaAM v3`) | **`TinyASR en-ru-uk`** по умолчанию (`~32 МБ`, `0 МБ VRAM`, `3` потока CPU; опционально `GigaAM v3`) |
 | Шумоподавление и VAD | `Silero VAD` + шумоподавитель `GTCRN` | `Silero VAD` (`0.6 МБ`), шумоподавление выключено |
 | Оффлайн-TTS | **Silero TTS v5** (`baya`, `kseniya`, `xenia`, `aidar`, `eugene`) + **Piper** (`irina`, `dmitri`, `amy`, `ryan`) | **Piper Irina (`ru_RU-irina-medium`)**, `22 кГц` CPU (`~84 мс` прогретой) |
 | Маршрутизация моделей | `gemini-helium-low` с резервом `gemini-helium-xhigh` | **Только `gemini-helium-low`** (`xhigh` полностью отключён) |
@@ -571,7 +572,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 
 | Папка | Описание |
 |---|---|
-| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.5.2`, включая `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
+| `agy/` | **Единая кодовая база** для **Project AGY** и **Project AGYstorm** (`--edition agystorm`), `v2.4.6`, включая `voice/bin/tinyasr.dll`, `desktop-hub/`, `integrations/gemini-web/` и `INSTALL_WITH_ANTIGRAVITY.md`. |
 | `android/` | Единый клиент **AgyPhone 2.4.0** (`versionCode=27`) на Kotlin и Jetpack Compose. |
 | `agy-console/` | Опциональный sidecar-плагин **AgyConsole** (бывший `Pulse Console`). |
 | `docs/assets/` | Изолированные скриншоты, анимированные GIF-демонстрации и превью иконок. |
@@ -609,6 +610,7 @@ This repository's own source code (`agy/`, `android/`, `agy-console/`) is licens
 | Компонент | Лицензия | Коммерческое использование |
 |---|---|---|
 | **Исходный код Project AGY, AGYstorm, AgyPhone, AgyConsole** | MIT | Разрешено (собственный код). |
+| **`TinyASR` / `TinyLID`** (STT по умолчанию) | Apache-2.0 | Разрешено ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). |
 | **`GigaAM v3`** (STT) | MIT | Разрешено. |
 | **`Antigravity-gemini-but-website`** (`agy/integrations/gemini-web/`, опционально) | MIT | Разрешено с указанием авторства (`Vumb-VibeCoder`, `THIRD_PARTY_NOTICES.md`). По умолчанию выключен. |
 | **`Google Antigravity` (`agy.exe`, ACP, MCP)** | Условия Google Antigravity | Только через **собственный аккаунт пользователя** и официальные интерфейсы (`agy acp --stdio`, `agy -p`, MCP). Нельзя перераспределять `agy.exe`, извлекать OAuth-токены, проксировать квоты или перепродавать аккаунты. |

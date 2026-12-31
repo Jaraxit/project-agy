@@ -478,6 +478,39 @@ class WakeWordDetector:
         quote_ranges = self._quoted_ranges(repaired)
         candidates = self._find_match_in_tokens(tokens, triggers, use_default_nevada, fuzzy_targets, enabled_actors)
         if not candidates:
+            # Handle rare ASR token gluing at start of utterance (e.g. "Невадастоп." -> "невада" + "стоп")
+            _glued_bad_suffixes = ("ский", "ская", "ское", "ские", "ских", "скому", "скую", "ском", "ски")
+            _leading_fillers = ("эй", "ну", "так", "слушай", "окей", "ок", "hey", "ok", "okay", "yo")
+            start_positions = [0]
+            if len(tokens) > 1 and tokens[0].norm in _leading_fillers:
+                start_positions.append(1)
+            for idx in start_positions:
+                tok = tokens[idx]
+                if idx > 0 and tokens[idx - 1].norm in ("не", "ни"):
+                    continue
+                for trig_toks, actor, label in triggers:
+                    if len(trig_toks) != 1:
+                        continue
+                    alias = trig_toks[0]
+                    if len(alias) < 5 or len(tok.norm) <= len(alias) + 1:
+                        continue
+                    if not tok.norm.startswith(alias):
+                        continue
+                    rem = tok.norm[len(alias):]
+                    if len(rem) < 2 or not rem.isalpha() or rem in _glued_bad_suffixes:
+                        continue
+                    split_at = tok.start + len(alias)
+                    if not self._is_inside_quotes((tok.start, split_at), quote_ranges):
+                        cmd = self._clean_edge_punct(repaired[split_at:])
+                        return WakeResult(
+                            matched=True,
+                            actor=actor,
+                            wake_word=label,
+                            command=cmd,
+                            score=0.92,
+                            raw_text=repaired,
+                            reason="glued_prefix_match",
+                        )
             # Diagnose if a blocked bigram was present (helpful for telemetry/testing)
             for i in range(len(tokens) - 1):
                 if (tokens[i].norm, tokens[i + 1].norm) in BLOCKED_BIGRAMS:

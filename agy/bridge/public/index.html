@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgyHub — Project AGY</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=2.4.5.2" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.4.6" />
 </head>
 <body data-actor="antigravity" data-theme="agy" data-low-spec="false">
   <div class="ambient"></div>
@@ -23,7 +23,7 @@
           <div class="brand-row">
             <span class="brand-title">AgyHub</span>
             <span class="badge edition-badge" id="editionBadge">AGY</span>
-            <span class="ver-pill">v2.4.5.2</span>
+            <span class="ver-pill">v2.4.6</span>
           </div>
           <div class="actor-inline">
             <span class="live-dot"></span>
@@ -462,7 +462,7 @@
             <input class="switch" type="checkbox" id="cfgSilent" onchange="quickToggle()" />
           </label>
           <label class="toggle-row">
-            <span><strong data-i18n="tgl_gaming">Игровой режим</strong><small data-i18n="tgl_gaming_sub">GigaAM на CPU (0 VRAM)</small></span>
+            <span><strong data-i18n="tgl_gaming">Игровой режим</strong><small data-i18n="tgl_gaming_sub">TinyASR / GigaAM на CPU (0 VRAM)</small></span>
             <input class="switch" type="checkbox" id="cfgGaming" onchange="quickToggle()" />
           </label>
           <label class="toggle-row">
@@ -536,6 +536,7 @@
             <div class="field">
               <label>STT</label>
               <select id="cfgStt">
+                <option value="tinyasr">tinyasr (CPU · EN/RU/UK)</option>
                 <option value="smart">smart</option>
                 <option value="whisper_turbo">whisper_turbo</option>
                 <option value="whisper_large_v3">whisper_large_v3</option>
@@ -699,7 +700,7 @@
             <h2 data-i18n="sec_updates">Обновления (GitHub)</h2>
             <div class="muted small" data-i18n="upd_hint">Публичный репозиторий или приватный доступ Collaborator</div>
           </div>
-          <span class="badge" id="updCurVer">v2.4.5.2</span>
+          <span class="badge" id="updCurVer">v2.4.6</span>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -733,7 +734,7 @@
     </section>
 
     <footer class="hub-footer muted small">
-      <span><strong>AgyHub</strong> · Project AGY v2.4.5.2</span>
+      <span><strong>AgyHub</strong> · Project AGY v2.4.6</span>
       <span id="wsStatusFoot">WS: —</span>
     </footer>
   </div>
@@ -741,6 +742,6 @@
   <!-- Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=2.4.5.2"></script>
+  <script src="/static/app.js?v=2.4.6"></script>
 </body>
 </html>

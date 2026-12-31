@@ -349,7 +349,7 @@ class ProjectAgyConfig:
     chatModel: str = "gemini-helium-low"
     agyMode: str = "auto"
     agydiveMode: str = "auto"
-    sttEngine: str = "smart"
+    sttEngine: str = "tinyasr"
     ttsProvider: str = "silero"
     voiceName: str = "baya"
     voiceRate: str = "+0%"
@@ -359,7 +359,7 @@ class ProjectAgyConfig:
     autoGamingMode: bool = True
     autoGamingThreshold: int = 60
     wakeEnabled: bool = True
-    wakeEngine: str = "whisper"  # "whisper" (default, unbiased + GigaAM verify) | "gigaam" (CPU-only / AGYstorm)
+    wakeEngine: str = "tinyasr"  # "tinyasr" (default CPU EN/RU/UK) | "whisper" (CUDA + GigaAM verify) | "gigaam" (CPU RU)
     wakeActors: list[str] = field(default_factory=lambda: ["nevada"])
     wakeWords: list[str] = field(default_factory=lambda: list(DEFAULT_WAKE_WORDS))
     overlayEnabled: bool = True
@@ -618,8 +618,13 @@ class ProjectAgyConfig:
                 elif key == "updateGithubToken":
                     coerced = "" if value is None else str(value).strip()
                 elif key == "wakeEngine":
-                    we = str(value or "whisper").strip().lower()
-                    coerced = "gigaam" if we in ("gigaam", "cpu") else "whisper"
+                    we = str(value or "tinyasr").strip().lower()
+                    if we in ("gigaam", "cpu"):
+                        coerced = "gigaam"
+                    elif we == "whisper":
+                        coerced = "whisper"
+                    else:
+                        coerced = "tinyasr"
                 elif key == "wakeActors":
                     if isinstance(value, (list, tuple, set)):
                         cleaned_a = [str(x).strip().lower() for x in value if str(x).strip()]
@@ -747,8 +752,8 @@ class ProjectAgyConfig:
                 self.enableDenoiser = False
                 self.enableSileroGate = True
                 self.whisperBeamSize = 1
-                self.sttEngine = "gigaam"
-                self.wakeEngine = "gigaam"
+                self.sttEngine = "tinyasr"
+                self.wakeEngine = "tinyasr"
                 self.ttsProvider = "local_piper"
                 self.voiceName = "ru_RU-irina-medium"
                 self.apply_dict({"disableXhigh": True})
@@ -762,8 +767,8 @@ class ProjectAgyConfig:
                 self.enableDenoiser = True
                 self.enableSileroGate = True
                 self.whisperBeamSize = 5
-                self.sttEngine = "smart"
-                self.wakeEngine = "whisper"
+                self.sttEngine = "tinyasr"
+                self.wakeEngine = "tinyasr"
                 self.ttsProvider = "silero"
                 self.voiceName = "baya"
 
@@ -1022,8 +1027,12 @@ class ProjectAgyConfig:
 
     @property
     def wake_engine(self) -> str:
-        val = str(self.wakeEngine or "whisper").strip().lower()
-        return "gigaam" if val in ("gigaam", "cpu") else "whisper"
+        val = str(self.wakeEngine or "tinyasr").strip().lower()
+        if val in ("gigaam", "cpu"):
+            return "gigaam"
+        if val == "whisper":
+            return "whisper"
+        return "tinyasr"
 
     @wake_engine.setter
     def wake_engine(self, value: Any) -> None:
