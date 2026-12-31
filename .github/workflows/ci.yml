@@ -27,7 +27,7 @@ jobs:
           $env:PYTHONPATH = "agy"
           python -c "from core.config import ProjectAgyConfig; c = ProjectAgyConfig(); c.apply_edition_profile('agystorm'); assert c.edition == 'agystorm'; assert c.disableXhigh is True; assert c.fallbackModel == ''; assert c.lowSpec is True; assert c.cpuOnly is True; assert c.sttEngine == 'tinyasr'; assert c.ttsProvider == 'local_piper'; assert c.voiceName == 'ru_RU-irina-medium'; print('OK: agystorm edition profile verified')"
       - name: Install lightweight test dependencies
-        run: python -m pip install --disable-pip-version-check numpy pillow
+        run: python -m pip install --disable-pip-version-check numpy pillow pywin32
       - name: Run Python unit test suites
         shell: pwsh
         run: |
