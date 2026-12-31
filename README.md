@@ -22,7 +22,7 @@
 ---
 
 > [!IMPORTANT]
-> **Privacy TL;DR (for skimmers who read every 30th word!):** Worried about a background monitor or screen screenshots? **`AgyScout` is COMPLETELY OFF by default** (`agyScout: false`), left **unchecked** in the installer, and can be **turned off completely** at any time. Its optional periodic screenshots are **ALSO OFF by default** (`scoutScreenshotsEnabled: false`) and can be disabled independently. Even if you opt in, `AgyScout` is strictly read-only and never edits anything without your explicit `Approve`.
+> **Privacy & Opt-In (`AgyScout`):** **`AgyScout` is OFF by default** (`agyScout: false`), left **unchecked** in the installer, and can be **completely disabled** at any time. Its optional periodic screen screenshots are **also OFF by default** (`scoutScreenshotsEnabled: false`) and can be toggled independently. Even when enabled, `AgyScout` operates strictly in read-only mode and never makes changes without explicit `Approve` confirmation.
 
 ---
 
@@ -276,7 +276,7 @@ python -m unittest voice.test_tinyasr agydive.agent.test_agent agydive.overlay.t
 ## 🇷🇺 Русская версия
 
 > [!IMPORTANT]
-> **Если вы читаете каждое 30-е слово — коротко о приватности `AgyScout`:** кажется, что фоновый монитор и скриншоты экрана — это не про приватность? **`AgyScout` ВЫКЛЮЧЕН по умолчанию** (`agyScout: false`), снят в установщике и **полностью отключается** одним переключателем. **Периодические скриншоты экрана тоже ВЫКЛЮЧЕНЫ по умолчанию** (`scoutScreenshotsEnabled: false`) и отключаются отдельно. Даже если включить его вручную, `AgyScout` работает строго в режиме **read-only** и ничего не меняет без вашего явного `Approve`.
+> **Приватность (`AgyScout`):** **`AgyScout` выключен по умолчанию** (`agyScout: false`), не отмечен в установщике и **полностью отключается** одним переключателем. **Периодические скриншоты экрана также выключены по умолчанию** (`scoutScreenshotsEnabled: false`) и отключаются независимо. Даже при ручном включении `AgyScout` работает строго в режиме **read-only** и не вносит изменений без явного подтверждения `Approve`.
 
 ### Что это простыми словами
 
