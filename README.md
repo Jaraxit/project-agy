@@ -88,6 +88,26 @@ Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/downl
 
 See [`docs/INSTALL.md`](docs/INSTALL.md) for all CLI flags (`-Edition agystorm`, `-InstallDir`, `-Modules`, `-NoModels`, `-Silent`, `-Uninstall`).
 
+### Connect Antigravity CLI (`agy.exe`)
+
+AI agent features (`AgyDive`, `AgyScout`, and `AgyHub` / `AgyPhone` chat) connect to **Antigravity CLI** (`agy.exe`). Offline voice wake/commands (`Nevada` + `TinyASR`) work independently, but to enable the full ecosystem:
+
+1. **Install Antigravity CLI** (PowerShell):
+   ```powershell
+   irm https://antigravity.google/cli/install.ps1 | iex
+   ```
+2. **Sign in to your account:**
+   ```powershell
+   agy login
+   ```
+3. **Verify the connection & available models:**
+   ```powershell
+   agy models
+   ```
+4. **Path detection (automatic):** Project AGY looks for `agy` / `agy.exe` on `PATH` and in `%LOCALAPPDATA%\agy\bin\agy.exe`. If you installed it elsewhere, set `agyPath` in `data/config.json` or the `PROJECT_AGY_AGY_PATH` environment variable.
+
+> Restart your terminal or Project AGY after installing `agy.exe` so the updated `PATH` is picked up.
+
 ---
 
 ## Auto-Update

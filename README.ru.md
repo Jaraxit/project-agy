@@ -88,6 +88,26 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 
 Все флаги CLI (`-Edition agystorm`, `-InstallDir`, `-Modules`, `-NoModels`, `-Silent`, `-Uninstall`) описаны в [`docs/INSTALL.md`](docs/INSTALL.md).
 
+### Подключение Antigravity CLI (`agy.exe`)
+
+ИИ-модули (`AgyDive`, `AgyScout`, а также чат в `AgyHub` / `AgyPhone`) работают через **Antigravity CLI** (`agy.exe`). Офлайн-голос (`Nevada` + `TinyASR`) работает отдельно, а чтобы подключить всю экосистему:
+
+1. **Установите Antigravity CLI** (PowerShell):
+   ```powershell
+   irm https://antigravity.google/cli/install.ps1 | iex
+   ```
+2. **Войдите в свой аккаунт:**
+   ```powershell
+   agy login
+   ```
+3. **Проверьте подключение и список доступных моделей:**
+   ```powershell
+   agy models
+   ```
+4. **Путь к `agy.exe` (находится автоматически):** Project AGY ищет `agy` / `agy.exe` в `PATH` и по пути `%LOCALAPPDATA%\agy\bin\agy.exe`. Если CLI установлен в другую папку, укажите путь в `agyPath` (`data/config.json`) или в переменной окружения `PROJECT_AGY_AGY_PATH`.
+
+> После установки `agy.exe` перезапустите терминал и Project AGY, чтобы обновился `PATH`.
+
 ---
 
 ## Автообновление
