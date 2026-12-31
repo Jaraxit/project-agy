@@ -20,6 +20,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
   - `GigaAM v3 int8 (CPU 4t)`: `1478 ms` load · `271.4 MB` RSS Δ · `129.9 ms` avg · `10.8%` RU CER (`16.0%` WER) · `39.9%` EN WER · `52.4%` noisy WER · `0/2` hallucinations · `4/6` wake.
   - `Whisper large-v3 (CUDA, auto)`: `6508 ms` load · `654.9 MB` RSS Δ · `1183.4 ms` avg · `11.0%` RU CER (`14.3%` WER) · `4.2%` EN WER · `0.0%` noisy WER · `1/2` hallucination (`'AgyDive.'` on white noise) · `6/6` wake.
 - **Docs & Licenses:** Added `THIRD_PARTY_NOTICES.md` (TinyASR/TinyLID Apache-2.0, YODAS v3 CC BY 3.0, Silero VAD v5/v6 MIT, Gemini Web MIT) and reformatted `v2.4.5.2` changelog & GitHub release notes in Project AGY's bilingual style.
+- **AgyConsole zombie background task fix (`tasks.mjs`):** Matches both American `canceled` and British `cancelled` (plus `stopped`) in `TASK_STOPPED_RE`, triggers completion checks on `was canceled`, and clears prior tasks on `All your subagents and background tasks have been stopped due to server restart`.
 
 ### Русский
 - **TinyASR (`en-ru-uk`, INT4 Zipformer, Apache-2.0) теперь офлайн STT и wake-движок по умолчанию для `Project AGY` и `Project AGYstorm`:**
@@ -33,6 +34,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
   - `GigaAM v3 int8 (CPU 4t)`: `1478 ms`, `271.4 MB`, `129.9 ms`, RU CER `10.8%`, EN WER `39.9%`, шум `52.4%` WER, `0/2`.
   - `Whisper large-v3 (CUDA)`: `6508 ms`, `654.9 MB`, `1183.4 ms`, RU CER `11.0%`, EN WER `4.2%`, шум `0.0%` WER, `1/2` (`'AgyDive.'` на белом шуме).
 - **Документация и лицензии:** добавлен `THIRD_PARTY_NOTICES.md` и приведены в фирменный двуязычный формат заметки `v2.4.5.2`.
+- **Фикс «призраков» фоновых задач в AgyConsole (`tasks.mjs`):** `TASK_STOPPED_RE` теперь распознаёт оба написания `canceled`/`cancelled` и `stopped`, обрабатывает `was canceled` и сбрасывает старые задачи по сообщению `All your subagents and background tasks have been stopped due to server restart`.
 
 ---
 

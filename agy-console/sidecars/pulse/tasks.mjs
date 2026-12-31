@@ -13,7 +13,7 @@ import { join } from 'node:path';
 const TASK_ID_START_RE = /running as a background task with task id:\s*[^\s/]+\/(task-\d+)/i;
 const TASK_DESC_RE = /Task Description:\s*([\s\S]*)$/i;
 const TASK_DONE_RE = /sender=[^\s/]+\/(task-\d+)\b[\s\S]*?\bfinished with result:/i;
-const TASK_STOPPED_RE = /Task id "[^\s/]+\/(task-\d+)"[\s\S]*?\b(?:finished|killed|failed|cancelled)/i;
+const TASK_STOPPED_RE = /Task(?:\s+id)? "[^\s/]+\/(task-\d+)"[\s\S]*?\b(?:finished|killed|failed|cancell?ed|stopped)/i;
 const CURL_LINE_RE = /^\s*(\d{1,3})\s+([0-9.]+[kMGTP]?)\s+(\d{1,3})\s+([0-9.]+[kMGTP]?)\s+\d+\s+[0-9.kMGTP]+\s+([0-9.]+[kMGTP]?)\s+\S+\s+([0-9:-]+)\s+([0-9:-]+)\s+([0-9:-]+)\s+([0-9.]+[kMGTP]?)\s*$/;
 const PCT_RE = /\b(\d{1,3}(?:\.\d+)?)\s*%/;
 const RATIO_RE = /\b(\d+)\s*\/\s*(\d+)\b/;
@@ -152,12 +152,12 @@ function scanTranscriptTasks(compactLog, convId) {
         } catch (err) {
           logWarn('scanTranscriptTasks task-start parse', err);
         }
-      } else if (line.includes('finished with result:') || line.includes('SYSTEM_MESSAGE')) {
+      } else if (line.includes('finished with result:') || line.includes('was canceled') || line.includes('SYSTEM_MESSAGE')) {
         try {
           const step = JSON.parse(line);
           if (step.type !== 'SYSTEM_MESSAGE' && step.source !== 'SYSTEM') continue;
           const content = String(step.content || '');
-          if (/All your background tasks have been stopped due to server restart/i.test(content)) {
+          if (/All your (?:subagents and )?background tasks have been stopped due to server restart/i.test(content)) {
             for (const tid of tasks.keys()) done.add(tid);
             continue;
           }
