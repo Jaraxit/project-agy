@@ -59,7 +59,7 @@
 
 > [!TIP]
 > **Why `AgyDive` instead of OpenAI Skydive?**
-> OpenAI Skydive requires an expensive subscription, is region-locked (US-only), and enforces a strict **1 hour per week** usage cap. **`AgyDive` is extraordinarily quota-economical**: it runs on standard Gemini quotas, compresses frames smartly, uses `0` thought tokens in fast vision presets, and already **matched and beat Skydive** in internal Benchmark v2 testing (**`44.27 s` vs `47.42 s`** on `gui-v2f` with `20/20` accuracy and `0` errors; `81.74 s` on `v2.4.5.2` baseline; `143.70 s` on Benchmark v1).
+> OpenAI Skydive requires an expensive subscription, is region-locked (US-only), and enforces a strict **1 hour per week** usage cap. **`AgyDive` is extraordinarily quota-economical**: it runs on standard Gemini quotas, compresses frames smartly, and works across all regions. In the **released `v2.4.6.1`**, `AgyDive` completes Benchmark v2 (`20/20`, `0` errors) in **`94.46 s`** (measured live; `28` steps). In **`v2.4.7` (preliminary preview, currently in development)**, our experimental `gui-v2f` build has already reached **`44.27 s` vs Skydive's `47.42 s`** (`15` steps, `0` thought tokens, `0` errors) — this faster build is not yet included in `v2.4.6.1`.
 
 ---
 
@@ -173,10 +173,11 @@ Empirical 18-clip 16 kHz evaluation (`10 RU Piper`, `4 EN SAPI`, `2 noisy 12 dB`
 | **Benchmark v1** (30 tasks) | `AgyDive v2.4.5.2` | `30 / 30` | `143.70 s` | `-52.6%` faster than `v2.4.0` |
 | **Benchmark v1** (30 tasks) | `OpenAI Skydive` (reference) | `30 / 30` | `93.50 s` | US-only, 1 hr/week cap |
 | **Benchmark v2** (20 GUI tasks) | `AgyDive v2.4.5.2` (baseline) | `20 / 20` | `81.74 s` | `28` steps, `0` errors |
+| **Benchmark v2** (20 GUI tasks) | **`AgyDive v2.4.6.1`** (current release, measured) | **`20 / 20`** | **`94.46 s`** | `28` steps, `1` stall, `avgLLM 3229 ms`, `0` errors |
 | **Benchmark v2** (20 GUI tasks) | **`OpenAI Skydive`** (reference) | `20 / 20` | **`47.42 s`** | US-only, pricey plan, 1 hr/week cap |
-| **Benchmark v2** (20 GUI tasks) | **`AgyDive gui-v2f`** (internal) | **`20 / 20`** | **`44.27 s`** | **`15` steps, `0` thought tokens, `0` errors** |
+| **Benchmark v2** (20 GUI tasks) | **`AgyDive v2.4.7` *(preliminary preview, WIP)*** | **`20 / 20`** | **`44.27 s`** | `gui-v2f` in development: `15` steps, `0` thought tokens, `0` errors |
 
-> `gui-v2f` (`960×540@q52`) is an internal experimental benchmark preset tested against the exact same 20-task GUI suite (`SkydiveBenchmarkV2.html`).
+> **Note:** `44.27 s` (`gui-v2f`, `960×540@q52`) is a **preliminary `v2.4.7` preview result** from an in-development branch and is **not yet shipped in `v2.4.6.1`**. Both were measured against the exact same 20-task GUI suite (`SkydiveBenchmarkV2.html`).
 
 ---
 
@@ -290,7 +291,7 @@ python -m unittest voice.test_tinyasr agydive.agent.test_agent agydive.overlay.t
 
 ### Почему `AgyDive`, а не OpenAI Skydive?
 
-OpenAI Skydive требует дорогой подписки, работает только в США и имеет жёсткий лимит **1 час в неделю**. **`AgyDive` крайне экономный по лимитам Gemini**: использует компактные кадры, минимум токенов (до `0` thought tokens в быстрых пресетах) и во внутреннем тесте Benchmark v2 уже **обогнал Skydive по скорости**: **`44.27 с` против `47.42 с`** (`20/20`, `0` ошибок; базовый `v2.4.5.2` — `81.74 с`; Benchmark v1 — `143.70 с`).
+OpenAI Skydive требует дорогой подписки, работает только в США и имеет жёсткий лимит **1 час в неделю**. **`AgyDive` крайне экономный по лимитам Gemini**: использует компактные кадры, работает в любом регионе и не упирается в недельный лимит 1 час. В **текущем релизе `v2.4.6.1`** реальный прогон Benchmark v2 дал **`94.46 с`** (`20/20`, `28` шагов, `0` ошибок). Предварительный результат **`44.27 с` против `47.42 с` у Skydive** (`15` шагов, `0` thought tokens) относится к **`v2.4.7` (предварительная сборка в разработке)** и ещё не входит в `v2.4.6.1`.
 
 ### Установка и автообновление (без Antigravity!)
 
