@@ -21,6 +21,7 @@ param(
     [switch]$NoModels,
     [switch]$NoMcp,
     [switch]$NoShortcuts,
+    [switch]$NoAgyHubShortcut,
     [switch]$Autostart,
     [switch]$Gui,
     [switch]$Silent,
@@ -440,15 +441,31 @@ function Register-McpServer([string]$TargetDir) {
     Write-Ok "Registered 52-tool MCP server in $mcpCfgPath"
 }
 
-function Create-Shortcut([string]$LnkPath, [string]$TargetPath, [string]$Arguments, [string]$WorkDir, [string]$IconPath, [string]$Desc) {
+function Create-Shortcut([string]$LnkPath, [string]$TargetPath, [string]$Arguments, [string]$WorkDir, [string]$IconPath, [string]$Desc, [int]$WindowStyle = 1) {
     $ws = New-Object -ComObject WScript.Shell
     $sc = $ws.CreateShortcut($LnkPath)
     $sc.TargetPath = $TargetPath
     if ($Arguments) { $sc.Arguments = $Arguments }
     $sc.WorkingDirectory = $WorkDir
-    if ($IconPath -and (Test-Path $IconPath)) { $sc.IconLocation = $IconPath }
+    $sc.WindowStyle = $WindowStyle
+    if ($IconPath -and (Test-Path $IconPath)) { $sc.IconLocation = "$IconPath,0" }
     if ($Desc) { $sc.Description = $Desc }
     $sc.Save()
+}
+
+function Create-AgyHubDesktopShortcut([string]$TargetDir, [string]$Ed) {
+    $isStorm = ($Ed -eq 'agystorm')
+    $hubDir = Join-Path $TargetDir 'desktop-hub'
+    $hubBat = Join-Path $hubDir 'Launch AgyHub Desktop.bat'
+    $hubIcon = if ($isStorm) { Join-Path $TargetDir 'assets\agystorm.ico' } else { Join-Path $hubDir 'icon.ico' }
+    if (-not (Test-Path $hubIcon)) { $hubIcon = Join-Path $hubDir 'icon.ico' }
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if (Test-Path $hubBat) {
+        Create-Shortcut (Join-Path $desktop 'AgyHub.lnk') $hubBat '' $hubDir $hubIcon 'AgyHub — Project AGY Desktop (Electron)' 7
+        Write-Ok "Created AgyHub (Electron) Desktop shortcut"
+    } else {
+        Write-Warn "desktop-hub\Launch AgyHub Desktop.bat not found; skipped AgyHub Desktop shortcut."
+    }
 }
 
 function Create-AppShortcuts([string]$TargetDir, [string]$Ed, [bool]$AddAutostart) {
@@ -457,12 +474,17 @@ function Create-AppShortcuts([string]$TargetDir, [string]$Ed, [bool]$AddAutostar
     $startVbs = Join-Path $TargetDir $(if ($isStorm) { 'Start Project AGYstorm.vbs' } else { 'Start Project AGY.vbs' })
     $stopBat = Join-Path $TargetDir $(if ($isStorm) { 'Stop Project AGYstorm.bat' } else { 'Stop Project AGY.bat' })
     $updBat = Join-Path $TargetDir 'Update Project AGY.bat'
-    $icon = Join-Path $TargetDir $(if ($isStorm) { 'desktop-hub\icon-storm.png' } else { 'desktop-hub\icon.png' })
+    $icon = Join-Path $TargetDir $(if ($isStorm) { 'assets\agystorm.ico' } else { 'desktop-hub\icon.ico' })
+    $hubBat = Join-Path $TargetDir 'desktop-hub\Launch AgyHub Desktop.bat'
 
     $startMenuDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'Project AGY'
     New-Item -ItemType Directory -Force -Path $startMenuDir | Out-Null
     Create-Shortcut (Join-Path $startMenuDir "$appName.lnk") 'wscript.exe' "`"$startVbs`"" $TargetDir $icon "$appName v$InstallerVersion"
-    Create-Shortcut (Join-Path $startMenuDir 'AgyHub.lnk') 'http://127.0.0.1:8765/' '' $TargetDir $icon 'Open AgyHub Control Panel'
+    if (Test-Path $hubBat) {
+        Create-Shortcut (Join-Path $startMenuDir 'AgyHub.lnk') $hubBat '' (Join-Path $TargetDir 'desktop-hub') $icon 'AgyHub — Project AGY Desktop (Electron)' 7
+    } else {
+        Create-Shortcut (Join-Path $startMenuDir 'AgyHub.lnk') 'http://127.0.0.1:8765/' '' $TargetDir $icon 'Open AgyHub Control Panel'
+    }
     if (Test-Path $updBat) {
         Create-Shortcut (Join-Path $startMenuDir 'Update Project AGY.lnk') $updBat '' $TargetDir $icon 'Update Project AGY from GitHub'
     }
@@ -516,6 +538,10 @@ if (-not $Silent -and [Environment]::UserInteractive) {
     if (-not $NoShortcuts) {
         $scIn = Read-Host "Create Desktop & Start Menu shortcuts? [Y/n]"
         if ($scIn -match '^(n|no|н|нет)$') { $NoShortcuts = $true }
+    }
+    if (-not $NoAgyHubShortcut) {
+        $hubIn = Read-Host "Create AgyHub (Electron) shortcut on Desktop? [Y/n]"
+        if ($hubIn -match '^(n|no|н|нет)$') { $NoAgyHubShortcut = $true }
     }
     Write-Host ""
 }
@@ -692,6 +718,9 @@ sys.exit(1 if failed else 0)
     # Shortcuts
     if (-not $NoShortcuts) {
         Create-AppShortcuts $InstallDir $Edition ([bool]$Autostart)
+    }
+    if (-not $NoAgyHubShortcut) {
+        Create-AgyHubDesktopShortcut $InstallDir $Edition
     }
 
     Write-Host ""

@@ -45,6 +45,7 @@ $I18N = @{
         OptTts         = 'Download TTS Voice (Silero v5 / Piper)'
         OptMcp         = 'Register Antigravity MCP (52 tools)'
         OptShortcuts   = 'Desktop & Start Menu shortcuts'
+        OptHubShortcut = 'Create AgyHub Desktop shortcut (Electron)'
         OptAutostart   = 'Start automatically with Windows'
         BtnInstall     = 'Install Project AGY'
         BtnUninstall   = 'Uninstall'
@@ -77,6 +78,7 @@ $I18N = @{
         OptTts         = 'Скачать голос TTS (Silero v5 / Piper)'
         OptMcp         = 'Подключить MCP Antigravity (52 инструмента)'
         OptShortcuts   = 'Ярлыки на Рабочем столе и в Пуске'
+        OptHubShortcut = 'Создать ярлык AgyHub на рабочем столе (Electron)'
         OptAutostart   = 'Автозапуск вместе с Windows'
         BtnInstall     = 'Установить Project AGY'
         BtnUninstall   = 'Удалить'
@@ -92,8 +94,8 @@ $XAML = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Project AGY Setup"
-        Width="780" Height="760"
-        MinWidth="740" MinHeight="720"
+        Width="780" Height="784"
+        MinWidth="740" MinHeight="744"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanMinimize"
         Background="#050507"
@@ -222,6 +224,7 @@ $XAML = @'
           <CheckBox x:Name="ChkTts" IsChecked="True" Content="Download TTS Voice"/>
           <CheckBox x:Name="ChkMcp" IsChecked="True" Content="Register Antigravity MCP"/>
           <CheckBox x:Name="ChkShortcuts" IsChecked="True" Content="Desktop &amp; Start Menu shortcuts"/>
+          <CheckBox x:Name="ChkHubShortcut" IsChecked="True" Content="Create AgyHub Desktop shortcut (Electron)"/>
           <CheckBox x:Name="ChkAutostart" IsChecked="False" Content="Start with Windows"/>
         </StackPanel>
       </Border>
@@ -266,7 +269,7 @@ foreach ($name in @(
     'LblEdition', 'CardAgy', 'CardStorm', 'RbAgy', 'RbStorm', 'TxtAgyDesc', 'TxtStormDesc',
     'LblDir', 'TxtDir', 'BtnBrowse', 'LblModules', 'ChkModQt', 'ChkModDive', 'ChkModPhone',
     'ChkModConsole', 'ChkModScout', 'LblOptions', 'ChkTiny', 'ChkTts', 'ChkMcp', 'ChkShortcuts',
-    'ChkAutostart', 'TxtStatus', 'ProgBar', 'TxtLog', 'BtnUninstall', 'BtnLaunch', 'BtnInstall'
+    'ChkHubShortcut', 'ChkAutostart', 'TxtStatus', 'ProgBar', 'TxtLog', 'BtnUninstall', 'BtnLaunch', 'BtnInstall'
 )) {
     $ctrl[$name] = $win.FindName($name)
 }
@@ -341,6 +344,7 @@ function Apply-Language([string]$NewLang) {
     $ctrl['ChkTts'].Content = $d.OptTts
     $ctrl['ChkMcp'].Content = $d.OptMcp
     $ctrl['ChkShortcuts'].Content = $d.OptShortcuts
+    $ctrl['ChkHubShortcut'].Content = $d.OptHubShortcut
     $ctrl['ChkAutostart'].Content = $d.OptAutostart
     $ctrl['BtnInstall'].Content = $d.BtnInstall
     $ctrl['BtnUninstall'].Content = $d.BtnUninstall
@@ -415,6 +419,7 @@ function Start-InstallerProcess([bool]$IsUninstall) {
         }
         if (-not $ctrl['ChkMcp'].IsChecked) { $argList += '-NoMcp' }
         if (-not $ctrl['ChkShortcuts'].IsChecked) { $argList += '-NoShortcuts' }
+        if (-not $ctrl['ChkHubShortcut'].IsChecked) { $argList += '-NoAgyHubShortcut' }
         if ($ctrl['ChkAutostart'].IsChecked) { $argList += '-Autostart' }
     }
 
