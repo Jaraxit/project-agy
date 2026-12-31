@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, quote
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -2613,8 +2613,12 @@ class BridgeServer:
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         host = request.query_params.get("host", "").strip()
         base_url = self._base_url(host)
-        nonce = self.storage.create_apk_nonce(ttl_seconds=120.0)
-        download_url = f"{base_url}/api/apk?nonce={quote(nonce)}"
+        apk = await asyncio.to_thread(self._read_apk_metadata)
+        if apk.get("external"):
+            download_url = apk["downloadUrl"]
+        else:
+            nonce = self.storage.create_apk_nonce(ttl_seconds=120.0)
+            download_url = f"{base_url}/api/apk?nonce={quote(nonce)}"
         hosts = [ip["address"] for ip in _get_local_ips()]
         token_q = quote(self._pairing_token(), safe="")
         base_q = quote(base_url, safe="")
@@ -2640,7 +2644,7 @@ class BridgeServer:
             {
                 "baseUrl": base_url,
                 "downloadUrl": download_url,
-                "nonceTtlSeconds": 120,
+                "nonceTtlSeconds": 0 if apk.get("external") else 120,
                 "pairUri": pair_uri,
                 "legacyPairUri": legacy_pair_uri,
                 "webPhoneUrl": web_phone_url,
@@ -2654,7 +2658,10 @@ class BridgeServer:
         # Protected! Requires localhost, Bearer/query token, OR valid 120s QR nonce.
         if not self._is_authorized_request(request, allow_apk_nonce=True):
             return JSONResponse({"error": "Unauthorized: token or valid QR nonce required"}, status_code=401)
-        if not self.apk_path.exists():
+        info = await asyncio.to_thread(self._read_apk_metadata)
+        if info.get("external"):
+            return RedirectResponse(info["downloadUrl"], status_code=303, headers={"Referrer-Policy": "no-referrer"})
+        if not self.apk_path.is_file():
             return PlainTextResponse("AgyPhone.apk ещё не собран.", status_code=404)
         return FileResponse(
             str(self.apk_path),
@@ -2663,10 +2670,28 @@ class BridgeServer:
         )
 
     def _read_apk_metadata(self) -> dict[str, Any]:
-        if not self.apk_path.exists():
-            return {"ok": True, "available": False, "versionCode": 0, "versionName": "", "sizeBytes": 0, "sha256": "", "downloadUrl": "/api/apk"}
+        meta_file = self.apk_path.with_name("apk_meta.json")
+        published = None
+        if meta_file.is_file():
+            try:
+                m = json.loads(meta_file.read_text(encoding="utf-8-sig"))
+                version = str(m["versionName"])
+                digest = str(m["sha256"]).lower()
+                code, size = int(m["versionCode"]), int(m["sizeBytes"])
+                if (re.fullmatch(r"\d+(?:\.\d+){1,3}", version)
+                        and re.fullmatch(r"[a-f0-9]{64}", digest) and code > 0 and size > 0):
+                    published = {
+                        "ok": True, "available": True, "external": True,
+                        "versionCode": code, "versionName": version, "sizeBytes": size, "sha256": digest,
+                        "downloadUrl": f"https://github.com/Jaraxit/project-agy/releases/download/v{version}/AgyPhone.apk",
+                    }
+            except (OSError, KeyError, TypeError, ValueError):
+                LOG.warning("Invalid AgyPhone metadata")
+        if not self.apk_path.is_file():
+            return published or {"ok": True, "available": False, "versionCode": 0, "versionName": "",
+                                 "sizeBytes": 0, "sha256": "", "downloadUrl": "/api/apk"}
         st = self.apk_path.stat()
-        cache_key = (str(self.apk_path), st.st_mtime_ns, st.st_size)
+        cache_key = (str(self.apk_path), st.st_mtime_ns, st.st_size, published)
         cached = getattr(self, "_apk_meta_cache", None)
         if cached and cached[0] == cache_key:
             return cached[1]
@@ -2676,19 +2701,11 @@ class BridgeServer:
             for chunk in iter(lambda: f.read(1024 * 1024), b""):
                 h.update(chunk)
         sha256 = h.hexdigest()
-        version_code = 0
-        version_name = ""
-
-        meta_file = self.apk_path.parent / "apk_meta.json"
-        if meta_file.exists():
-            try:
-                m = json.loads(meta_file.read_text(encoding="utf-8-sig"))
-                meta_sha = str(m.get("sha256") or "").strip().lower()
-                if meta_sha and meta_sha == sha256:
-                    version_code = int(m.get("versionCode") or 0)
-                    version_name = str(m.get("versionName") or "")
-            except Exception as exc:
-                LOG.warning("Failed to parse apk_meta.json: %s", exc)
+        if published and (published["sha256"] != sha256 or published["sizeBytes"] != st.st_size):
+            self._apk_meta_cache = (cache_key, published)
+            return published
+        version_code = published["versionCode"] if published else 0
+        version_name = published["versionName"] if published else ""
 
         if version_code <= 0:
             gradle_file = PROJECT_ROOT / "android" / "app" / "build.gradle.kts"
@@ -4275,6 +4292,7 @@ class BridgeServer:
             log_level="warning",
             ws_max_size=25 * 1024 * 1024,
             lifespan="off",
+            timeout_graceful_shutdown=1,
         )
         self._uvicorn_server = uvicorn.Server(uv_cfg)
         self._uvicorn_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
@@ -4683,6 +4701,8 @@ class BridgeServer:
                 pass
         if self._uvicorn_server is not None:
             self._uvicorn_server.should_exit = True
+        if self._thread is threading.current_thread():
+            return  # The server loop must unwind before a caller can join it.
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
         if self._thread is not None and self._thread.is_alive():

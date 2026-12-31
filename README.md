@@ -53,15 +53,14 @@
 | Tool | Screen Control | Offline Voice | Mobile Calls / Bridge | Modularity | Cost & Quota Economy |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **Project AGY (`v2.4.7`)** | **Yes** (`AgyDive`) | **Yes** (`TinyASR` 38 MB) | **Yes** (`AgyPhone` APK) | **5 modules + 52 MCP** | **Free OSS · ultra-low Gemini quota** |
-| **OpenAI Skydive / Operator** | Yes | Cloud only | No | Closed monolith | **Pricey plan · US-only · 1 hr/week cap** |
 | **Siri / Alexa / Alice** | No | Cloud-heavy | Limited | Closed | Subscription / ecosystem lock-in |
 | **AutoHotkey / Power Automate** | Scripted only | No | No | Scripts | Free / enterprise license |
 | **AnyDesk / Remote Desktop** | Manual only | No | Screen stream only | Single tool | Free personal / paid commercial |
 | **Whisper Desktop** | No | Yes (heavy GPU/RAM) | No | STT only | Free OSS |
 
 > [!TIP]
-> **Why `AgyDive` instead of OpenAI Skydive?**
-> OpenAI Skydive is US-only, requires an expensive subscription, and enforces a strict **1 hour per week** cap. **`AgyDive` is extraordinarily quota-economical** on standard Gemini quotas across all regions. In **`v2.4.7`**, AgyDive completed all 20 Benchmark V2 tasks in three runs with default settings: **fastest `44.92 s`** (`2.50 s` faster than Skydive's `47.42 s`), **median `52.72 s`** (`-44.2%` vs `v2.4.6.1`'s `94.46 s`), `0` errors, `0` stalls. [See the stage timings](docs/agydive-benchmark-v2.json).
+> **How did AgyDive perform on Benchmark V2?**
+> AgyDive 2.4.7 completed all 20 tasks in each of three runs. Its best time was **44.92 s** and its median was **52.72 s**. The single SkyDive reference run took **47.42 s**. [See the stage timings](docs/agydive-benchmark-v2.json).
 
 ---
 
@@ -79,7 +78,9 @@ Automatically checks/installs Python `3.10–3.13` via `winget`, downloads the l
 
 ### Option B — Native Windows GUI Setup Wizard (Zero Python Required)
 
-Download or clone the repo and double-click **`Install Project AGY.bat`** (or run `.\install.ps1 -Gui`).
+Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7/Project-AGY-Windows-2.4.7.zip), extract it to a separate folder and double-click **`Install Project AGY.bat`**. The package includes both editions and the signed APK.
+
+**Already on 2.4.7?** Stop AGY, extract the refreshed ZIP separately and run the new installer against your existing folder. Select the same edition. Settings and models are preserved. Automatic updates skip matching versions.
 
 | English Setup Wizard | Русский мастер установки |
 | :---: | :---: |
@@ -173,7 +174,7 @@ Empirical 18-clip 16 kHz evaluation (`10 RU Piper`, `4 EN SAPI`, `2 noisy 12 dB`
 | **Benchmark v1** (30 tasks) | `AgyDive v2.4.0` | `30 / 30` | `303.52 s` | Baseline |
 | **Benchmark v1** (30 tasks) | `AgyDive v2.4.4` (`P12_clean`) | `30 / 30` | `153.31 s` | `-49.5%` faster than `v2.4.0` |
 | **Benchmark v1** (30 tasks) | `AgyDive v2.4.5.2` | `30 / 30` | `143.70 s` | `-52.6%` faster than `v2.4.0` |
-| **Benchmark v1** (30 tasks) | `OpenAI Skydive` (reference) | `30 / 30` | `93.50 s` | US-only, 1 hr/week cap |
+| **Benchmark v1** (30 tasks) | `OpenAI Skydive` (reference) | `30 / 30` | `93.50 s`  | Reference run |
 | **Benchmark v2** (20 GUI tasks) | `AgyDive v2.4.5.2` (baseline) | `20 / 20` | `81.74 s` | `28` steps, `0` errors |
 | **Benchmark v2** (20 GUI tasks) | **`AgyDive v2.4.6.1`** (previous release) | **`20 / 20`** | **`94.46 s`** | `28` steps, `1` stall, `avgLLM 3229 ms`, `0` errors |
 | **Benchmark v2** (20 GUI tasks) | **OpenAI Skydive** | 20 / 20 | **47.42 s** | One reference run |

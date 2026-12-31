@@ -5,6 +5,10 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
 
+set "PYEXE=%~dp0.venv\Scripts\python.exe"
+if exist "%PYEXE%" goto :agy_python_ready
+if exist "%~dp0.venv\" goto :agy_python_missing
+if exist "%~dp0.agy-venv" goto :agy_python_missing
 set "PYEXE="
 for %%V in (Python315 Python314 Python313 Python312) do (
     if not defined PYEXE if exist "%LOCALAPPDATA%\Programs\Python\%%V\python.exe" set "PYEXE=%LOCALAPPDATA%\Programs\Python\%%V\python.exe"
@@ -21,6 +25,8 @@ if not defined PYEXE (
         if not defined PYEXE set "PYEXE=%%I"
     )
 )
+:agy_python_ready
+
 if not defined PYEXE exit /b 1
 if not exist "%PYEXE%" exit /b 1
 
@@ -53,3 +59,7 @@ timeout /t !DELAY! /nobreak >nul
 set /a "DELAY=DELAY*2"
 if !DELAY! GTR 60 set /a "DELAY=60"
 goto :loop
+
+:agy_python_missing
+echo Project AGY virtual environment is missing or incomplete. Run Setup to repair it.
+exit /b 1

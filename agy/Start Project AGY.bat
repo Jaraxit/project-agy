@@ -5,6 +5,10 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
 
+set "PYEXE=%~dp0.venv\Scripts\python.exe"
+if exist "%PYEXE%" goto :found
+if exist "%~dp0.venv\" goto :agy_python_missing
+if exist "%~dp0.agy-venv" goto :agy_python_missing
 set "PYEXE="
 for %%V in (Python315 Python314 Python313 Python312) do (
     if exist "%LOCALAPPDATA%\Programs\Python\%%V\python.exe" (
@@ -31,3 +35,7 @@ if not "%RC%"=="0" (
     pause
 )
 exit /b %RC%
+
+:agy_python_missing
+echo Project AGY virtual environment is missing or incomplete. Run Setup to repair it.
+exit /b 1

@@ -9,6 +9,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 **Release Date:** 2026-12-31 · **AgyPhone:** `2.4.7` (`versionCode = 28`)
 
 ### English
+- Updated the 2.4.7 Windows package. Setup repairs existing installations in place, launches from the local Python environment and reports failed downloads. Uninstall asks for confirmation in the wizard and preserves user files. The same ZIP includes both editions and the signed AgyPhone APK.
 - AgyDive groups independent actions, expands visible tree paths with UI Automation and waits for short interface transitions before taking the next screenshot. Auto mode now recognizes numbered groups of tasks in English and Russian.
 - The default capture profile uses a 960-pixel long edge and five images per session. Low-spec mode keeps its smaller frames. Finite workflows can confirm completion with two local screen samples.
 - All three [Benchmark V2 runs](docs/agydive-benchmark-v2.json) completed 20/20. Median 52.72 s, best 44.92 s. The earlier preview recorded 44.27 s.
@@ -16,6 +17,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 - Increased chime stream lead-in/tail silence padding (`core/chimes.py`: `140/60 ms` → `220/300 ms`) so cold WASAPI and Bluetooth A2DP buffers never clip Nevada's startup/wake sound.
 
 ### Русский
+- Обновлён пакет 2.4.7 для Windows. Исправлены установка поверх прежней версии и выбор локального Python. Мастер предупреждает о сбоях загрузки и запрашивает подтверждение перед удалением. Пользовательские файлы сохраняются. В одном ZIP собраны обе редакции и подписанный APK AgyPhone.
 - AgyDive объединяет независимые действия, раскрывает видимые ветки дерева через UI Automation и даёт интерфейсу время переключиться перед следующим снимком. Режим Auto распознаёт группы заданий с указанным количеством на русском и английском языках.
 - Стандартный профиль использует кадры с длинной стороной 960 пикселей и пять изображений на сессию. Облегчённый режим сохраняет уменьшенные кадры. Для конечных задач агент может подтвердить завершение двумя локальными снимками.
 - Все три [прогона Benchmark V2](docs/agydive-benchmark-v2.json) завершились с 20/20. Медиана составила 52.72 с, лучший результат составил 44.92 с. Предварительная сборка показала 44.27 с.
@@ -581,7 +583,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 - **Gemini Web** adds Gemini chat to Antigravity through the optional Composer and Tailscale Bridge integration. The default appearance stays intact. The button now fits the Russian toolbar when the input is empty, and history labels and common bridge messages are available in English.
 - **AgyPhone** is signed with the same certificate as beta3. This build updates the version to `2.4.0beta4` (`versionCode = 26`) with no changes to phone features.
 
-**Gemini Web is off by default.** The AgyHub switch saves your preference. Installing or stopping the separate bridge is a manual step. If you use Gemini Web, prompts, synced conversation context and selected attachments can be sent to Google Gemini. [Setup guide](agy/integrations/gemini-web/README.md)
+**Gemini Web is off by default.** The AgyHub switch saves your preference. Installing or stopping the separate bridge is a manual step. If you use Gemini Web, prompts, synced conversation context and selected attachments can be sent to Google Gemini. [Setup guide](https://github.com/Jaraxit/project-agy/blob/v2.4.0/agy/integrations/gemini-web/README.md)
 
 ### Русский
 
@@ -591,7 +593,7 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 - **Gemini Web** добавляет чат Gemini в Antigravity через опциональную интеграцию Composer и Tailscale Bridge. Стандартное оформление сохраняется. Исправлено положение кнопки на русской панели при пустом поле ввода. Подписи истории и основные сообщения моста переведены на английский.
 - **AgyPhone** подписан тем же сертификатом, что и beta3. Версия обновлена до `2.4.0beta4` (`versionCode = 26`). Функции приложения на телефоне не изменились.
 
-**Gemini Web по умолчанию выключен.** Переключатель AgyHub сохраняет выбор. Мост устанавливается и останавливается отдельно. При работе с Gemini Web запросы, синхронизированный контекст разговора и выбранные вложения могут передаваться в Google Gemini. [Установка](agy/integrations/gemini-web/README.md)
+**Gemini Web по умолчанию выключен.** Переключатель AgyHub сохраняет выбор. Мост устанавливается и останавливается отдельно. При работе с Gemini Web запросы, синхронизированный контекст разговора и выбранные вложения могут передаваться в Google Gemini. [Установка](https://github.com/Jaraxit/project-agy/blob/v2.4.0/agy/integrations/gemini-web/README.md)
 
 ---
 

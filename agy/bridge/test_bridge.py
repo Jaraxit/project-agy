@@ -363,6 +363,32 @@ class TestBridgeIntegration(unittest.TestCase):
             except Exception:
                 return code, raw
 
+    def test_phone_download_fallback_and_repair(self):
+        import hashlib
+        apk = self.srv.apk_path
+        data = apk.read_bytes()
+        meta = {"versionName": "2.4.7", "versionCode": 28, "sizeBytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()}
+        apk.with_name("apk_meta.json").write_text(json.dumps(meta))
+        self.assertEqual(self.srv._read_apk_metadata()["versionCode"], 28)
+        apk.write_bytes(b"old")
+        url = "https://github.com/Jaraxit/project-agy/releases/download/v2.4.7/AgyPhone.apk"
+        self.assertEqual(self.srv._read_apk_metadata()["downloadUrl"], url)
+        apk.unlink()
+        code, qr = self._req("/api/qr", headers={"Authorization": f"Bearer {self.token}"})
+        self.assertEqual((code, qr["downloadUrl"], qr["nonceTtlSeconds"]), (200, url, 0))
+        apk.write_bytes(data)
+        self.assertEqual(self.srv._read_apk_metadata()["downloadUrl"], "/api/apk")
+
+    def test_bridge_restarts_on_same_port(self):
+        for _ in range(3):
+            self.srv.stop()
+            self.assertIsNone(self.srv._thread)
+            self.srv.start()
+            self.assertIsNone(self.srv._startup_error)
+            code, _ = self._req("/api/status", headers={"Authorization": f"Bearer {self.token}"})
+            self.assertEqual(code, 200)
+
     def test_auth_and_apk_nonce_protection(self):
         # Simulate non-local client to verify strict auth on /api/status and /api/apk
         with mock.patch("bridge.server._is_localhost", return_value=False):

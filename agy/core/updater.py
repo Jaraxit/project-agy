@@ -44,9 +44,9 @@ _MAX_ZIP_ENTRIES = 5000
 _MAX_ZIP_FILE_BYTES = 128 * 1024 * 1024
 _MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024
 
-PROTECTED_TOP_DIRS = {"data", "models", ".git", ".gradle", ".kotlin"}
+PROTECTED_TOP_DIRS = {"data", "models", ".venv", ".git", ".gradle", ".kotlin"}
 PROTECTED_REL_PARTS = {"node_modules", "__pycache__"}
-PROTECTED_FILE_NAMES = {"keystore.properties", "local.properties"}
+PROTECTED_FILE_NAMES = {"keystore.properties", "local.properties", ".agy-install.json", ".agy-venv"}
 PROTECTED_SUFFIXES = (".jks", ".keystore", ".log")
 
 
@@ -617,6 +617,29 @@ def _prune_old_backups(backup_root: Path, keep: int = 3) -> None:
         log.debug("Failed pruning old update backups in %s", backup_root, exc_info=True)
 
 
+def _refresh_install_manifest(root: Path, changed: list[tuple[Path, Path | None]]) -> None:
+    """Refresh only files replaced by this transaction. Legacy/manual installs have no marker."""
+    marker = root / ".agy-install.json"
+    if not marker.is_file():
+        return
+    doc = json.loads(marker.read_text(encoding="utf-8-sig"))
+    if (doc.get("schema") != 1 or doc.get("product") != "Jaraxit/project-agy"
+            or Path(doc.get("root", "")) != root):
+        raise ValueError("Setup manifest belongs to a different directory")
+    records = {row["path"].replace("/", "\\").casefold(): row for row in doc["files"]}
+    for installed, _ in changed:
+        name = str(installed.relative_to(root)).replace("/", "\\")
+        records[name.casefold()] = {"path": name, "sha256": _file_sha256(installed)}
+    doc["files"] = list(records.values())
+    with tempfile.NamedTemporaryFile(dir=root, delete=False, mode="w", encoding="utf-8") as temp:
+        temp_path = Path(temp.name)
+        json.dump(doc, temp, ensure_ascii=False, indent=2)
+    try:
+        os.replace(temp_path, marker)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
 def apply_update(
     *,
     root_dir: str | Path,
@@ -771,6 +794,8 @@ def apply_update(
             return {"ok": False, "error": f"Архив обновления отклонён проверкой безопасности: {exc}", "method": "zip"}
 
         payload_root = _locate_payload_root(stage_dir)
+        if not (payload_root / "project_agy.py").is_file():
+            return {"ok": False, "error": "Missing Project AGY entry point", "method": "zip"}
         req_changed, req_path = _requirements_changed(root, payload_root, edition=edition)
         copied = 0
         backed_up = 0
@@ -811,6 +836,7 @@ def apply_update(
                         pass
                 replaced_records.append((dst, bak_path))
                 copied += 1
+            _refresh_install_manifest(root, replaced_records)
         except Exception as exc:
             rollback_errors: list[str] = []
             for dst_r, bak_r in reversed(replaced_records):

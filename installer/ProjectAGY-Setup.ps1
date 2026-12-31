@@ -23,6 +23,10 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 
 $I18N = @{
     en = @{
+        Removed        = 'Managed files removed. Your settings and models were kept.'
+        ConfirmRemove  = 'Remove installed Project AGY files from this folder? Settings, models, the Python environment and external integrations will be kept.'
+        WithWarnings   = 'Installed with warnings. Check the log for missing downloads.'
+        InvalidPath    = 'Choose a dedicated local folder.'
         Title          = "Project AGY Setup · v$AppVersion"
         Subtitle       = 'Modular Windows AI Ecosystem — Setup Wizard'
         EditionLbl     = 'EDITION'
@@ -51,6 +55,10 @@ $I18N = @{
         StatusFail     = 'Installation failed. See log below.'
     }
     ru = @{
+        Removed        = 'Файлы программы удалены. Настройки и модели сохранены.'
+        ConfirmRemove  = 'Удалить файлы программы из этой папки? Настройки, модели, среда Python и внешние интеграции сохранятся.'
+        WithWarnings   = 'Установлено с предупреждениями. Проверьте загрузки в журнале.'
+        InvalidPath    = 'Выберите отдельную локальную папку.'
         Title          = "Установка Project AGY · v$AppVersion"
         Subtitle       = 'Модульная ИИ-экосистема для Windows — мастер установки'
         EditionLbl     = 'РЕДАКЦИЯ'
@@ -352,8 +360,18 @@ function Append-Log([string]$Line) {
 
 function Start-InstallerProcess([bool]$IsUninstall) {
     if ($script:IsRunning) { return }
-    $script:IsRunning = $true
     $d = $I18N[$script:CurrentLang]
+    $targetDir = [Environment]::ExpandEnvironmentVariables($ctrl['TxtDir'].Text.Trim()).TrimEnd('\')
+    if ($targetDir -notmatch '^[A-Za-z]:[\\/].+' -or $targetDir -match '["\r\n]') {
+        $ctrl['TxtStatus'].Text = $d.InvalidPath
+        return
+    }
+    if ($IsUninstall) {
+        $question = $d.ConfirmRemove + [Environment]::NewLine + $targetDir
+        $choice = [Windows.MessageBox]::Show($win, $question, $d.BtnUninstall, 'YesNo', 'Warning', 'No')
+        if ($choice -ne 'Yes') { return }
+    }
+    $script:IsRunning = $true
     $ctrl['BtnInstall'].IsEnabled = $false
     $ctrl['BtnUninstall'].IsEnabled = $false
     $ctrl['BtnLaunch'].Visibility = [System.Windows.Visibility]::Collapsed
@@ -361,7 +379,6 @@ function Start-InstallerProcess([bool]$IsUninstall) {
     $ctrl['TxtStatus'].Text = $d.StatusWorking
     $ctrl['TxtLog'].Clear()
 
-    $targetDir = [Environment]::ExpandEnvironmentVariables($ctrl['TxtDir'].Text.Trim())
     $edition = if ([bool]$ctrl['RbStorm'].IsChecked) { 'agystorm' } else { 'agy' }
 
     $instScript = Join-Path $RepoRoot 'install.ps1'
@@ -376,6 +393,9 @@ function Start-InstallerProcess([bool]$IsUninstall) {
     if ($IsUninstall) {
         $argList += '-Uninstall'
     } else {
+        if (Test-Path -LiteralPath (Join-Path $RepoRoot 'agy\project_agy.py')) {
+            $argList += @('-SourceDir', ('"' + $RepoRoot + '"'))
+        }
         $mods = @()
         if ($ctrl['ChkModQt'].IsChecked)      { $mods += 'agyQuickTask' }
         if ($ctrl['ChkModDive'].IsChecked)    { $mods += 'agyDive' }
@@ -404,10 +424,10 @@ function Start-InstallerProcess([bool]$IsUninstall) {
     $script:LogOffset = 0
     $script:ActiveIsUninstall = $IsUninstall
 
-    $cmdLine = '/c powershell.exe ' + ($argList -join ' ') + ' > "' + $logFile + '" 2>&1'
+    $argList += @('-SetupLog', ('"' + $logFile + '"'))
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = 'cmd.exe'
-    $psi.Arguments = $cmdLine
+    $psi.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $psi.Arguments = $argList -join ' '
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
 
@@ -448,9 +468,9 @@ function Start-InstallerProcess([bool]$IsUninstall) {
             $ctrl['BtnInstall'].IsEnabled = $true
             $ctrl['BtnUninstall'].IsEnabled = $true
             $dd = $I18N[$script:CurrentLang]
-            if ($code -eq 0) {
+            if ($code -in @(0,2)) {
                 $ctrl['ProgBar'].Value = 100
-                $ctrl['TxtStatus'].Text = $dd.StatusDone
+                $ctrl['TxtStatus'].Text = if ($script:ActiveIsUninstall) { $dd.Removed } elseif ($code -eq 2) { $dd.WithWarnings } else { $dd.StatusDone }
                 if (-not $script:ActiveIsUninstall) {
                     $ctrl['BtnLaunch'].Visibility = [System.Windows.Visibility]::Visible
                     $ctrl['BtnLaunch'].IsEnabled = $true

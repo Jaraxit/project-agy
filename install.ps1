@@ -27,11 +27,13 @@ param(
     [switch]$Uninstall,
     [switch]$SkipVenv,
     [string]$SourceDir = '',
+    [string]$SetupLog = '',
     [string]$Version = 'latest',
     [string]$Repo = 'Jaraxit/project-agy'
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SetupLog) { Start-Transcript -LiteralPath $SetupLog -Append | Out-Null }
 $InstallerVersion = '2.4.7'
 $AllModules = @('agyQuickTask', 'agyDive', 'agyPhone', 'agyConsole', 'agyScout')
 
@@ -76,49 +78,180 @@ function Launch-GuiInstaller {
     exit $LASTEXITCODE
 }
 
-function Remove-Shortcuts {
-    $startMenuDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'Project AGY'
-    if (Test-Path $startMenuDir) {
-        Remove-Item $startMenuDir -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Ok "Removed Start Menu shortcuts"
+# Only files copied by Setup are owned by Setup. Never recursively delete an install directory.
+function Assert-NoRedirect([string]$Path) {
+    $part = [IO.Path]::GetFullPath($Path)
+    while ($part) {
+        $entry = Get-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        if ($entry -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing redirected path: $part"
+        }
+        $part = [IO.Path]::GetDirectoryName($part)
     }
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    foreach ($name in @('Project AGY.lnk', 'Project AGYstorm.lnk', 'AgyHub.lnk')) {
-        $p = Join-Path $desktop $name
-        if (Test-Path $p) {
-            Remove-Item $p -Force -ErrorAction SilentlyContinue
-            Write-Ok "Removed Desktop shortcut: $name"
+}
+
+function Get-InstallRoot([string]$Path) {
+    if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '[. ]([\\/]|$)') { throw 'Choose an absolute local installation path.' }
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($full.Length -le 3 -or $full.Substring(2) -match '[:*?]') {
+        throw 'Choose a dedicated subfolder for Project AGY.'
+    }
+    foreach ($special in @($env:USERPROFILE,$env:APPDATA,$env:LOCALAPPDATA,$env:ProgramFiles,
+            $env:SystemRoot,$env:TEMP,[Environment]::GetFolderPath('Desktop'),
+            [Environment]::GetFolderPath('MyDocuments'),[Environment]::GetFolderPath('UserProfile'))) {
+        if ($special -and ($special -eq $full -or $special.StartsWith($full + '\', [StringComparison]::OrdinalIgnoreCase))) {
+            throw "Not a dedicated installation directory: $full"
         }
     }
-    $startup = [Environment]::GetFolderPath('Startup')
-    foreach ($name in @('Project AGY.lnk', 'Project AGYstorm.lnk')) {
-        $p = Join-Path $startup $name
-        if (Test-Path $p) {
-            Remove-Item $p -Force -ErrorAction SilentlyContinue
-            Write-Ok "Removed Startup shortcut: $name"
+    Assert-NoRedirect $full
+    return $full
+}
+
+function Get-ManagedPath([string]$Root, [string]$Name) {
+    $name = $Name.Replace('/', '\')
+    if (!$name -or $name -match '(^\\|[:*?]|(^|\\)\.{1,2}(\\|$)|[. ](\\|$))' -or
+        $name -match '^(data|models|\.venv|\.git|\.agy-install\.json)(\\|$)') {
+        throw "Invalid package path: $name"
+    }
+    $path = [IO.Path]::GetFullPath([IO.Path]::Combine($Root, $name))
+    if (!$path.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid package path.' }
+    Assert-NoRedirect $path
+    return $path
+}
+
+function Remove-OwnedShortcuts([string]$Root) {
+    $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Project AGY'
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($folder in @($menu,[Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Startup'))) {
+        if (!$folder) { continue }
+        foreach ($name in @('Project AGY','Project AGYstorm','AgyHub','Stop Project AGY','Stop Project AGYstorm','Update Project AGY')) {
+            $file = Join-Path $folder "$name.lnk"
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            $link = $shell.CreateShortcut($file)
+            if ($link.WorkingDirectory.TrimEnd('\') -eq $Root) {
+                Remove-Item -LiteralPath $file -Force
+            }
         }
     }
 }
 
 function Invoke-Uninstall {
-    Write-Step "Uninstalling Project AGY from '$InstallDir'..."
-    Remove-Shortcuts
-    if (-not (Test-Path $InstallDir)) {
-        Write-Ok "Install directory does not exist; nothing else to remove."
+    $marker = Join-Path $InstallDir '.agy-install.json'
+    Assert-NoRedirect $marker
+    if (!(Test-Path -LiteralPath $marker -PathType Leaf)) {
+        throw 'No Project AGY install manifest here. Run the new installer once to register a legacy installation.'
+    }
+    $manifest = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($manifest.product -cne 'Jaraxit/project-agy' -or $manifest.root -ne $InstallDir -or
+        $manifest.schema -ne 1 -or 'project_agy.py' -notin $manifest.files.path) {
+        throw 'Installation identity or location does not match.'
+    }
+    # Preflight the complete plan before changing anything.
+    $plan = foreach ($record in $manifest.files) {
+        $target = Get-ManagedPath $InstallDir $record.path
+        if ($record.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid install manifest.' }
+        if (Test-Path -LiteralPath $target -PathType Leaf) {
+            if ((Get-FileSha256 $target) -eq $record.sha256) {
+                $target
+            } else { Write-Warn "Keeping modified file $target" }
+        }
+    }
+    if (!$Silent -and (Read-Host "Remove managed files in '$InstallDir'? Settings, models and virtual environment will be kept [y/N]") -notmatch '^(y|yes|д|да)$') {
         return
     }
-    $removeDir = $Silent
-    if (-not $Silent) {
-        $ans = Read-Host "Delete install folder '$InstallDir' (includes data/ and models/)? [y/N]"
-        $removeDir = ($ans -match '^(y|yes|д|да)$')
+    $dirs = @{}
+    foreach ($target in $plan) {
+        Remove-Item -LiteralPath $target -Force
+        $dir = [IO.Path]::GetDirectoryName($target)
+        while ($dir -and $dir -ne $InstallDir) {
+            $dirs[$dir] = $true
+            $dir = [IO.Path]::GetDirectoryName($dir)
+        }
     }
-    if ($removeDir) {
-        Remove-Item $InstallDir -Recurse -Force
-        Write-Ok "Removed '$InstallDir'"
-    } else {
-        Write-Warn "Kept '$InstallDir' (shortcuts removed)."
+    foreach ($dir in ($dirs.Keys | Sort-Object Length -Descending)) {
+        try { [IO.Directory]::Delete($dir, $false) } catch [IO.IOException] { } # Nonempty or in use.
+    }
+    if ($manifest.shortcuts) { Remove-OwnedShortcuts $InstallDir }
+    Remove-Item -LiteralPath $marker -Force
+    Write-Ok 'Removed managed application files. Kept user data, models, virtual environment and external integrations.'
+}
+
+function Copy-ManagedFile([string]$Source, [string]$Relative) {
+    $target = Get-ManagedPath $InstallDir $Relative
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    Copy-Item -LiteralPath $Source -Destination $target -Force
+    $script:OwnedFiles[$Relative] = @{path=$Relative; sha256=(Get-FileSha256 $target)}
+}
+
+function Copy-TreePreservingUserData([string]$SrcDir, [string]$Prefix = '') {
+    foreach ($item in (Get-ChildItem -LiteralPath $SrcDir -Force)) {
+        if ($item.Name -in @('data','models','.venv','.git','__pycache__','node_modules','.agy-install.json','.agy-venv','AgyPhone.apk')) { continue }
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Invalid source entry: $($item.Name)" }
+        $rel = $Prefix + $item.Name
+        if ($item.PSIsContainer) {
+            Copy-TreePreservingUserData $item.FullName ($rel + '\')
+        } else {
+            Copy-ManagedFile $item.FullName $rel
+        }
     }
 }
+
+function Save-InstallManifest {
+    $dest = Join-Path $InstallDir '.agy-install.json'
+    Assert-NoRedirect $dest
+    $owned = [ordered]@{
+        schema=1; product='Jaraxit/project-agy'; root=$InstallDir
+        shortcuts=(!$NoShortcuts); files=@($script:OwnedFiles.Values | Sort-Object path)
+    }
+    $temp = Join-Path $InstallDir ([IO.Path]::GetRandomFileName())
+    [IO.File]::WriteAllText($temp, ($owned | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $temp -Destination $dest -Force
+}
+
+function Get-FileSha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Assert-FileDigest([string]$File, [string]$Expected) {
+    $hex = $Expected -replace '^sha256:', ''
+    if ($hex -notmatch '^[0-9a-f]{64}$' -or (Get-FileSha256 $File) -ne $hex) {
+        throw "SHA-256 mismatch or missing digest: $([IO.Path]::GetFileName($File))"
+    }
+}
+
+function Install-PhoneApk([string]$Source) {
+    $metaPath = Join-Path $Source 'apk_meta.json'
+    if (!(Test-Path -LiteralPath $metaPath -PathType Leaf)) { Write-Warn 'No AgyPhone metadata in this version.'; return }
+    $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($meta.versionName -notmatch '^\d+(\.\d+){1,3}$') { throw 'Invalid AgyPhone version.' }
+    $bundled = Join-Path $Source 'AgyPhone.apk'
+    $existing = Join-Path $InstallDir 'AgyPhone.apk'
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) {
+        Assert-FileDigest $bundled $meta.sha256
+        Copy-ManagedFile $bundled 'AgyPhone.apk'
+    } elseif ((Test-Path -LiteralPath $existing -PathType Leaf) -and (Get-FileSha256 $existing) -eq $meta.sha256) {
+        Write-Ok 'AgyPhone APK already matches this release.'
+    } else {
+        $url = "https://github.com/$Repo/releases/download/v$($meta.versionName)/AgyPhone.apk"
+        $download = Join-Path $tmpWork 'AgyPhone.apk'
+        try {
+            Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $download -TimeoutSec 90
+        } catch {
+            Write-Warn "AgyPhone download failed. Get the signed APK from $url"
+            $script:Warnings = $true
+            return
+        }
+        Assert-FileDigest $download $meta.sha256
+        Copy-ManagedFile $download 'AgyPhone.apk'
+    }
+}
+
+
 
 function Find-Python3 {
     $candidates = @(
@@ -211,47 +344,36 @@ function Resolve-ModuleSet([string]$Spec) {
     return $result
 }
 
-function Copy-TreePreservingUserData([string]$SrcDir, [string]$DstDir) {
-    $protectedTop = @('data', 'models', '.venv', '.git', '__pycache__')
-    if (-not (Test-Path $DstDir)) {
-        New-Item -ItemType Directory -Force -Path $DstDir | Out-Null
-    }
-    $items = Get-ChildItem -Path $SrcDir -Force
-    foreach ($item in $items) {
-        if ($protectedTop -contains $item.Name.ToLower()) { continue }
-        $target = Join-Path $DstDir $item.Name
-        if ($item.PSIsContainer) {
-            Copy-Item -Path $item.FullName -Destination $target -Recurse -Force
-        } else {
-            Copy-Item -Path $item.FullName -Destination $target -Force
-        }
-    }
-}
-
 function Download-ReleasePayload([string]$TmpRoot) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $headers = @{ 'User-Agent' = "ProjectAGY-Installer/$InstallerVersion" }
-    $zipUrl = "https://github.com/$Repo/archive/refs/heads/main.zip"
-    if ($Version -and $Version.ToLower() -ne 'main') {
-        try {
-            $apiUrl = if ($Version.ToLower() -eq 'latest') {
-                "https://api.github.com/repos/$Repo/releases/latest"
-            } else {
-                "https://api.github.com/repos/$Repo/releases/tags/$Version"
-            }
-            Write-Step "Fetching release metadata ($apiUrl)..."
-            $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 20
-            if ($rel -and $rel.zipball_url) {
-                $zipUrl = $rel.zipball_url
-                Write-Ok "Selected release: $($rel.tag_name)"
-            }
-        } catch {
-            Write-Warn "Could not query GitHub releases API ($($_.Exception.Message)); falling back to main branch archive."
-        }
-    }
     $zipPath = Join-Path $TmpRoot 'project-agy.zip'
+    $asset = $null
+    if ($Version -eq 'main') {
+        $zipUrl = "https://github.com/$Repo/archive/refs/heads/main.zip"
+    } else {
+        $selector = if ($Version -eq 'latest') { 'latest' } else { 'tags/' + [Uri]::EscapeDataString($Version) }
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/$selector" -Headers $headers -TimeoutSec 20
+        if (!$rel.tag_name -or ($Version -ne 'latest' -and $rel.tag_name -cne $Version)) {
+            throw "Could not resolve requested release '$Version'."
+        }
+        $script:SelectedTag = $rel.tag_name
+        $expected = "Project-AGY-Windows-$($rel.tag_name.TrimStart('v')).zip"
+        $asset = $rel.assets | Where-Object { $_.name -eq $expected } | Select-Object -First 1
+        if ($asset) {
+            $zipUrl = $asset.browser_download_url
+        } else {
+            Write-Warn 'No packaged Windows ZIP. Using the source archive for this exact tag without a release digest.'
+            $zipUrl = $rel.zipball_url
+        }
+        Write-Ok "Selected release: $($rel.tag_name)"
+    }
     Write-Step "Downloading package..."
     Invoke-WebRequest -Uri $zipUrl -Headers $headers -OutFile $zipPath -UseBasicParsing
+    if ($asset) {
+        Assert-FileDigest $zipPath $asset.digest
+        Write-Ok 'Windows archive SHA-256 verified'
+    }
     $extractDir = Join-Path $TmpRoot 'extracted'
     Write-Step "Extracting archive..."
     Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
@@ -268,7 +390,9 @@ function Install-AgyConsolePlugin([string]$RepoRoot) {
     }
     $dst = Join-Path $env:USERPROFILE '.gemini\config\plugins\pulse-console'
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
-    Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force
+    foreach ($item in (Get-ChildItem -LiteralPath $src -Force)) {
+        Copy-Item -LiteralPath $item.FullName -Destination $dst -Recurse -Force
+    }
     Write-Ok "Installed AgyConsole plugin to $dst"
 }
 
@@ -295,8 +419,7 @@ function Register-McpServer([string]$TargetDir) {
                 $parsed.PSObject.Properties | ForEach-Object { $rootObj[$_.Name] = $_.Value }
             }
         } catch {
-            Write-Warn "Existing mcp_config.json could not be parsed; backed up to .bak and recreating."
-            $rootObj = @{}
+            throw "Existing mcp_config.json is invalid. Original left untouched. Retry with -NoMcp."
         }
     }
     $servers = @{}
@@ -365,6 +488,7 @@ if ($Gui) {
     Launch-GuiInstaller
 }
 
+$InstallDir = Get-InstallRoot $InstallDir
 if ($Uninstall) {
     Invoke-Uninstall
     exit 0
@@ -396,6 +520,11 @@ if (-not $Silent -and [Environment]::UserInteractive) {
     Write-Host ""
 }
 
+$InstallDir = Get-InstallRoot $InstallDir
+if ($Repo -notmatch '^[\w.-]+/[\w.-]+$') { throw 'Invalid GitHub repository.' }
+$script:OwnedFiles = @{}
+$script:Warnings = $false
+$script:SelectedTag = $null
 $moduleMap = Resolve-ModuleSet $Modules
 $tmpWork = Join-Path $env:TEMP ("project_agy_install_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $tmpWork | Out-Null
@@ -407,8 +536,8 @@ try {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($SourceDir)) {
-        if (-not (Test-Path $SourceDir)) { throw "SourceDir not found: $SourceDir" }
-        $payloadRoot = (Resolve-Path $SourceDir).Path
+        if (-not (Test-Path -LiteralPath $SourceDir)) { throw "SourceDir not found: $SourceDir" }
+        $payloadRoot = (Resolve-Path -LiteralPath $SourceDir).Path
         Write-Step "Using local source directory: $payloadRoot"
     } else {
         $payloadRoot = Download-ReleasePayload $tmpWork
@@ -422,21 +551,44 @@ try {
         throw "Could not locate project_agy.py inside $payloadRoot"
     }
 
-    Write-Step "Copying Project AGY files to '$InstallDir' (preserving data/ and models/)..."
-    Copy-TreePreservingUserData $agySrc $InstallDir
-    Write-Ok "Core files installed"
-
-    # Also copy standalone GUI installer & launchers for convenient future repair/reinstall
+    $versionFile = Join-Path $agySrc 'core\__init__.py'
+    $match = [regex]::Match([IO.File]::ReadAllText($versionFile), '(?m)^__version__\s*=\s*["'']([^"'']+)')
+    $payloadVersion = $match.Groups[1].Value
+    if (!$payloadVersion -or ($SelectedTag -and $SelectedTag.TrimStart('v') -ne $payloadVersion)) {
+        throw 'Package version does not match the requested release.'
+    }
+    if ($InstallDir -eq $payloadRoot -or $InstallDir -eq $agySrc -or $InstallDir.StartsWith($agySrc + '\',[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Choose an installation folder outside the package.'
+    }
+    if ((Test-Path -LiteralPath $InstallDir) -and !(Test-Path -LiteralPath (Join-Path $InstallDir 'project_agy.py')) -and
+        (Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -First 1)) {
+        throw 'Use an empty folder or an existing Project AGY installation.'
+    }
+    if ($moduleMap['agyPhone'] -and (Test-Path -LiteralPath (Join-Path $agySrc 'AgyPhone.apk'))) {
+        $apkMeta = Get-Content -LiteralPath (Join-Path $agySrc 'apk_meta.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert-FileDigest (Join-Path $agySrc 'AgyPhone.apk') $apkMeta.sha256
+    }
+    foreach ($sub in @('data','data\config.json','models','.venv','.venv\Scripts\python.exe','.agy-install.json','.agy-venv','AgyPhone.apk')) {
+        Assert-NoRedirect (Join-Path $InstallDir $sub)
+    }
+    [void][IO.Directory]::CreateDirectory($InstallDir)
+    Write-Step "Copying Project AGY $payloadVersion to '$InstallDir' (preserving data/ and models/)..."
+    Copy-TreePreservingUserData $agySrc
     $instSrc = Join-Path $payloadRoot 'installer'
-    if (Test-Path $instSrc) {
-        Copy-Item -Path $instSrc -Destination (Join-Path $InstallDir 'installer') -Recurse -Force
-    }
-    foreach ($helper in @('install.ps1', 'Install Project AGY.bat')) {
+    if (Test-Path -LiteralPath $instSrc) { Copy-TreePreservingUserData $instSrc 'installer\' }
+    foreach ($helper in @('install.ps1','Install Project AGY.bat')) {
         $hp = Join-Path $payloadRoot $helper
-        if (Test-Path $hp) {
-            Copy-Item -Path $hp -Destination (Join-Path $InstallDir $helper) -Force
-        }
+        if (Test-Path -LiteralPath $hp) { Copy-ManagedFile $hp $helper }
     }
+    if ($moduleMap['agyPhone']) { Install-PhoneApk $agySrc }
+    Assert-FileDigest (Join-Path $InstallDir 'core\__init__.py') (Get-FileSha256 $versionFile)
+    if (!$SkipVenv) {
+        $venvFlag = Join-Path $tmpWork '.agy-venv'
+        [IO.File]::WriteAllText($venvFlag, 'Use local Python')
+        Copy-ManagedFile $venvFlag '.agy-venv'
+    }
+    Save-InstallManifest
+    Write-Ok "Core files installed"
 
     # Bootstrap clean data/config.json ONLY if missing (never overwrite user settings!)
     $dataDir = Join-Path $InstallDir 'data'
@@ -500,13 +652,29 @@ try {
         $wantList = $wantList | Select-Object -Unique
         if ($wantList.Count -gt 0) {
             Write-Step ("Downloading speech models: " + ($wantList -join ', ') + "...")
-            $pyIds = ($wantList | ForEach-Object { "'$_'" }) -join ','
-            $dlScript = "import sys; sys.path.insert(0, r'$InstallDir'); from core.models_downloader import ModelDownloader, MODEL_CATALOG; dl = ModelDownloader(r'$InstallDir\models'); ids = [$pyIds]; [print('  ->', m) or dl._run_download(m, MODEL_CATALOG[m]) for m in ids if m in MODEL_CATALOG]"
-            & $venvPy -c $dlScript
+            $dlScript = @'
+import sys
+sys.path.insert(0, sys.argv[1])
+from core.models_downloader import MODEL_CATALOG, ModelDownloader
+from pathlib import Path
+dl = ModelDownloader(Path(sys.argv[1]) / 'models')
+failed = []
+for mid in sys.argv[2:]:
+    print('  ->', mid, flush=True)
+    if mid in MODEL_CATALOG:
+        dl._run_download(mid, MODEL_CATALOG[mid])
+    item = next((v for v in dl.status()['items'] if v['id'] == mid), {})
+    if not item.get('installed') or item.get('state') != 'done':
+        failed.append(mid)
+        print('  Failed:', mid, item.get('error', 'Unknown model'))
+sys.exit(1 if failed else 0)
+'@
+            & $venvPy -c $dlScript $InstallDir @wantList
             if ($LASTEXITCODE -eq 0) {
                 Write-Ok "Speech models ready"
             } else {
-                Write-Warn "Some speech models could not be downloaded now; you can install them anytime in AgyHub -> Settings."
+                $script:Warnings = $true
+                Write-Warn "Retry the failed speech models in AgyHub Settings."
             }
         }
     }
@@ -527,16 +695,21 @@ try {
     }
 
     Write-Host ""
-    Write-Ok "Project AGY v$InstallerVersion ($Edition) installed successfully!"
+    if ($script:Warnings) {
+        Write-Warn "Project AGY v$payloadVersion ($Edition) installed with warnings. See the failed downloads above."
+    } else {
+        Write-Ok "Project AGY v$payloadVersion ($Edition) installed successfully!"
+    }
     Write-Host "  Folder:  $InstallDir" -ForegroundColor Gray
     Write-Host "  AgyHub:  http://127.0.0.1:8765/" -ForegroundColor Gray
     Write-Host "  Update:  $InstallDir\Update Project AGY.bat" -ForegroundColor Gray
     Write-Host ""
+    if ($script:Warnings) { exit 2 }
 } catch {
     Write-Err $_.Exception.Message
     exit 1
 } finally {
     if (Test-Path $tmpWork) {
-        Remove-Item $tmpWork -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmpWork -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

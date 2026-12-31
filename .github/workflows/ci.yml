@@ -33,6 +33,9 @@ jobs:
         run: |
           $env:PYTHONPATH = "agy"
           python -m unittest agydive.agent.test_agent nevada.test_nevada
+      - name: Test Windows setup, repair, launchers and uninstall
+        shell: pwsh
+        run: python installer/test_setup.py -v
       - name: Validate PowerShell installers
         shell: pwsh
         run: |

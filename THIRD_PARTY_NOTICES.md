@@ -5,7 +5,7 @@ Project AGY incorporates or downloads the following open-source software and mod
 ## TinyASR & TinyLID
 - **Source:** https://github.com/dkaraush/tinyasr
 - **Models:** https://huggingface.co/TelegramMessenger/TinyASR (`models/en-ru-uk.tzf.gz`, `models/tinylid.bin.gz`)
-- **License:** Apache License 2.0 (see `LICENSE` in the upstream repository).
+- **License:** [Apache License 2.0](licenses/TinyASR-Apache-2.0.txt), copied from the [upstream LICENSE](https://github.com/dkaraush/tinyasr/blob/main/LICENSE).
 - **Training Data Attribution:** TinyASR models were trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, CC BY 3.0).
 - **Bundled Binary:** `agy/voice/bin/tinyasr.dll` (built from `dkaraush/tinyasr` with `--release --features c-api`, unmodified source).
 
