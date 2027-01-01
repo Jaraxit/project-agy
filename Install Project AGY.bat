@@ -1,5 +1,5 @@
 @echo off
-title Project AGY Setup v2.4.7
+title Project AGY Setup v2.4.7.1
 cd /d "%~dp0"
 if exist "installer\ProjectAGY-Setup.ps1" (
     powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "%~dp0installer\ProjectAGY-Setup.ps1" %*

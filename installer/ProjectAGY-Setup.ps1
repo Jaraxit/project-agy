@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Project AGY / AGYstorm v2.4.7 - Native Windows WPF Setup Wizard.
+    Project AGY / AGYstorm v2.4.7.1 - Native Windows WPF Setup Wizard.
 .DESCRIPTION
     Zero-Python-prerequisite GUI installer in Project AGY's obsidian/red (or violet AGYstorm) palette.
     Runs install.ps1 asynchronously with live progress and scrolling log output.
@@ -14,7 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AppVersion = '2.4.7'
+$AppVersion = '2.4.7.1'
 $ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 $RepoRoot = Split-Path -Parent $ScriptRoot
 $DisplayDefaultDir = if ($InstallDir) { $InstallDir } elseif ($PreviewScreenshot) { '%LOCALAPPDATA%\Project AGY' } else { Join-Path $env:LOCALAPPDATA 'Project AGY' }
@@ -147,7 +147,7 @@ $XAML = @'
         <StackPanel Orientation="Horizontal">
           <TextBlock x:Name="TxtTitle" Text="Project AGY Setup" FontSize="20" FontWeight="Bold" Foreground="#FFFFFF"/>
           <Border Background="#1B1921" BorderBrush="#35313E" BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="10,2,0,2" VerticalAlignment="Center">
-            <TextBlock x:Name="TxtVerBadge" Text="v2.4.7" FontSize="11" FontWeight="SemiBold" FontFamily="Consolas" Foreground="#C4BFCB"/>
+            <TextBlock x:Name="TxtVerBadge" Text="v2.4.7.1" FontSize="11" FontWeight="SemiBold" FontFamily="Consolas" Foreground="#C4BFCB"/>
           </Border>
         </StackPanel>
         <TextBlock x:Name="TxtSubtitle" Text="Modular Windows AI Ecosystem" FontSize="12" Foreground="#9D9696" Margin="0,2,0,0"/>
@@ -240,7 +240,7 @@ $XAML = @'
         </Grid.RowDefinitions>
         <TextBlock x:Name="TxtStatus" Grid.Row="0" Text="Ready." Foreground="#D6D3D8" FontSize="12" Margin="0,0,0,6"/>
         <ProgressBar x:Name="ProgBar" Grid.Row="1" Height="7" Minimum="0" Maximum="100" Value="0" Background="#1C1A23" Foreground="#E61C1D" BorderThickness="0" Margin="0,0,0,8"/>
-        <TextBox x:Name="TxtLog" Grid.Row="2" MinHeight="74" IsReadOnly="True" VerticalScrollBarVisibility="Auto" Background="#070709" Foreground="#9EE6B6" BorderBrush="#24222A" BorderThickness="1" FontFamily="Consolas" FontSize="11" TextWrapping="Wrap" Padding="8" Text="Project AGY Setup v2.4.7 initialized.&#x0a;Select edition and modules, then click Install."/>
+        <TextBox x:Name="TxtLog" Grid.Row="2" MinHeight="74" IsReadOnly="True" VerticalScrollBarVisibility="Auto" Background="#070709" Foreground="#9EE6B6" BorderBrush="#24222A" BorderThickness="1" FontFamily="Consolas" FontSize="11" TextWrapping="Wrap" Padding="8" Text="Project AGY Setup v2.4.7.1 initialized.&#x0a;Select edition and modules, then click Install."/>
       </Grid>
     </Border>
 

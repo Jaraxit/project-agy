@@ -8,7 +8,7 @@
 
 **[English](README.md) | Русский**
 
-[![Version](https://img.shields.io/badge/version-v2.4.7-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.4.7.1-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
 [![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](docs/INSTALL.md)
@@ -78,7 +78,7 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 
 ### Способ B — Нативный графический мастер установки Windows (без Python)
 
-Скачайте [ZIP для Windows](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7/Project-AGY-Windows-2.4.7.zip), распакуйте в отдельную папку и запустите **`Install Project AGY.bat`**. Обе редакции и подписанный APK входят в архив.
+Скачайте [ZIP для Windows](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.1/Project-AGY-Windows-2.4.7.1.zip), распакуйте в отдельную папку и запустите **`Install Project AGY.bat`**. Обе редакции и подписанный APK входят в архив.
 
 **Уже установлена 2.4.7?** Остановите AGY, распакуйте новый архив отдельно и запустите из него установку в прежнюю папку. Выберите ту же редакцию. Настройки и модели сохранятся. Автообновление пропускает одинаковые номера версий.
 
@@ -159,7 +159,7 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 
 | AgyDive (версия `v2.4.7` в HUD) | AgyConsole (версия `v2.4.7` в HUD) |
 | :---: | :---: |
-| ![Оверлей AgyDive v2.4.7](docs/assets/demo-agydive.png) | ![Матрица AgyConsole v2.4.7](docs/assets/demo-agyconsole.png) |
+| ![Оверлей AgyDive v2.4.7.1](docs/assets/demo-agydive.png) | ![Матрица AgyConsole v2.4.7.1](docs/assets/demo-agyconsole.png) |
 
 ### AgyScout (опциональный read-only монитор — выключен по умолчанию)
 
@@ -252,7 +252,7 @@ flowchart LR
 
 ```text
 project-agy/
-├── install.ps1                    # Консольный установщик в 1 строку (v2.4.7)
+├── install.ps1                    # Консольный установщик в 1 строку (v2.4.7.1)
 ├── Install Project AGY.bat        # 1-клик запуск WPF-мастера установки
 ├── installer/ProjectAGY-Setup.ps1 # Нативный Windows WPF-мастер (EN/RU)
 ├── agy/                           # Ядро Python (демон, мост, голос, agydive, nevada, mcp)
