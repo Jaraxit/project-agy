@@ -17,6 +17,8 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-jaraxit-project-agy-1183be98/badge.svg)](https://www.tensorblock.co/mcp/servers/github-jaraxit-project-agy-1183be98)
+
 ## Что Project AGY добавляет к Antigravity
 
 **Project AGY** связывает Antigravity CLI (`agy.exe`) с приложениями на компьютере и телефоном. Вы по-прежнему ставите задачу Antigravity и сами выбираете, какие инструменты дать агенту и как с ним общаться.
