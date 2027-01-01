@@ -1,5 +1,7 @@
 # Project AGY — Python Runtime (`v2.4.7.3`)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-jaraxit-project-agy-1183be98/badge.svg)](https://www.tensorblock.co/mcp/servers/github-jaraxit-project-agy-1183be98)
+
 Unified single-process Windows daemon combining **Nevada / AgyQuickTask** (offline TinyASR voice & silent commands), **AgyDive** (visual screen agent & 60 FPS Win32 overlay), **AgyPhone** bridge (HTTP/WS + Cloudflare Tunnel), **AgyScout** (optional read-only monitor — **OFF by default**), and the **52-tool MCP server**.
 
 ## Quick Install & Auto-Update
