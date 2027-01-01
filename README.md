@@ -13,7 +13,7 @@
 [![MCP Tools](https://img.shields.io/badge/MCP-52%20Tools-F59E0B?style=for-the-badge)](#modularity)
 [![CI](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml/badge.svg?style=for-the-badge)](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml)
 
-[What Project AGY adds to Antigravity](#what-project-agy-adds-to-antigravity) · [Quick Start](#quick-install) · [Modularity](#modularity) · [Auto-Update](#auto-update) · [Benchmarks](#benchmarks) · [For Engineers](#for-engineers--developers) · **[Русская версия](README.ru.md)**
+[What Project AGY adds to Antigravity](#what-project-agy-adds-to-antigravity) · [Compare modules](#compare-modules) · [Quick Start](#quick-install) · [Modularity](#modularity) · [Auto-Update](#auto-update) · [Benchmarks](#benchmarks) · [For Engineers](#for-engineers--developers) · **[Русская версия](README.ru.md)**
 
 </div>
 
@@ -119,6 +119,41 @@ Open **AgyHub → Modules** to choose what Antigravity can use. The default inst
 
 ---
 
+## Compare modules
+
+### AgyScout · Ongoing tasks
+
+Where should the work continue after you close the chat?
+
+| Assistant | Where it runs | Example |
+| --- | --- | --- |
+| **AgyScout** | On your Windows PC alongside Antigravity CLI | Track a GitHub issue across restarts. For a new long task, you can let Scout hand work to Antigravity after five minutes without keyboard or mouse input. |
+| [Grok Bot](https://grok.com/help/products-and-models/what-is-grok-bot) | Persistent cloud computer | Start a routine on a schedule or when an event arrives from GitHub, Slack or Gmail. The bot asks before risky steps. |
+| [OpenAI Dots](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) | A dedicated cloud computer, with optional access to your computer through the ChatGPT desktop app | Give your dot a project goal and let it work between conversations using connected apps and saved context. |
+
+AgyScout needs your PC running. If you want it to work while you step away, [idle delegation](agy/SCOUT.md) is a separate opt-in. Returning to the keyboard or mouse interrupts the run.
+
+### AgyPhone · Reaching Antigravity from your phone
+
+| Client | Connects to | What you can do away from your desk |
+| --- | --- | --- |
+| **AgyPhone** | Android → Project AGY on your PC | Ask the agent to call when a build finishes, reply from a notification or check your remaining quota. The APK is included with Project AGY. |
+| [Antigravity Remote Control](https://antigravity.google/docs/remote-control/?tab=mobile) | Android, iOS, iPadOS or browser → local Antigravity App and CLI sessions | Continue an existing session from another device using the same workspace and tools. |
+| [ZeroG](https://apps.apple.com/bb/app/zerog-remote-for-antigravity/id6763589468) | iPhone → Antigravity IDE | Chat, attach files, approve requests and optionally run terminal commands. Free download with a paid Pro upgrade. |
+
+If you just want to continue a CLI session on your phone, start with Google’s Remote Control. AgyPhone is useful when you want the agent to reach you, for example when it needs an answer to continue.
+
+### AgyDive · Desktop control
+
+| Agent | Where you start | Example |
+| --- | --- | --- |
+| **AgyDive** | Antigravity via Project AGY | After a code change, use the built-in `tester` mode to operate the running app and check the result on screen. |
+| [OpenAI Skydive](https://deploymentsafety.openai.com/gpt-6-1-terra/skydive) | ChatGPT | Describe a desktop task by voice or keyboard and let the agent operate the computer. |
+
+In our [20-task GUI benchmark](#benchmarks), both agents completed every task. AgyDive 2.4.7 finished in **44.92**, **52.72** and **54.73 seconds**. The single Skydive run took **47.42 seconds**, between AgyDive’s best time and its median. One reference run cannot establish which is typically faster.
+
+---
+
 ## Visual Tour
 
 ### AgyHub Control Panel (EN / RU)
@@ -148,10 +183,6 @@ Open **AgyHub → Modules** to choose what Antigravity can use. The default inst
 ---
 
 ## Benchmarks
-
-> [!TIP]
-> **How did AgyDive perform on Benchmark V2?**
-> AgyDive 2.4.7 completed all 20 tasks in each of three runs. Its best time was **44.92 s** and its median was **52.72 s**. The single SkyDive reference run took **47.42 s**. [See the stage timings](docs/agydive-benchmark-v2.json).
 
 ### 1. Speech Recognition (STT): TinyASR vs GigaAM v3 vs Whisper large-v3
 
