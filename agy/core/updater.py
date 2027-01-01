@@ -32,7 +32,7 @@ import zipfile
 
 log = logging.getLogger("project_agy.updater")
 
-APP_VERSION = "2.4.7.2"
+APP_VERSION = "2.4.7.3"
 DEFAULT_REPO = "Jaraxit/project-agy"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _WIN_RESERVED_NAMES = frozenset(

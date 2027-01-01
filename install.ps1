@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Project AGY / AGYstorm v2.4.7.2 - Official Windows Console Installer.
+    Project AGY / AGYstorm v2.4.7.3 - Official Windows Console Installer.
 .DESCRIPTION
     One-line install:
         irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
@@ -35,7 +35,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($SetupLog) { Start-Transcript -LiteralPath $SetupLog -Append | Out-Null }
-$InstallerVersion = '2.4.7.2'
+$InstallerVersion = '2.4.7.3'
 $AllModules = @('agyQuickTask', 'agyDive', 'agyPhone', 'agyConsole', 'agyScout')
 
 function Write-Step([string]$Text) {

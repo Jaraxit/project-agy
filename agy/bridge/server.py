@@ -371,7 +371,7 @@ class _ClientConn:
 class BridgeServer:
     """In-process Project AGY Bridge Server (HTTP + WS + Control Center)."""
 
-    VERSION = "2.4.7.2"
+    VERSION = "2.4.7.3"
 
     def __init__(
         self,

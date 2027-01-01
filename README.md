@@ -8,7 +8,7 @@
 
 **English | [Русский](README.ru.md)**
 
-[![Version](https://img.shields.io/badge/version-v2.4.7.2-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.4.7.3-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
 [![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](docs/INSTALL.md)
@@ -78,7 +78,7 @@ Automatically checks/installs Python `3.10–3.13` via `winget`, downloads the l
 
 ### Option B — Native Windows GUI Setup Wizard (Zero Python Required)
 
-Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.2/Project-AGY-Windows-2.4.7.2.zip), extract it to a separate folder and double-click **`Install Project AGY.bat`**. The package includes both editions and the signed APK.
+Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.3/Project-AGY-Windows-2.4.7.3.zip), extract it to a separate folder and double-click **`Install Project AGY.bat`**. The package includes both editions and the signed APK.
 
 **Already on 2.4.7?** Stop AGY, extract the refreshed ZIP separately and run the new installer against your existing folder. Select the same edition. Settings and models are preserved. Automatic updates skip matching versions.
 
@@ -159,7 +159,7 @@ Everything in Project AGY is designed to be turned on, turned off, or swapped in
 
 | AgyDive (`v2.4.7` HUD Badge) | AgyConsole (`v2.4.7` HUD Badge) |
 | :---: | :---: |
-| ![AgyDive Overlay v2.4.7.2](docs/assets/demo-agydive.png) | ![AgyConsole Matrix v2.4.7.2](docs/assets/demo-agyconsole.png) |
+| ![AgyDive Overlay v2.4.7.3](docs/assets/demo-agydive.png) | ![AgyConsole Matrix v2.4.7.3](docs/assets/demo-agyconsole.png) |
 
 ### AgyScout (Optional Read-Only Monitor — OFF by Default)
 
@@ -252,7 +252,7 @@ flowchart LR
 
 ```text
 project-agy/
-├── install.ps1                    # 1-line PowerShell console installer (v2.4.7.2)
+├── install.ps1                    # 1-line PowerShell console installer (v2.4.7.3)
 ├── Install Project AGY.bat        # 1-click launcher for WPF GUI Setup Wizard
 ├── installer/ProjectAGY-Setup.ps1 # Native Windows WPF Setup Wizard (EN/RU)
 ├── agy/                           # Core Python runtime (daemon, bridge, voice, agydive, nevada, mcp)

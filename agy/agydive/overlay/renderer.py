@@ -14,7 +14,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 try:
     from core import __version__ as _AGY_VERSION
 except Exception:
-    _AGY_VERSION = "2.4.7.2"
+    _AGY_VERSION = "2.4.7.3"
 
 from .theme import (
     ACTION_COLORS,

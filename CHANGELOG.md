@@ -4,6 +4,28 @@ Complete version history of **Project AGY**, **Project AGYstorm**, and **AgyPhon
 
 ---
 
+## [2.4.7.3] - 2027-01-01
+
+**Release Date:** 2027-01-01 · **AgyPhone:** `2.4.7` (`versionCode = 28`, unchanged)
+
+### English
+- **AgyScout:** stop now cancels linked pending and running delegations, prevents delayed dispatch after cancellation, and treats incomplete CLI exits as failures. Persistent running jobs are marked interrupted on restart; completion results are claimed once to avoid duplicate processing.
+- **AgyDive:** the clipboard fallback of `READ_PAGE` refuses unsupported formats instead of overwriting images, file lists or formatted text. UI Automation remains the preferred path; ordinary Unicode text is restored.
+- **Updater:** Git checkouts with the runtime in the `agy/` subdirectory use the Git fast-forward path and clean-tree validation; source ZIP fallback includes the known installer/repair helpers.
+- **Wake and voice:** TinyASR remains the default. Recognition failures fall back to available GigaAM and then ready unbiased Whisper outside Gaming Mode; a successful no-match does not trigger a second engine. Whisper's standalone confirmation no longer accepts unrelated words merely sharing a prefix. CoreAudio GUID fields use explicit Windows-width types.
+- **AgyPhone bridge:** offline HTTP polling no longer emits unanswerable call placeholders or consumes queued calls; the actual WebSocket ring is replayed on reconnect. Clearing history removes all old queued chat messages while keeping queued calls. The signed Android APK is unchanged.
+- **Tests:** added Scout, updater, offline call/history and wake fallback regressions to CI. The private Electron package version uses valid SemVer build metadata; the displayed AGY version is 2.4.7.3.
+
+### Русский
+- **AgyScout:** остановка отменяет связанные ожидающие и запущенные делегирования, не допускает позднего запуска после отмены и считает ненулевой код завершения CLI ошибкой. Прерванные перезапуском поручения не запускаются автоматически повторно; результаты обрабатываются один раз.
+- **AgyDive:** резервный путь `READ_PAGE` больше не перезаписывает буфер при наличии изображений, файлов или форматированного текста. UI Automation остаётся основным путём; обычный Unicode-текст восстанавливается.
+- **Автообновление:** репозиторий с рантаймом в `agy/` обновляется через Git с проверкой чистоты рабочей копии. При обновлении из ZIP исходников копируются необходимые файлы восстановления и установки.
+- **Голос:** TinyASR остаётся движком по умолчанию. При сбое используется доступный GigaAM, затем готовый Whisper вне игрового режима; обычное отсутствие wake-слова не вызывает повторное распознавание. Проверка Whisper больше не принимает посторонние слова только по совпадающему префиксу.
+- **AgyPhone:** HTTP-поллинг не показывает фиктивные звонки и не удаляет их из очереди: вызов поступает через WebSocket после подключения. Очистка истории удаляет старые сообщения из очереди, но не ожидающие звонки. Подписанный APK не изменён.
+- **Тесты:** в CI добавлены регрессионные проверки Scout, автообновления, офлайн-звонков, очистки истории и резервного распознавания.
+
+---
+
 ## [2.4.7] - 2026-12-31
 
 **Release Date:** 2026-12-31 · **AgyPhone:** `2.4.7` (`versionCode = 28`)

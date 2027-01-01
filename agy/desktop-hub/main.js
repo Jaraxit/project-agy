@@ -25,7 +25,7 @@ function readAppVersion() {
       if (m && m[1]) return m[1];
     }
   } catch {}
-  return "2.4.7.2";
+  return "2.4.7.3";
 }
 const APP_VERSION = readAppVersion();
 
