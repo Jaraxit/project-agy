@@ -209,7 +209,17 @@ def _pick_release_asset(release: dict[str, Any], edition: str = "agy") -> dict[s
 
 
 def _is_git_repo(root_dir: Path) -> bool:
-    return (root_dir / ".git").exists() and shutil.which("git") is not None
+    # The runtime lives at <checkout>/agy, while Git metadata normally lives
+    # one level higher. Do not treat arbitrary installations inside unrelated
+    # parent repositories as AGY checkouts.
+    if shutil.which("git") is None:
+        return False
+    if (root_dir / ".git").exists():
+        return True
+    return (root_dir.name.casefold() == "agy"
+            and (root_dir / "project_agy.py").is_file()
+            and (root_dir.parent / ".git").exists()
+            and (root_dir.parent / "installer" / "ProjectAGY-Setup.ps1").is_file())
 
 
 def _is_protected_rel(rel_path: Path) -> bool:
@@ -420,6 +430,24 @@ def _locate_payload_root(extracted_dir: Path) -> Path:
     if len(entries) == 1 and entries[0].is_dir():
         return entries[0]
     return extracted_dir
+
+
+def _iter_update_files(payload_root: Path):
+    """Include release-root repair helpers omitted by source ZIP layouts."""
+    runtime_paths = set()
+    for src in payload_root.rglob("*"):
+        if src.is_file():
+            rel = src.relative_to(payload_root)
+            runtime_paths.add(str(rel).casefold())
+            yield src, rel
+    if payload_root.name.casefold() == "agy":
+        # The Windows release ZIP already embeds these under agy/. GitHub's
+        # source zipball does not. Copy only explicitly supported helpers.
+        for rel in (Path("install.ps1"), Path("installer/ProjectAGY-Setup.ps1"),
+                    Path("Install Project AGY.bat")):
+            src = payload_root.parent / rel
+            if str(rel).casefold() not in runtime_paths and src.is_file():
+                yield src, rel
 
 
 def _locate_console_payload(extracted_dir: Path) -> Path | None:
@@ -802,10 +830,7 @@ def apply_update(
         replaced_records: list[tuple[Path, Path | None]] = []
         created_dirs: list[Path] = []
         try:
-            for src in payload_root.rglob("*"):
-                if not src.is_file():
-                    continue
-                rel = src.relative_to(payload_root)
+            for src, rel in _iter_update_files(payload_root):
                 if _is_protected_rel(rel):
                     continue
                 dst = (root / rel).resolve()

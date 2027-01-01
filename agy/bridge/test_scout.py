@@ -187,6 +187,108 @@ class ScoutTest(unittest.IsolatedAsyncioTestCase):
             factory.return_value.stop.assert_called_once()
             bridge.agydive.cancel.assert_called_once_with("scout_idle_interrupted")
 
+    async def test_stop_cancels_linked_running_and_pending_delegations(self):
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+        async def delegate(*args):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+        s = self.make(delegate_fn=delegate)
+        self.cfg["idleDelegationEnabled"] = True
+        await s.submit("/task parent")
+        key = next(iter(s.tasks))
+        with patch("bridge.scout.desktop_idle", return_value=True):
+            running = await s.propose_delegation("run", "run", task_id=key, idle_task=s.tasks[key])
+            await asyncio.wait_for(started.wait(), 2)
+            pending = await s.propose_delegation("next", "next", task_id=key)
+            unrelated = await s.propose_delegation("other", "other")
+            await s.submit("/stop " + key)
+        self.assertTrue(stopped.is_set())
+        self.assertEqual(running["status"], "cancelled")
+        self.assertEqual(pending["status"], "cancelled")
+        self.assertEqual(unrelated["status"], "pending")
+        self.assertFalse((await s.approve_delegation(pending["id"]))["ok"])
+        self.assertFalse(self.make().tasks)
+
+    async def test_stop_during_approval_prevents_late_dispatch(self):
+        delegate = AsyncMock(return_value="unexpected")
+        s = self.make(delegate_fn=delegate)
+        await s.submit("/task parent")
+        key = next(iter(s.tasks))
+        rec = await s.propose_delegation("work", "work", task_id=key)
+        publishing = asyncio.Event()
+        release = asyncio.Event()
+        original = s.publish
+        async def hold_once(status):
+            if not publishing.is_set():
+                publishing.set()
+                await release.wait()
+            await original(status)
+        s.publish = hold_once
+        approval = asyncio.create_task(s.approve_delegation(rec["id"]))
+        await asyncio.wait_for(publishing.wait(), 2)
+        await s.submit("/stop " + key)
+        release.set()
+        self.assertFalse((await approval)["ok"])
+        delegate.assert_not_awaited()
+
+    async def test_finished_task_does_not_dispatch_stale_proposal(self):
+        delegate = AsyncMock(return_value="unexpected")
+        s = self.make(delegate_fn=delegate)
+        self.cfg["idleDelegationEnabled"] = True
+        await s.submit("/task parent")
+        key = next(iter(s.tasks))
+        s.think = AsyncMock(return_value={"done": True, "message": "done",
+                                         "delegateProposal": {"prompt": "not needed"}})
+        with patch("bridge.scout.desktop_idle", return_value=True):
+            await s.step(key, "task", {})
+        self.assertFalse(s.delegations)
+        delegate.assert_not_awaited()
+
+    async def test_delegation_result_delivered_once_and_restart_recovers(self):
+        s = self.make()
+        result = {"id": "abc", "resultDelivered": False, "lastResultPayload": {"ok": True}}
+        s.step = AsyncMock()
+        await asyncio.gather(s._deliver_delegation_result(result), s._deliver_delegation_result(result))
+        s.step.assert_awaited_once()
+        self.assertTrue(result["resultDelivered"])
+        s.delegations.append({"id": "stale", "status": "running"})
+        s.save()
+        reopened = self.make()
+        self.assertEqual(reopened.delegations[-1]["status"], "error")
+        self.assertIn("restart", reopened.delegations[-1]["result"])
+        self.assertEqual(self.make().delegations[-1]["status"], "error")
+
+    async def test_delegation_nonzero_exit_with_partial_output_is_error(self):
+        from bridge.server import BridgeServer
+        bridge = Mock(config={}, broadcast_all=AsyncMock())
+        bridge.scout._find_delegation.return_value = {"decidedBy": "user"}
+        job = Mock(wait=AsyncMock(return_value=AgyResult("partial output", "", [], 1)))
+        with patch("bridge.server.run_agy_prompt", return_value=job):
+            with self.assertRaisesRegex(RuntimeError, "exited with code 1"):
+                await BridgeServer._scout_delegate_to_antigravity(bridge, "test", "id", "title")
+
+    async def test_manual_delegation_cancellation_aborts_process(self):
+        from bridge.server import BridgeServer
+        bridge = Mock(config={}, broadcast_all=AsyncMock())
+        bridge.scout._find_delegation.return_value = {"decidedBy": "user"}
+        running = asyncio.get_running_loop().create_future()
+        started = asyncio.Event()
+        async def wait():
+            started.set()
+            return await running
+        job = Mock(task=running, wait=wait, abort=Mock(side_effect=running.cancel))
+        with patch("bridge.server.run_agy_prompt", return_value=job):
+            runner = asyncio.create_task(BridgeServer._scout_delegate_to_antigravity(bridge, "test", "id", "title"))
+            await asyncio.wait_for(started.wait(), 2)
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+            job.abort.assert_called_once()
+            self.assertTrue(running.done())
+
     async def test_delegation_requires_explicit_approval(self):
         ran = []
         async def _delegate(prompt, did, title):

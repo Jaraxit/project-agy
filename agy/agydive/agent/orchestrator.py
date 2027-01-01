@@ -40,6 +40,7 @@ from ..engine import (
     type_text as engine_type_text,
     window_action as engine_window_action,
 )
+from ..engine.input_ctl import clipboard_begin_plain_text_read as engine_clipboard_begin
 from ..overlay import OverlayConfig, OverlayController, OverlayMode
 
 from .acp_client import AgyAcpClient, BackendTurnResult, VisionBackend, sanitize_log_text
@@ -3573,12 +3574,13 @@ class AgyDiveApp:
                     return "READ_PAGE err (password field focused)"
             except Exception:
                 pass
-        prev_clip = ""
-        try:
-            prev_clip = engine_clipboard_get()
-        except Exception:
-            prev_clip = ""
+        if self._abort_event.is_set():
+            return "READ_PAGE err (aborted)"
         sentinel = "__AGYDIVE_PAGE_SENTINEL__"
+        try:
+            prev_clip = engine_clipboard_begin(sentinel)
+        except Exception as exc:
+            return f"READ_PAGE err (clipboard preserved; {sanitize_log_text(str(exc), 100)})"
         margin_x = int(frame.orig_left) + max(8, min(18, frame.orig_width // 120))
         margin_y = int(frame.orig_top) + max(150, min(260, frame.orig_height // 4))
         copied = ""
@@ -3589,10 +3591,8 @@ class AgyDiveApp:
                     if attempt > 0:
                         if self._abort_event.wait(0.35):
                             return "READ_PAGE err (aborted)"
-                    try:
+                    if attempt > 0:
                         engine_clipboard_set(sentinel)
-                    except Exception:
-                        pass
                     self.input.hotkey("esc")
                     if self._abort_event.wait(0.025):
                         return "READ_PAGE err (aborted)"
@@ -3626,12 +3626,12 @@ class AgyDiveApp:
             return f"READ_PAGE err ({sanitize_log_text(str(exc), 80)})"
         finally:
             try:
-                if prev_clip:
+                if prev_clip is not None:
                     engine_clipboard_set(prev_clip)
                 else:
                     engine_clipboard_clear()
-            except Exception:
-                pass
+            except Exception as exc:
+                return f"READ_PAGE err (clipboard restore failed: {sanitize_log_text(str(exc), 80)})"
         if not copied:
             return "READ_PAGE err (empty clipboard — page may block copy or focus was not in document)"
         return self._format_page_excerpt(copied, query)

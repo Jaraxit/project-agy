@@ -1800,7 +1800,7 @@ class TestUiaContext(unittest.TestCase):
         page = {"ok": True, "text": "heading " * 25 + "release date in May"}
         app.uia = SimpleNamespace(enabled=True, page_text=lambda: page, stop=lambda: None)
         try:
-            with patch("agydive.agent.orchestrator.engine_clipboard_get") as clipboard:
+            with patch("agydive.agent.orchestrator.engine_clipboard_begin") as clipboard:
                 self.assertIn("release date in May", app._read_active_page_excerpt("date", FakeFrame()))
                 page["isPassword"] = True
                 self.assertIn("password field", app._read_active_page_excerpt("date", FakeFrame()))
@@ -1811,6 +1811,35 @@ class TestUiaContext(unittest.TestCase):
             self.assertEqual((clicks, keys), ([], []))
         finally:
             app.stop()
+
+    def test_read_page_skips_non_text_or_unavailable_clipboard(self) -> None:
+        app, _, _, _, clicks, keys = TestOrchestratorMockE2E()._make_app([["DONE"]])
+        app.uia = None
+        try:
+            with patch("agydive.agent.orchestrator.engine_clipboard_begin", side_effect=ValueError("unsupported format")), \
+                    patch("agydive.agent.orchestrator.engine_clipboard_set") as write, \
+                    patch("agydive.agent.orchestrator.engine_clipboard_clear") as clear:
+                self.assertIn("clipboard preserved", app._read_active_page_excerpt("date", FakeFrame()))
+                write.assert_not_called()
+                clear.assert_not_called()
+                self.assertEqual((clicks, keys), ([], []))
+        finally:
+            app.stop()
+
+    def test_clipboard_begin_refuses_image_and_rich_text(self) -> None:
+        from agydive.engine import input_ctl
+        from unittest.mock import Mock
+        import win32con
+        for formats in ([win32con.CF_BITMAP], [win32con.CF_UNICODETEXT, 0xC001]):
+            with self.subTest(formats=formats):
+                api = Mock()
+                api.EnumClipboardFormats.side_effect = [*formats, 0]
+                with patch.object(input_ctl, "win32clipboard", api):
+                    with self.assertRaisesRegex(ValueError, "cannot safely restore"):
+                        input_ctl.clipboard_begin_plain_text_read("sentinel")
+                api.EmptyClipboard.assert_not_called()
+                api.SetClipboardData.assert_not_called()
+                api.CloseClipboard.assert_called_once()
 
     def test_read_page_excerpt_uses_duration_ms_and_restores_clipboard(self) -> None:
         from unittest import mock
@@ -1834,7 +1863,12 @@ class TestUiaContext(unittest.TestCase):
         app.input.click = _fake_click  # type: ignore[method-assign]
         app.input.hotkey = _fake_hotkey  # type: ignore[method-assign]
         try:
+            def begin(sentinel):
+                previous = clip_box["val"]
+                clip_box["val"] = sentinel
+                return previous
             with (
+                mock.patch("agydive.agent.orchestrator.engine_clipboard_begin", side_effect=begin),
                 mock.patch("agydive.agent.orchestrator.engine_clipboard_get", side_effect=lambda: clip_box["val"]),
                 mock.patch("agydive.agent.orchestrator.engine_clipboard_set", side_effect=lambda v: clip_box.__setitem__("val", v)),
                 mock.patch("agydive.agent.orchestrator.engine_clipboard_clear", side_effect=lambda: clip_box.__setitem__("val", "")),

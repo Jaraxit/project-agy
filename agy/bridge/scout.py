@@ -241,6 +241,7 @@ class AgyScout:
         self.connectors = ConnectorStore(data_dir / "scout_connectors.json")
         self.memory = memory_store if memory_store is not None else SharedMemoryStore(data_dir / "shared_memory.json")
         self._delegate_tasks: set[asyncio.Task] = set()
+        self._delivering_delegations: set[str] = set()
         self._step_lock = asyncio.Lock()
         self._save_lock = threading.Lock()
         self.wake = asyncio.Event()
@@ -258,7 +259,17 @@ class AgyScout:
         self.next_conn_scan = 0
         self.next_screen_scan = 0
         self.revision = 0
+        # A previous process cannot still own these in-memory jobs. Never retry
+        # an interrupted mutating delegation automatically.
+        recovered = False
+        for rec in self.delegations:
+            if rec.get("status") == "running":
+                rec.update(status="error", result="Interrupted by restart; check partial results before retrying.",
+                           updatedAt=int(time.time() * 1000))
+                recovered = True
         self._sync_history_actions()
+        if recovered:
+            self.save()
 
     def _sync_history_actions(self):
         """Attach inline action metadata to legacy proposal messages saved before inline chat actions."""
@@ -614,8 +625,10 @@ class AgyScout:
             due.append((when, key))
         return sorted(due)
 
-    async def propose_delegation(self, title: str, prompt: str, *, reason: str = "", source: str = "scout", idle_task=None) -> dict | None:
+    async def propose_delegation(self, title: str, prompt: str, *, reason: str = "", source: str = "scout", idle_task=None, task_id: str | None = None) -> dict | None:
         """Only new, opted-in long tasks qualify for idle dispatch."""
+        if task_id is not None and task_id not in self.tasks:
+            return None
         clean_prompt = str(prompt or "").strip()[:1800]
         if not clean_prompt:
             return None
@@ -624,7 +637,8 @@ class AgyScout:
         en = self.config()["lang"] == "en"
 
         for d in self.delegations:
-            if d.get("status") == "pending" and d.get("prompt") == clean_prompt:
+            if (d.get("status") == "pending" and d.get("prompt") == clean_prompt
+                    and d.get("taskId") == task_id):
                 return d
         if self.pending_delegation_count() >= MAX_PENDING_DELEGATIONS:
             await self.record_log(
@@ -649,6 +663,8 @@ class AgyScout:
             "decidedBy": "",
             "result": "",
         }
+        if task_id is not None:
+            rec["taskId"] = task_id
         self.delegations.append(rec)
         if len(self.delegations) > MAX_DELEGATIONS_HISTORY:
             pending = [d for d in self.delegations if d.get("status") in ("pending", "running")]
@@ -705,6 +721,9 @@ class AgyScout:
         if self.delegate_fn is None:
             return {"ok": False, "error": "Antigravity delegation handler unavailable"}
 
+        if rec.get("taskId") and rec["taskId"] not in self.tasks:
+            return {"ok": False, "error": "Parent task no longer active"}
+        approval_rev = self.revision
         rec["status"] = "running"
         rec["decidedBy"] = str(approved_by or "user")
         rec["updatedAt"] = int(time.time() * 1000)
@@ -719,6 +738,15 @@ class AgyScout:
             persist=False,
         )
         await self.publish(self.status())
+
+        # /stop may have run while publication yielded to the event loop.
+        if (rec.get("status") != "running" or approval_rev != self.revision
+                or not self.config().get("enabled", True)):
+            if rec.get("status") == "running":
+                rec.update(status="cancelled", result="Cancelled", updatedAt=int(time.time() * 1000))
+                self.save()
+                await self._update_action_messages("delegation", rec["id"], "cancelled")
+            return {"ok": False, "error": "Delegation cancelled"}
 
         async def _exec() -> None:
             t0 = time.monotonic()
@@ -739,6 +767,8 @@ class AgyScout:
                 ok = False
                 res_text = f"{type(exc).__name__}: {exc}"
             elapsed_ms = int((time.monotonic() - t0) * 1000)
+            if rec.get("status") == "cancelled":
+                return
             rec["status"] = "done" if ok else "error"
             rec["updatedAt"] = int(time.time() * 1000)
             rec["result"] = self._safe_text(res_text, 600)
@@ -762,16 +792,50 @@ class AgyScout:
             )
             await self.publish(self.status())
             # Route Antigravity's response back to AgyScout so Scout decides what to do next
-            payload = rec.get("lastResultPayload")
-            await self.step(rec["id"], "delegation_result", payload)
-            rec["resultDelivered"] = True
-            rec.pop("lastResultPayload", None)
-            await self._save_async()
+            await self._deliver_delegation_result(rec)
 
         task = asyncio.create_task(_exec(), name=f"scout-delegate-{rec['id']}")
         self._delegate_tasks.add(task)
         task.add_done_callback(self._delegate_tasks.discard)
         return {"ok": True, "status": "running", "delegation": dict(rec)}
+
+    async def _deliver_delegation_result(self, rec: dict) -> None:
+        # The background worker and the delegation coroutine may both notice
+        # a persisted result. Claim it synchronously before either awaits.
+        did = rec["id"]
+        payload = rec.get("lastResultPayload")
+        if (did in self._delivering_delegations or rec.get("resultDelivered") is not False
+                or not isinstance(payload, dict)):
+            return
+        self._delivering_delegations.add(did)
+        try:
+            await self.step(did, "delegation_result", payload)
+            rec["resultDelivered"] = True
+            rec.pop("lastResultPayload", None)
+            await self._save_async()
+        finally:
+            self._delivering_delegations.discard(did)
+            self.wake.set()
+
+    async def _cancel_task_delegations(self, task_id: str) -> None:
+        affected = [d for d in self.delegations
+                    if d.get("taskId") == task_id and d.get("status") in ("pending", "running")]
+        ids = {d["id"] for d in affected}
+        if not ids:
+            return
+        # Mark before cancelling: even an approval awaiting publication must
+        # not start after the user's stop request.
+        for rec in affected:
+            rec.update(status="cancelled", result="Cancelled", updatedAt=int(time.time() * 1000))
+        self.save()
+        jobs = [job for job in self._delegate_tasks
+                if job.get_name() in {f"scout-delegate-{did}" for did in ids}]
+        for job in jobs:
+            job.cancel()
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+        for rec in affected:
+            await self._update_action_messages("delegation", rec["id"], "cancelled")
 
     def _find_topic(self, topic_id: str) -> dict | None:
         tid = str(topic_id or "").strip().lower()
@@ -993,6 +1057,7 @@ class AgyScout:
             if self.tasks.pop(tail, None):
                 if self.current == tail:
                     self.interrupt()
+                await self._cancel_task_delegations(tail)
                 reply = f"Stopped {tail}." if en else f"Задание {tail} остановлено."
                 await self.record_log("task", f"Stopped task {tail}", target=tail, status="info")
             else:
@@ -1664,13 +1729,15 @@ class AgyScout:
 
         # Check optional permission-gated delegation proposal
         prop = (answer or {}).get("delegateProposal")
-        if isinstance(prop, dict) and str(prop.get("prompt") or "").strip():
+        if (isinstance(prop, dict) and str(prop.get("prompt") or "").strip()
+                and (eff_mode != "task" or self.tasks.get(key) is task)):
             await self.propose_delegation(
                 str(prop.get("title") or ""),
                 str(prop.get("prompt") or ""),
                 reason=str(prop.get("reason") or ""),
                 source="scout",
                 idle_task=task if eff_mode == "task" else None,
+                task_id=key if eff_mode == "task" else None,
             )
 
         # Check optional opt-in topic subscription proposal (max 1, scan mode only, strict cooldown)
@@ -1794,14 +1861,13 @@ class AgyScout:
                 now = time.time()
                 due = self._due_tasks(now)
                 undelivered = next(
-                    (d for d in self.delegations if d.get("resultDelivered") is False and isinstance(d.get("lastResultPayload"), dict)),
+                    (d for d in self.delegations if d.get("resultDelivered") is False
+                     and d.get("id") not in self._delivering_delegations
+                     and isinstance(d.get("lastResultPayload"), dict)),
                     None,
                 )
                 if undelivered is not None:
-                    await self.step(undelivered["id"], "delegation_result", undelivered["lastResultPayload"])
-                    undelivered["resultDelivered"] = True
-                    undelivered.pop("lastResultPayload", None)
-                    await self._save_async()
+                    await self._deliver_delegation_result(undelivered)
                 elif self.queue:
                     await self.step("chat", "chat", self.queue[0])
                 elif due and due[0][0] <= now:

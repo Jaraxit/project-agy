@@ -690,13 +690,17 @@ class BridgeServer:
                         await asyncio.gather(job.task, return_exceptions=True)
                         raise RuntimeError("Idle task interrupted. Check partial results before retrying.")
                     await asyncio.wait([job.task], timeout=0.1)
-            result = await job.wait()
-            if result.exit_code and not (result.text or "").strip():
-                raise RuntimeError(f"agy exited with code {result.exit_code}")
+            result = await asyncio.shield(job.wait())
+            if result.exit_code:
+                raise RuntimeError(f"agy exited with code {result.exit_code}: {(result.text or '').strip()[:240]}")
             return (result.text or "").strip() or "(empty response)"
         except asyncio.CancelledError:
-            if guard and job is not None:
+            if job is not None:
                 job.abort()
+                await asyncio.gather(job.task, return_exceptions=True)
+            if guard and self.agydive and self.agydive.is_busy():
+                # Idle delegation started only when AgyDive was not busy.
+                self.agydive.cancel("scout_idle_interrupted")
             raise
         finally:
             if guard:

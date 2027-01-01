@@ -962,6 +962,40 @@ def clipboard_get() -> str:
         win32clipboard.CloseClipboard()
 
 
+def clipboard_begin_plain_text_read(sentinel: str) -> str | None:
+    """Atomically guard READ_PAGE's temporary clipboard use.
+
+    Only plain Unicode text (and Windows' text-format aliases) can be safely
+    restored by our text helpers. Refuse images, HTML, files, custom formats,
+    and unreadable clipboards before any mutation. None means truly empty.
+    """
+    _open_clipboard_retry()
+    try:
+        formats = set()
+        fmt = 0
+        while True:
+            fmt = win32clipboard.EnumClipboardFormats(fmt)
+            if not fmt:
+                break
+            formats.add(fmt)
+        plain = {win32con.CF_UNICODETEXT, win32con.CF_TEXT, win32con.CF_OEMTEXT, win32con.CF_LOCALE}
+        if formats - plain or (formats and win32con.CF_UNICODETEXT not in formats):
+            raise ValueError("clipboard contains formats READ_PAGE cannot safely restore")
+        original = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT) if formats else None
+        if original is not None and not isinstance(original, str):
+            raise ValueError("clipboard text unavailable")
+        win32clipboard.EmptyClipboard()
+        try:
+            win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, sentinel)
+        except Exception:
+            if original is not None:
+                win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, original)
+            raise
+        return original
+    finally:
+        win32clipboard.CloseClipboard()
+
+
 def clipboard_set(text: str) -> None:
     """Write Unicode text to the Windows clipboard."""
     _open_clipboard_retry()
