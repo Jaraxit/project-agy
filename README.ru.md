@@ -8,7 +8,7 @@
 
 **[English](README.md) | Русский**
 
-[![Version](https://img.shields.io/badge/version-v2.4.7.1-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.4.7.2-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
 [![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](docs/INSTALL.md)
@@ -24,7 +24,7 @@
 ---
 
 > [!IMPORTANT]
-> **Приватность (`AgyScout`):** **`AgyScout` выключен по умолчанию** (`agyScout: false`), не отмечен в установщике и **полностью отключается** одним переключателем. **Периодические скриншоты экрана также выключены по умолчанию** (`scoutScreenshotsEnabled: false`) и отключаются независимо. Даже при ручном включении `AgyScout` работает строго в режиме **read-only** и не вносит изменений без явного подтверждения `Approve`.
+> **Приватность (`AgyScout`):** **`AgyScout` выключен по умолчанию** (`agyScout: false`), не отмечен в установщике и **полностью отключается** одним переключателем. **Периодические скриншоты экрана также выключены по умолчанию** (`scoutScreenshotsEnabled: false`) и отключаются независимо. По умолчанию передача задач требует подтверждения. В [настройках простоя](agy/SCOUT.md) можно заранее разрешить запуск Antigravity для новых долгих задач после пяти минут без ввода. Клавиатура и мышь прерывают выполнение.
 
 ---
 
@@ -78,7 +78,7 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 
 ### Способ B — Нативный графический мастер установки Windows (без Python)
 
-Скачайте [ZIP для Windows](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.1/Project-AGY-Windows-2.4.7.1.zip), распакуйте в отдельную папку и запустите **`Install Project AGY.bat`**. Обе редакции и подписанный APK входят в архив.
+Скачайте [ZIP для Windows](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.2/Project-AGY-Windows-2.4.7.2.zip), распакуйте в отдельную папку и запустите **`Install Project AGY.bat`**. Обе редакции и подписанный APK входят в архив.
 
 **Уже установлена 2.4.7?** Остановите AGY, распакуйте новый архив отдельно и запустите из него установку в прежнюю папку. Выберите ту же редакцию. Настройки и модели сохранятся. Автообновление пропускает одинаковые номера версий.
 
@@ -136,7 +136,7 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
    - `AgyDive` — визуальный агент рабочего стола, оверлей 60 FPS и тихий режим `tester`.
    - `AgyPhone` — приложение-компаньон Android (`2.4.7`), звонки, ответы из уведомлений и просмотр лимитов.
    - `AgyConsole` — боковая матрица Antigravity (диффы, мысли, доска Swarm, прогресс-бары фоновых задач).
-   - `AgyScout` — **опциональный и выключенный по умолчанию** (`agyScout: false`, `scoutScreenshotsEnabled: false`). Строго read-only фоновый монитор с явными подтверждениями `Approve / Decline`.
+   - `AgyScout` — **опциональный и выключенный по умолчанию** (`agyScout: false`, `scoutScreenshotsEnabled: false`). Фоновое наблюдение с возможностью передачи задач.
 2. **52 отдельно переключаемых MCP-инструмента**, сгруппированных по `PHONE`, `PC`, `CORE`, `POWER` и `DIAG` — любой инструмент можно отключить прямо в AgyHub.
 3. **7 модульных секций системного промпта** для Antigravity — включайте, редактируйте, смотрите предпросмотр и синхронизируйте с `GEMINI.md`.
 4. **Сменные движки ИИ и речи:**
@@ -159,7 +159,7 @@ irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
 
 | AgyDive (версия `v2.4.7` в HUD) | AgyConsole (версия `v2.4.7` в HUD) |
 | :---: | :---: |
-| ![Оверлей AgyDive v2.4.7.1](docs/assets/demo-agydive.png) | ![Матрица AgyConsole v2.4.7.1](docs/assets/demo-agyconsole.png) |
+| ![Оверлей AgyDive v2.4.7.2](docs/assets/demo-agydive.png) | ![Матрица AgyConsole v2.4.7.2](docs/assets/demo-agyconsole.png) |
 
 ### AgyScout (опциональный read-only монитор — выключен по умолчанию)
 
@@ -252,7 +252,7 @@ flowchart LR
 
 ```text
 project-agy/
-├── install.ps1                    # Консольный установщик в 1 строку (v2.4.7.1)
+├── install.ps1                    # Консольный установщик в 1 строку (v2.4.7.2)
 ├── Install Project AGY.bat        # 1-клик запуск WPF-мастера установки
 ├── installer/ProjectAGY-Setup.ps1 # Нативный Windows WPF-мастер (EN/RU)
 ├── agy/                           # Ядро Python (демон, мост, голос, agydive, nevada, mcp)

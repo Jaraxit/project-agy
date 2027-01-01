@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgyHub — Project AGY</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=2.4.7.1" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.4.7.2" />
 </head>
 <body data-actor="antigravity" data-theme="agy" data-low-spec="false">
   <div class="ambient"></div>
@@ -23,7 +23,7 @@
           <div class="brand-row">
             <span class="brand-title">AgyHub</span>
             <span class="badge edition-badge" id="editionBadge">AGY</span>
-            <span class="ver-pill">v2.4.7.1</span>
+            <span class="ver-pill">v2.4.7.2</span>
             <span class="ver-pill" data-i18n="made_by">сделано Jaraxit</span>
           </div>
           <div class="actor-inline">
@@ -636,6 +636,7 @@
           <label class="inline-check small"><input type="checkbox" id="scoutPcToggle" checked onchange="toggleScoutSource('scoutPcScanEnabled', this.checked)" /> <span data-i18n="sr_tgl_pc">Анализ ПК</span></label>
           <label class="inline-check small"><input type="checkbox" id="scoutNewsToggle" checked onchange="toggleScoutSource('scoutNewsEnabled', this.checked)" /> <span data-i18n="sr_tgl_news">Новости по темам</span></label>
           <label class="inline-check small"><input type="checkbox" id="scoutPushToggle" checked onchange="toggleScoutPush(this.checked)" /> <span data-i18n="sr_tgl_push">Push</span></label>
+          <label class="inline-check small" style="white-space:normal"><input type="checkbox" id="scoutIdleToggle" onchange="toggleScoutSource('scoutIdleDelegationEnabled', this.checked)" /> <span data-i18n="sr_idle">Новые долгие задачи · разрешить Antigravity и AgyDive без запроса Scout после 5 мин простоя. Ввод прерывает запуск.</span></label>
           <label class="inline-check small" title="Периодические скриншоты + локальный OCR (до 5 кадров в data/scout_screens; окна паролей и приватные вкладки пропускаются)"><input type="checkbox" id="scoutScreenshotsToggle" onchange="toggleScoutSource('scoutScreenshotsEnabled', this.checked)" /> <span data-i18n="sr_tgl_screens">Скриншоты</span></label>
         </div>
       </div>
@@ -708,7 +709,7 @@
             <h2 data-i18n="sec_updates">Обновления (GitHub)</h2>
             <div class="muted small" data-i18n="upd_hint">Публичный репозиторий или приватный доступ Collaborator</div>
           </div>
-          <span class="badge" id="updCurVer">v2.4.7.1</span>
+          <span class="badge" id="updCurVer">v2.4.7.2</span>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -742,7 +743,7 @@
     </section>
 
     <footer class="hub-footer muted small">
-      <span><strong>AgyHub</strong> · Project AGY v2.4.7.1 · <span data-i18n="made_by">сделано Jaraxit</span></span>
+      <span><strong>AgyHub</strong> · Project AGY v2.4.7.2 · <span data-i18n="made_by">сделано Jaraxit</span></span>
       <span id="wsStatusFoot">WS: —</span>
     </footer>
   </div>
@@ -750,6 +751,6 @@
   <!-- Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=2.4.7.1"></script>
+  <script src="/static/app.js?v=2.4.7.2"></script>
 </body>
 </html>

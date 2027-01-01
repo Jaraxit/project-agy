@@ -141,6 +141,52 @@ class ScoutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["summary"], "[redacted]")
         self.assertEqual(entry["detail"], "[redacted]")
 
+    async def test_idle_long_task_scope(self):
+        delegate = AsyncMock(return_value="OK")
+        s = self.make(delegate_fn=delegate)
+        await s.submit("/task old")
+        old = next(iter(s.tasks))
+        self.cfg["idleDelegationEnabled"] = True
+        await s.submit("/task new")
+        new = next(k for k in s.tasks if k != old)
+        with patch("bridge.scout.desktop_idle", return_value=False):
+            self.assertEqual(s._due_tasks(100), [(0, old), (110, new)])
+        with patch("bridge.scout.desktop_idle", return_value=True):
+            self.assertEqual(dict((k, d) for d, k in s._due_tasks(100))[new], 0)
+            s.think = AsyncMock(side_effect=[
+                {"done": False, "delegateProposal": {"prompt": "old step"}},
+                {"done": False, "delegateProposal": {"prompt": "new step"}},
+                {"message": "finished"},
+            ])
+            await s.step(old, "task", {})
+            self.assertEqual(s.delegations[0]["status"], "pending")
+            await s.step(new, "task", {})
+            await asyncio.gather(*s._delegate_tasks)
+            delegate.assert_awaited_once()
+            self.assertEqual(s.delegations[-1]["decidedBy"], "idle_policy")
+            self.assertEqual(s.delegations[-1]["userGoal"], "new")
+            self.cfg["idleDelegationEnabled"] = False
+            await s.propose_delegation("later", "later", idle_task=s.tasks[new])
+            self.assertEqual(s.delegations[-1]["status"], "pending")
+
+    async def test_idle_interrupt(self):
+        from bridge.server import BridgeServer
+        bridge = Mock(config={}, broadcast_all=AsyncMock())
+        bridge.scout._find_delegation.return_value = {"decidedBy": "idle_policy", "userGoal": "test"}
+        bridge.scout.config.return_value = {"idleDelegationEnabled": True}
+        bridge.agydive.is_busy.side_effect = [False, True]
+        job = Mock(task=asyncio.get_running_loop().create_future())
+        job.abort.side_effect = job.task.cancel
+        with patch("agydive.engine.input_ctl.UserOverrideGuard") as factory, \
+                patch("bridge.server.desktop_idle", return_value=True), \
+                patch("bridge.server.run_agy_prompt", return_value=job):
+            factory.return_value.is_overridden = True
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                await BridgeServer._scout_delegate_to_antigravity(bridge, "test", "id", "title")
+            job.abort.assert_called_once()
+            factory.return_value.stop.assert_called_once()
+            bridge.agydive.cancel.assert_called_once_with("scout_idle_interrupted")
+
     async def test_delegation_requires_explicit_approval(self):
         ran = []
         async def _delegate(prompt, did, title):

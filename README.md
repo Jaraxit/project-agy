@@ -8,7 +8,7 @@
 
 **English | [Русский](README.ru.md)**
 
-[![Version](https://img.shields.io/badge/version-v2.4.7.1-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.4.7.2-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
 [![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](docs/INSTALL.md)
@@ -24,7 +24,7 @@
 ---
 
 > [!IMPORTANT]
-> **Privacy & Opt-In (`AgyScout`):** **`AgyScout` is OFF by default** (`agyScout: false`), left **unchecked** in the installer, and can be **completely disabled** at any time. Its optional periodic screen screenshots are **also OFF by default** (`scoutScreenshotsEnabled: false`) and can be toggled independently. Even when enabled, `AgyScout` operates strictly in read-only mode and never makes changes without explicit `Approve` confirmation.
+> **Privacy & Opt-In (`AgyScout`):** **`AgyScout` is OFF by default** (`agyScout: false`), left **unchecked** in the installer, and can be **completely disabled** at any time. Its optional periodic screen screenshots are **also OFF by default** (`scoutScreenshotsEnabled: false`) and can be toggled independently. Delegation requires approval by default. An optional [idle setting](agy/SCOUT.md) preauthorizes Antigravity for new long tasks after five minutes without input. Keyboard or mouse activity interrupts the run.
 
 ---
 
@@ -78,7 +78,7 @@ Automatically checks/installs Python `3.10–3.13` via `winget`, downloads the l
 
 ### Option B — Native Windows GUI Setup Wizard (Zero Python Required)
 
-Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.1/Project-AGY-Windows-2.4.7.1.zip), extract it to a separate folder and double-click **`Install Project AGY.bat`**. The package includes both editions and the signed APK.
+Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.2/Project-AGY-Windows-2.4.7.2.zip), extract it to a separate folder and double-click **`Install Project AGY.bat`**. The package includes both editions and the signed APK.
 
 **Already on 2.4.7?** Stop AGY, extract the refreshed ZIP separately and run the new installer against your existing folder. Select the same edition. Settings and models are preserved. Automatic updates skip matching versions.
 
@@ -136,7 +136,7 @@ Everything in Project AGY is designed to be turned on, turned off, or swapped in
    - `AgyDive` — visual desktop agent, 60 FPS overlay, and silent `tester` runner.
    - `AgyPhone` — Android companion APK (`2.4.7`), calls, push replies, quota panel.
    - `AgyConsole` — realtime Antigravity sidecar matrix (diffs, thoughts, Swarm board, background task progress bars).
-   - `AgyScout` — **OPTIONAL & OFF by default** (`agyScout: false`, `scoutScreenshotsEnabled: false`). Strictly read-only background monitor with explicit `Approve / Decline` gates.
+   - `AgyScout` — **OPTIONAL & OFF by default** (`agyScout: false`, `scoutScreenshotsEnabled: false`). Read-only monitoring with optional delegation.
 2. **52 Individually Toggleable MCP Tools** grouped by `PHONE`, `PC`, `CORE`, `POWER`, and `DIAG` — disable any single tool right in AgyHub.
 3. **7 Modular System Prompt Sections** for Antigravity — toggle, customize, preview, and sync directly to `GEMINI.md`.
 4. **Hot-Swappable AI & Speech Engines:**
@@ -159,7 +159,7 @@ Everything in Project AGY is designed to be turned on, turned off, or swapped in
 
 | AgyDive (`v2.4.7` HUD Badge) | AgyConsole (`v2.4.7` HUD Badge) |
 | :---: | :---: |
-| ![AgyDive Overlay v2.4.7.1](docs/assets/demo-agydive.png) | ![AgyConsole Matrix v2.4.7.1](docs/assets/demo-agyconsole.png) |
+| ![AgyDive Overlay v2.4.7.2](docs/assets/demo-agydive.png) | ![AgyConsole Matrix v2.4.7.2](docs/assets/demo-agyconsole.png) |
 
 ### AgyScout (Optional Read-Only Monitor — OFF by Default)
 
@@ -252,7 +252,7 @@ flowchart LR
 
 ```text
 project-agy/
-├── install.ps1                    # 1-line PowerShell console installer (v2.4.7.1)
+├── install.ps1                    # 1-line PowerShell console installer (v2.4.7.2)
 ├── Install Project AGY.bat        # 1-click launcher for WPF GUI Setup Wizard
 ├── installer/ProjectAGY-Setup.ps1 # Native Windows WPF Setup Wizard (EN/RU)
 ├── agy/                           # Core Python runtime (daemon, bridge, voice, agydive, nevada, mcp)

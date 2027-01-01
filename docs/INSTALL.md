@@ -1,4 +1,4 @@
-# Installing & Updating Project AGY (`v2.4.7.1`)
+# Installing & Updating Project AGY (`v2.4.7.2`)
 
 Project AGY provides **two official Windows installers** (zero manual Antigravity prompt required) plus a **built-in self-updater**.
 
@@ -31,7 +31,7 @@ What it does automatically:
 | `-NoShortcuts` | off | Skip Desktop & Start Menu shortcuts |
 | `-Autostart` | off | Add Startup folder shortcut |
 | `-Gui` | off | Launch the native WPF GUI Setup Wizard |
-| `-Version` | `latest` | Release tag such as `v2.4.7.1`, or explicitly `main` for development |
+| `-Version` | `latest` | Release tag such as `v2.4.7.2`, or explicitly `main` for development |
 | `-Silent` | off | Non-interactive headless install |
 | `-Uninstall` | off | Remove unchanged files from the installation manifest and matching shortcuts |
 
@@ -52,7 +52,7 @@ Examples:
 
 ## Repair and removal
 
-Extract the ZIP to a separate folder. Stop Project AGY and run the **new** installer, selecting your existing location and edition. This also repairs the original 2.4.7.1 and creates an installation manifest for older copies. Never use an older uninstall script. The automatic updater only selects higher versions.
+Extract the ZIP to a separate folder. Stop Project AGY and run the **new** installer, selecting your existing location and edition. This also repairs the original 2.4.7.2 and creates an installation manifest for older copies. Never use an older uninstall script. The automatic updater only selects higher versions.
 
 Setup records file paths and SHA-256 hashes in `.agy-install.json`. The wizard asks before removal. CLI removal with `-Silent` skips the question but still requires a matching manifest. Modified files, personal data, models, the Python environment and external plugin registrations are retained. The installer refuses a different installation directory or a redirected path.
 
@@ -60,7 +60,7 @@ Exit code 2 means the program was installed with missing downloads. Retry failed
 
 ## Option 2: Native Windows GUI Setup Wizard
 
-Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.1/Project-AGY-Windows-2.4.7.1.zip), extract it and double-click **`Install Project AGY.bat`** (runs `installer/ProjectAGY-Setup.ps1` — pure PowerShell 5.1 + WPF, **zero Python required**).
+Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.2/Project-AGY-Windows-2.4.7.2.zip), extract it and double-click **`Install Project AGY.bat`** (runs `installer/ProjectAGY-Setup.ps1` — pure PowerShell 5.1 + WPF, **zero Python required**).
 
 - Live **EN | RU** language switcher
 - Edition cards (**Project AGY** `#E61C1D` vs **Project AGYstorm** `#7A14FF`)

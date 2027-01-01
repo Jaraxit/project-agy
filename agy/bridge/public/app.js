@@ -36,6 +36,7 @@
       scout_f_all: "Все",
       scout_f_read: "Чтение",
       scout_f_screen: "Экран",
+      sr_idle: "Новые долгие задачи · разрешить Antigravity и AgyDive без запроса Scout после 5 мин простоя. Ввод прерывает запуск.",
       sr_tgl_screens: "Скриншоты",
       scout_f_pc: "ПК",
       scout_f_storage: "Диск",
@@ -281,6 +282,7 @@
       scout_f_all: "All",
       scout_f_read: "Read",
       scout_f_screen: "Screen",
+      sr_idle: "New long tasks · allow Antigravity and AgyDive without Scout confirmation after 5 min idle. Input interrupts the run.",
       sr_tgl_screens: "Screenshots",
       scout_f_pc: "PC",
       scout_f_storage: "Storage",
@@ -752,7 +754,7 @@
   }
 
   window.toggleScoutSource = async function (field, enabled) {
-    if (!["scoutPcScanEnabled", "scoutNewsEnabled", "scoutPushEnabled", "scoutScreenshotsEnabled"].includes(field)) return;
+    if (!["scoutPcScanEnabled", "scoutNewsEnabled", "scoutPushEnabled", "scoutScreenshotsEnabled", "scoutIdleDelegationEnabled"].includes(field)) return;
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: "update_settings", [field]: Boolean(enabled) }));
       return;
@@ -791,6 +793,8 @@
     const pcTgl = document.getElementById("scoutPcToggle");
     const newsTgl = document.getElementById("scoutNewsToggle");
     const pushTgl = document.getElementById("scoutPushToggle");
+    const idleToggle = document.getElementById("scoutIdleToggle");
+    if (idleToggle && typeof info?.idleDelegationEnabled === "boolean") idleToggle.checked = info.idleDelegationEnabled;
     const scrTgl = document.getElementById("scoutScreenshotsToggle");
     if (pcTgl && typeof info?.pcScanEnabled === "boolean") pcTgl.checked = info.pcScanEnabled;
     if (newsTgl && typeof info?.newsEnabled === "boolean") newsTgl.checked = info.newsEnabled;
@@ -1652,6 +1656,8 @@
     const scPc = document.getElementById("scoutPcToggle");
     const scNews = document.getElementById("scoutNewsToggle");
     const scPush = document.getElementById("scoutPushToggle");
+    const scIdle = document.getElementById("scoutIdleToggle");
+    if (scIdle && typeof cfg.scoutIdleDelegationEnabled === "boolean") scIdle.checked = cfg.scoutIdleDelegationEnabled;
     const scScr = document.getElementById("scoutScreenshotsToggle");
     if (scPc && typeof cfg.scoutPcScanEnabled === "boolean") scPc.checked = cfg.scoutPcScanEnabled;
     if (scNews && typeof cfg.scoutNewsEnabled === "boolean") scNews.checked = cfg.scoutNewsEnabled;

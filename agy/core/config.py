@@ -178,7 +178,9 @@ _ALIAS_MAP: dict[str, str] = {
     "scout_push_enabled": "scoutPushEnabled",
     "scoutpushenabled": "scoutPushEnabled",
     "scout_screenshots_enabled": "scoutScreenshotsEnabled",
+    "scout_idle_delegation_enabled": "scoutIdleDelegationEnabled",
     "scoutscreenshotsenabled": "scoutScreenshotsEnabled",
+    "scoutidledelegationenabled": "scoutIdleDelegationEnabled",
     "call_model": "callModel",
     "callmodel": "callModel",
     "chat_model": "chatModel",
@@ -345,6 +347,7 @@ class ProjectAgyConfig:
     scoutNewsEnabled: bool = True
     scoutPushEnabled: bool = True
     scoutScreenshotsEnabled: bool = False
+    scoutIdleDelegationEnabled: bool = False
     callModel: str = ""
     chatModel: str = "gemini-helium-low"
     agyMode: str = "auto"
@@ -444,6 +447,7 @@ class ProjectAgyConfig:
                 "scoutNewsEnabled": bool(self.scoutNewsEnabled),
                 "scoutPushEnabled": bool(self.scoutPushEnabled),
                 "scoutScreenshotsEnabled": bool(self.scoutScreenshotsEnabled),
+                "scoutIdleDelegationEnabled": bool(self.scoutIdleDelegationEnabled),
                 "callModel": self.callModel,
                 "chatModel": self.chatModel,
                 "agyMode": self.agyMode,
@@ -540,6 +544,7 @@ class ProjectAgyConfig:
                     "scoutNewsEnabled",
                     "scoutPushEnabled",
                     "scoutScreenshotsEnabled",
+                    "scoutIdleDelegationEnabled",
                 ):
                     coerced = _parse_bool(value, getattr(self, key))
                 elif key in ("gigaamThreads", "whisperBeamSize", "autoGamingThreshold"):

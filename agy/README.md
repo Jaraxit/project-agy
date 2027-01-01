@@ -1,4 +1,4 @@
-# Project AGY — Python Runtime (`v2.4.7.1`)
+# Project AGY — Python Runtime (`v2.4.7.2`)
 
 Unified single-process Windows daemon combining **Nevada / AgyQuickTask** (offline TinyASR voice & silent commands), **AgyDive** (visual screen agent & 60 FPS Win32 overlay), **AgyPhone** bridge (HTTP/WS + Cloudflare Tunnel), **AgyScout** (optional read-only monitor — **OFF by default**), and the **52-tool MCP server**.
 

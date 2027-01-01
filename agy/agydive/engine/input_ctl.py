@@ -1012,6 +1012,7 @@ class UserOverrideGuard:
         magic: int = DIVE_MAGIC,
         esc_stops: bool = True,
         enable_keyboard_hook: bool = True,
+        stop_on_any_key: bool = False,
         cooldown_ms: int = 250,
     ) -> None:
         self.on_override = on_override
@@ -1021,6 +1022,7 @@ class UserOverrideGuard:
         self.magic = int(magic)
         self.esc_stops = bool(esc_stops)
         self.enable_keyboard_hook = bool(enable_keyboard_hook)
+        self.stop_on_any_key = stop_on_any_key
         self.cooldown_s = max(0.0, cooldown_ms / 1000.0)
 
         self._lock = threading.Lock()
@@ -1050,6 +1052,10 @@ class UserOverrideGuard:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def both_hooks_active(self) -> bool:
+        return bool(self._running and self._hook_mouse and self._hook_kbd)
 
     @property
     def is_armed(self) -> bool:
@@ -1140,6 +1146,8 @@ class UserOverrideGuard:
             return None
         if self.ignore_all_injected and (flags & _LLKHF_INJECTED):
             return None
+        if self.stop_on_any_key and self._armed:
+            return "keyboard"
         if vk == 0x13:  # VK_PAUSE
             return "pause"
         if vk == 0x1B and ctrl_down and shift_down:  # Ctrl+Shift+Esc
