@@ -2,95 +2,51 @@
 
 <img src="docs/assets/icon-default.png" width="92" alt="Project AGY logo" />
 
-# Project AGY / AGYstorm
+# Project AGY
 
-**Modular Windows AI Ecosystem — Voice & Silent Assistant, Visual Screen Agent, Android Bridge, Live Diff Console, and Optional Read-Only Monitor**
+**Extend Google Antigravity with desktop control, voice commands and an Android companion.**
 
 **English | [Русский](README.ru.md)**
 
 [![Version](https://img.shields.io/badge/version-v2.4.7.3-E61C1D?style=for-the-badge)](https://github.com/Jaraxit/project-agy/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows)](docs/INSTALL.md)
-[![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](docs/INSTALL.md)
-[![TinyASR](https://img.shields.io/badge/STT-TinyASR%2038MB%20Default-7A14FF?style=for-the-badge)](https://github.com/dkaraush/tinyasr)
 [![MCP Tools](https://img.shields.io/badge/MCP-52%20Tools-F59E0B?style=for-the-badge)](#modularity)
-[![Android APK](https://img.shields.io/badge/AgyPhone-APK%202.4.7-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Jaraxit/project-agy/releases)
 [![CI](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml/badge.svg?style=for-the-badge)](https://github.com/Jaraxit/project-agy/actions/workflows/ci.yml)
 
-[Quick Start](#quick-install) · [For Everyday Users](#for-everyday-users) · [Modularity](#modularity) · [Auto-Update](#auto-update) · [Benchmarks](#benchmarks) · [For Engineers](#for-engineers--developers) · **[Русская версия](README.ru.md)**
+[What Project AGY adds to Antigravity](#what-project-agy-adds-to-antigravity) · [Quick Start](#quick-install) · [Modularity](#modularity) · [Auto-Update](#auto-update) · [Benchmarks](#benchmarks) · [For Engineers](#for-engineers--developers) · **[Русская версия](README.ru.md)**
 
 </div>
 
----
+## What Project AGY adds to Antigravity
 
-> [!IMPORTANT]
-> **Privacy & Opt-In (`AgyScout`):** **`AgyScout` is OFF by default** (`agyScout: false`), left **unchecked** in the installer, and can be **completely disabled** at any time. Its optional periodic screen screenshots are **also OFF by default** (`scoutScreenshotsEnabled: false`) and can be toggled independently. Delegation requires approval by default. An optional [idle setting](agy/SCOUT.md) preauthorizes Antigravity for new long tasks after five minutes without input. Keyboard or mouse activity interrupts the run.
+**Project AGY** connects Antigravity CLI (`agy.exe`) to your desktop and phone. Antigravity handles the task. You choose which tools the agent can use and how you want to interact with it.
 
----
+For example, after changing a settings screen, ask Antigravity to check the running app:
 
-## For Everyday Users
+> Open Settings, switch to dark mode, then reopen Settings. Check that the theme was saved and the labels are still readable. Send me the result on my phone.
 
-**Project AGY** turns your Windows PC into a fast, modular AI workstation you can talk to, watch, and control from your desk or your phone:
+**AgyDive** can click through the app and inspect the result on screen. **AgyConsole** shows the code changes as they happen. With **AgyPhone** connected, you can reply from an Android notification.
 
-- **Talk to your PC (`Nevada` / `AgyQuickTask`):** Say a wake word in Russian, English, or Ukrainian — or type quietly in the floating bar — to launch apps, control media, check system status, or delegate tasks. Runs **100% offline** with **TinyASR (~38 MB)** by default.
-- **Let AI use your screen (`AgyDive`):** Ask it to click through dialogs, change Windows/app settings, verify UI layouts, or guide you step-by-step with a smooth glowing overlay cursor and ring highlights.
-- **Stay reachable on Android (`AgyPhone`):** Get real voice calls, quick notification replies, task updates, and AI quota checks right on your phone while away from your PC.
-- **Watch agents code live (`AgyConsole`):** A crisp phosphor terminal matrix inside Antigravity showing diffs, thoughts, commands, background task progress bars, and Swarm boards in real time.
-- **Optional read-only watchdog (`AgyScout`, OFF by default):** If you explicitly enable it, it watches logs/errors/GitHub issues in read-only mode and asks before touching anything.
+| What you want to do | Module |
+| --- | --- |
+| Test a UI change in a running app using the mouse and keyboard | **AgyDive** |
+| Give Antigravity a voice command or type a quick request without switching windows | **AgyQuickTask / Nevada** |
+| Receive task updates, answer calls and reply from Android | **AgyPhone** |
+| Follow diffs and background tasks inside Antigravity | **AgyConsole** |
+| Track a GitHub issue or keep a long task going across restarts | **AgyScout** |
 
-### Real Everyday Use Cases
+Start with **AgyDive** if you only need UI testing. In **AgyHub**, you can choose modules, enable individual MCP tools and edit the instructions Antigravity receives.
 
-| Scenario | What Project AGY Does |
-| :--- | :--- |
-| **"Build this project and call me when it's done"** | Runs the task in background and calls your **AgyPhone** when ready (or queues if offline). |
-| **Hands-free PC control while gaming or away** | Offline **TinyASR** wake word responds in ~60 ms with zero GPU load (`58.7 MB` RAM). |
-| **Boring multi-step GUI settings / installer clicks** | **AgyDive** reads UI Automation trees first, clicks accurately, and highlights every action visually. |
-| **Old or low-RAM laptop (no dedicated GPU)** | Switch to **Project AGYstorm** — CPU-only edition with reduced effects and Piper TTS. |
-| **Checking if a UI change actually looks right** | Built-in `tester` mode drives the live app silently and verifies screenshots. |
-
-### How Project AGY Compares to Well-Known Analogs
-
-| Tool | Screen Control | Offline Voice | Mobile Calls / Bridge | Modularity | Cost & Quota Economy |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **Project AGY (`v2.4.7`)** | **Yes** (`AgyDive`) | **Yes** (`TinyASR` 38 MB) | **Yes** (`AgyPhone` APK) | **5 modules + 52 MCP** | **Free OSS · ultra-low Gemini quota** |
-| **Siri / Alexa / Alice** | No | Cloud-heavy | Limited | Closed | Subscription / ecosystem lock-in |
-| **AutoHotkey / Power Automate** | Scripted only | No | No | Scripts | Free / enterprise license |
-| **AnyDesk / Remote Desktop** | Manual only | No | Screen stream only | Single tool | Free personal / paid commercial |
-| **Whisper Desktop** | No | Yes (heavy GPU/RAM) | No | STT only | Free OSS |
-
-> [!TIP]
-> **How did AgyDive perform on Benchmark V2?**
-> AgyDive 2.4.7 completed all 20 tasks in each of three runs. Its best time was **44.92 s** and its median was **52.72 s**. The single SkyDive reference run took **47.42 s**. [See the stage timings](docs/agydive-benchmark-v2.json).
-
----
+> [!NOTE]
+> **AgyScout** and periodic screenshots are off by default. Scout asks before delegating work to Antigravity unless you [opt in to idle delegation](agy/SCOUT.md) for new long tasks. This mode waits for five minutes without input and interrupts the run when you return.
 
 ## Quick Install
 
-No manual AI prompts required. Choose whichever method you prefer:
-
-### Option A — One-Line PowerShell Console Installer
-
-```powershell
-irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
-```
-
-Automatically checks/installs Python `3.10–3.13` via `winget`, downloads the latest release, sets up `.venv`, grabs **TinyASR (~38 MB)** + TTS voice, registers the **52-tool MCP server** (backing up existing config), installs `AgyConsole`, keeps **`AgyScout` OFF by default**, and creates Desktop & Start Menu shortcuts.
-
-### Option B — Native Windows GUI Setup Wizard (Zero Python Required)
-
-Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.3/Project-AGY-Windows-2.4.7.3.zip), extract it to a separate folder and double-click **`Install Project AGY.bat`**. The package includes both editions and the signed APK.
-
-**Already on 2.4.7?** Stop AGY, extract the refreshed ZIP separately and run the new installer against your existing folder. Select the same edition. Settings and models are preserved. Automatic updates skip matching versions.
-
-| English Setup Wizard | Русский мастер установки |
-| :---: | :---: |
-| ![Project AGY GUI Setup Wizard EN](docs/assets/installer-gui-en.png) | ![Project AGY GUI Setup Wizard RU](docs/assets/installer-gui-ru.png) |
-
-See [`docs/INSTALL.md`](docs/INSTALL.md) for all CLI flags (`-Edition agystorm`, `-InstallDir`, `-Modules`, `-NoModels`, `-Silent`, `-Uninstall`).
+**Requirements:** Windows 10 or 11 and an Antigravity account for agent features. Choose Project AGY or the lighter CPU-only AGYstorm edition during setup.
 
 ### Connect Antigravity CLI (`agy.exe`)
 
-AI agent features (`AgyDive`, `AgyScout`, and `AgyHub` / `AgyPhone` chat) connect to **Antigravity CLI** (`agy.exe`). Offline voice wake/commands (`Nevada` + `TinyASR`) work independently, but to enable the full ecosystem:
+The agent features use **Antigravity CLI**. If you already use it, run `agy models` to check your setup and skip to the installer. Local wake word detection and speech recognition work independently.
 
 1. **Install Antigravity CLI** (PowerShell):
    ```powershell
@@ -108,11 +64,33 @@ AI agent features (`AgyDive`, `AgyScout`, and `AgyHub` / `AgyPhone` chat) connec
 
 > Restart your terminal or Project AGY after installing `agy.exe` so the updated `PATH` is picked up.
 
+### Install Project AGY
+
+Choose one of the two installers below.
+
+#### Option A — One-Line PowerShell Console Installer
+
+```powershell
+irm https://raw.githubusercontent.com/Jaraxit/project-agy/main/install.ps1 | iex
+```
+
+Automatically checks/installs Python `3.10–3.13` via `winget`, downloads the latest release, sets up `.venv`, grabs **TinyASR (~38 MB)** + TTS voice, registers the **52-tool MCP server** (backing up existing config), installs `AgyConsole`, keeps **`AgyScout` OFF by default**, and creates Desktop & Start Menu shortcuts.
+
+#### Option B — Windows setup wizard
+
+Download the [Windows ZIP](https://github.com/Jaraxit/project-agy/releases/download/v2.4.7.3/Project-AGY-Windows-2.4.7.3.zip), extract it to a separate folder and double-click **`Install Project AGY.bat`**. The package includes both editions and the signed APK.
+
+| English Setup Wizard | Русский мастер установки |
+| :---: | :---: |
+| ![Project AGY GUI Setup Wizard EN](docs/assets/installer-gui-en.png) | ![Project AGY GUI Setup Wizard RU](docs/assets/installer-gui-ru.png) |
+
+See [`docs/INSTALL.md`](docs/INSTALL.md) for all CLI flags (`-Edition agystorm`, `-InstallDir`, `-Modules`, `-NoModels`, `-Silent`, `-Uninstall`).
+
 ---
 
 ## Auto-Update
 
-Project AGY includes a **real, self-contained auto-updater** — no manual re-cloning or asking an agent to patch files:
+Update Project AGY from AgyHub or the command line.
 
 - **One-Click in AgyHub:** AgyHub checks GitHub releases automatically (throttled every 6 h). When a new version drops, a subtle banner appears — click **Update & Restart**. It safely downloads the release, verifies SHA-256 when provided, preserves `data/` and `models/`, syncs `AgyConsole` UI files, updates `pip` packages if `requirements*.txt` changed, restarts the daemon cleanly, and reloads your browser automatically.
 - **Standalone BAT / CLI:** Double-click **`Update Project AGY.bat`** or run:
@@ -125,25 +103,19 @@ Project AGY includes a **real, self-contained auto-updater** — no manual re-cl
 
 ## Modularity
 
-Everything in Project AGY is designed to be turned on, turned off, or swapped independently:
+Open **AgyHub → Modules** to choose what Antigravity can use. The default installation enables four of the five modules.
 
 | English (`Modules` Tab — 4/5 Default, `AgyScout` OFF) | Русский (вкладка «Модули» — 4/5, `AgyScout` ВЫКЛ) |
 | :---: | :---: |
 | ![AgyHub Modules EN](docs/assets/agyhub-modules-en.png) | ![AgyHub Modules RU](docs/assets/agyhub-modules-ru.png) |
 
-1. **5 Independent Modules:**
-   - `AgyQuickTask / Nevada` — offline wake word, voice & silent quick-command HUD.
-   - `AgyDive` — visual desktop agent, 60 FPS overlay, and silent `tester` runner.
-   - `AgyPhone` — Android companion APK (`2.4.7`), calls, push replies, quota panel.
-   - `AgyConsole` — realtime Antigravity sidecar matrix (diffs, thoughts, Swarm board, background task progress bars).
-   - `AgyScout` — **OPTIONAL & OFF by default** (`agyScout: false`, `scoutScreenshotsEnabled: false`). Read-only monitoring with optional delegation.
-2. **52 Individually Toggleable MCP Tools** grouped by `PHONE`, `PC`, `CORE`, `POWER`, and `DIAG` — disable any single tool right in AgyHub.
-3. **7 Modular System Prompt Sections** for Antigravity — toggle, customize, preview, and sync directly to `GEMINI.md`.
-4. **Hot-Swappable AI & Speech Engines:**
+1. **52 Individually Toggleable MCP Tools** grouped by `PHONE`, `PC`, `CORE`, `POWER`, and `DIAG` — disable any single tool right in AgyHub.
+2. **7 Modular System Prompt Sections** for Antigravity — toggle, customize, preview, and sync directly to `GEMINI.md`.
+3. **Hot-Swappable AI & Speech Engines:**
    - **STT:** `TinyASR` (`en-ru-uk`, ~38 MB, default) · `GigaAM v3` · `Whisper large-v3 / turbo`
    - **TTS:** `Silero v5` · `Piper` (CPU local) · `Edge TTS` · `SAPI`
    - **LLM:** Gemini ACP (multiple effort levels) · optional local OpenAI-compatible endpoints
-5. **2 Editions:** **Project AGY** (`#E61C1D` obsidian/red, GPU/CPU adaptive) and **Project AGYstorm** (`#7A14FF` violet, CPU-only low-RAM profile).
+4. **2 Editions:** **Project AGY** (`#E61C1D` obsidian/red, GPU/CPU adaptive) and **Project AGYstorm** (`#7A14FF` violet, CPU-only low-RAM profile).
 
 ---
 
@@ -161,7 +133,7 @@ Everything in Project AGY is designed to be turned on, turned off, or swapped in
 | :---: | :---: |
 | ![AgyDive Overlay v2.4.7.3](docs/assets/demo-agydive.png) | ![AgyConsole Matrix v2.4.7.3](docs/assets/demo-agyconsole.png) |
 
-### AgyScout (Optional Read-Only Monitor — OFF by Default)
+### AgyScout (off by default)
 
 | English | Русский |
 | :---: | :---: |
@@ -176,6 +148,10 @@ Everything in Project AGY is designed to be turned on, turned off, or swapped in
 ---
 
 ## Benchmarks
+
+> [!TIP]
+> **How did AgyDive perform on Benchmark V2?**
+> AgyDive 2.4.7 completed all 20 tasks in each of three runs. Its best time was **44.92 s** and its median was **52.72 s**. The single SkyDive reference run took **47.42 s**. [See the stage timings](docs/agydive-benchmark-v2.json).
 
 ### 1. Speech Recognition (STT): TinyASR vs GigaAM v3 vs Whisper large-v3
 
