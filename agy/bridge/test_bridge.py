@@ -497,12 +497,22 @@ class TestBridgeIntegration(unittest.TestCase):
         # Thread-safe trigger_agent_call helper used by project_agy.py / tray / Nevada timers
         trig = self.srv.trigger_agent_call("Проверка tray/timer", actor="nevada")
         self.assertEqual(trig["status"], "queued_offline")
-        self.assertEqual(self._req("/api/phone/pending")[1]["count"], 1)
-        self._req("/api/phone/ack", "POST", {"ids": [trig["queuedCallId"]]})
+        self.assertEqual(self._req("/api/phone/pending")[1]["queuedCalls"], 1)
+        self.assertEqual(self._req("/api/phone/ack", "POST", {"ids": [trig["queuedCallId"]]})[1]["acked"], 0)
 
         code, jpg = self._req("/api/screenshot")
         self.assertEqual(code, 200)
         self.assertTrue(jpg.startswith(b"\xff\xd8"))
+
+    def test_history_clear_preserves_calls_and_removes_all_pending_messages(self):
+        for actor in ("agyscout", "antigravity", "nevada"):
+            self.srv.storage.enqueue_pending({"id": actor, "type": "message", "actor": actor,
+                                              "message": {"id": actor, "text": "old"}})
+        self.srv.storage.enqueue_pending({"id": "queued_call", "type": "incoming_call", "actor": "agyscout"})
+        code, result = self._req("/api/history/clear", "POST", {})
+        self.assertEqual(code, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual([x["id"] for x in self.srv.storage.get_pending()], ["queued_call"])
 
     def test_offline_queue_http_fallback_and_ws_replay(self):
         # Queue call while offline
@@ -510,19 +520,15 @@ class TestBridgeIntegration(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(res["status"], "queued_offline")
 
-        # HTTP fallback polling sees it
+        # HTTP polling cannot ring the offline placeholder, and an old
+        # client's ACK must not remove it. Only the live WS replay consumes it.
+        qid = res["queuedCallId"]
         code, pend = self._req("/api/phone/pending")
-        self.assertEqual(pend["count"], 1)
-        qid = pend["pending"][0]["id"]
-
-        # Ack endpoint clears it
+        self.assertEqual(pend["count"], 0)
+        self.assertEqual(pend["queuedCalls"], 1)
         code, ack = self._req("/api/phone/ack", "POST", {"ids": [qid]})
-        self.assertEqual(ack["acked"], 1)
-        code, pend2 = self._req("/api/phone/pending")
-        self.assertEqual(pend2["count"], 0)
-
-        # Queue another call, then connect phone WS -> auto-replays incoming_call!
-        self._req("/api/agent/call", "POST", {"reason": "Replay Test", "openingMessage": "Оффлайн звонок!", "queue_if_offline": True})
+        self.assertEqual(ack["acked"], 0)
+        self.assertEqual(self.srv.storage.get_pending(only_type="incoming_call")[0]["id"], qid)
 
         async def _ws_flow():
             uri = f"ws://127.0.0.1:{self.PORT}/ws?token={self.token}&client=android&device=PixelTest"
@@ -538,6 +544,8 @@ class TestBridgeIntegration(unittest.TestCase):
                 self.assertIn("welcome", types)
                 self.assertIn("incoming_call", types)
                 incoming = next(m for m in got if m["type"] == "incoming_call")
+                self.assertNotEqual(incoming["callId"], qid)
+                self.assertEqual(incoming["openingMessage"], "Привет из очереди")
 
                 # Accept call -> receive call_audio with utteranceId -> send call_audio_done
                 await ws.send(json.dumps({"type": "call_accept", "callId": incoming["callId"]}))

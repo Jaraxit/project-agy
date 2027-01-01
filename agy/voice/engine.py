@@ -1132,7 +1132,9 @@ class UnifiedVoiceEngine:
                 if gw.matched and gw.actor == hit.actor:
                     return True
                 norm_g = re.sub(r"[^a-zа-я0-9]+", " ", g_text.lower().replace("ё", "е")).strip()
-                words = [w for w in norm_g.split() if len(w) >= 3]
+                # Only allow an actual standalone clipped name. A prefix in
+                # unrelated speech must not override the detector's rejection.
+                words = norm_g.split()
                 stems: list[str] = []
                 if hit.actor == "nevada":
                     base = str(hit.wake_word or self.wake.assistant_name or "невада").lower().replace("ё", "е").strip()
@@ -1148,7 +1150,7 @@ class UnifiedVoiceEngine:
                     base = str(hit.wake_word or "").lower().strip()
                     if len(base) >= 3:
                         stems.append(base[:4] if len(base) >= 4 else base[:3])
-                return any(w.startswith(s) for w in words for s in stems if s)
+                return len(words) == 1 and words[0] in stems
 
             if use_tinyasr_primary:
                 try:
@@ -1161,6 +1163,22 @@ class UnifiedVoiceEngine:
                 except Exception as exc:
                     self._last_error = f"TinyASR wake fallback: {exc}"
                     res = None
+                    # A failed recognizer is different from a valid no-match.
+                    # Never run several recognizers on ordinary background speech.
+                    use_tinyasr_primary = False
+                    if self.gigaam.is_ready or self.gigaam.has_assets():
+                        try:
+                            res = self.gigaam.transcribe_array(audio, is_final=True)
+                        except Exception as fallback_exc:
+                            self._last_error = f"GigaAM wake fallback: {fallback_exc}"
+                    if res is not None:
+                        # Reuse the CPU detector and echo guards below.
+                        use_tinyasr_primary = True
+                    elif not self._gaming_mode and self.whisper.is_ready:
+                        use_whisper_primary = True
+                    else:
+                        return
+            if use_tinyasr_primary:
                 if res is not None and res.text:
                     if self._is_tts_echo(res.text):
                         log.info("Ignored TTS self-echo on wake gate: %r", res.text)

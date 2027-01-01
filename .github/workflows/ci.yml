@@ -32,7 +32,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = "agy"
-          python -m unittest agydive.agent.test_agent nevada.test_nevada bridge.test_scout core.test_updater_regression
+          python -m unittest agydive.agent.test_agent nevada.test_nevada bridge.test_scout core.test_updater_regression voice.test_wake_fallback bridge.test_bridge.TestBridgeIntegration.test_history_clear_preserves_calls_and_removes_all_pending_messages bridge.test_bridge.TestBridgeIntegration.test_offline_queue_http_fallback_and_ws_replay
       - name: Test Windows setup, repair, launchers and uninstall
         shell: pwsh
         run: python installer/test_setup.py -v

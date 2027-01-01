@@ -275,7 +275,8 @@ class BridgeStorage:
             self._write_snapshot(self.tasks_path, snap)
         return items
 
-    def ack_pending(self, ids: List[str], *, match_call_id: bool = False) -> int:
+    def ack_pending(self, ids: List[str], *, match_call_id: bool = False,
+                    only_type: Optional[str] = None) -> int:
         id_set = {str(x) for x in ids if x}
         if not id_set:
             return 0
@@ -284,7 +285,7 @@ class BridgeStorage:
             kept: List[Dict[str, Any]] = []
             for x in self.tasks["pending_queue"]:
                 hit = str(x.get("id")) in id_set or (match_call_id and str(x.get("callId", "")) in id_set)
-                if hit and not x.get("acked"):
+                if hit and not x.get("acked") and (only_type is None or x.get("type") == only_type):
                     x["acked"] = True
                     acked_count += 1
                     continue

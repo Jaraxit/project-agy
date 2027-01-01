@@ -762,9 +762,12 @@ class BridgeServer:
     async def _clear_history(self):
         self.storage.clear_history()
         await self.scout.clear()
+        # Clear chat deliveries too; independent queued calls remain available
+        # for the next WebSocket connection.
         self.storage.ack_pending([p["id"] for p in self.storage.get_pending(max_age_s=time.time())
-                                  if p.get("actor") == "agyscout"])
+                                  if p.get("type") == "message"])
         await self.broadcast_all({"type": "history_cleared"})
+        await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
 
     def trigger_agent_call(
         self,
@@ -3586,7 +3589,13 @@ class BridgeServer:
         items = self.storage.get_pending(max_age_s=3600.0)
         if not self._scout_visible("android") or "phone_message" in self._disabled_mcp_list():
             items = [p for p in items if p.get("actor") != "agyscout"]
-        return JSONResponse({"ok": True, "pending": items, "count": len(items), "identity": self._identity_snapshot()})
+        # HTTP polling can deliver messages but cannot establish a live call.
+        # Let WebSocket replay create the real ring/call ID. Sending an offline
+        # placeholder to older phone clients creates an unanswerable ghost ring.
+        queued_calls = sum(item.get("type") == "incoming_call" for item in items)
+        items = [item for item in items if item.get("type") != "incoming_call"]
+        return JSONResponse({"ok": True, "pending": items, "count": len(items),
+                             "queuedCalls": queued_calls, "identity": self._identity_snapshot()})
 
     async def _route_phone_ack(self, request: Request) -> Response:
         if not self._is_authorized_request(request):
@@ -3595,7 +3604,9 @@ class BridgeServer:
         ids = data.get("ids") or ([data["id"]] if data.get("id") else [])
         if not isinstance(ids, list):
             ids = [str(ids)]
-        acked = self.storage.ack_pending([str(x) for x in ids])
+        # Old phone builds may still send an ACK for a queued call; only the
+        # call manager may consume those after successfully replaying them.
+        acked = self.storage.ack_pending([str(x) for x in ids], only_type="message")
         await self.broadcast_all({"type": "pending_queue_updated", "count": len(self.storage.get_pending())})
         return JSONResponse({"ok": True, "acked": acked, "remaining": len(self.storage.get_pending())})
 
