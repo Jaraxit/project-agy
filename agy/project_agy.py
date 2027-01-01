@@ -802,12 +802,12 @@ class ProjectAgyApp:
                 self.logger.debug("cancel failed on Nevada interrupt", exc_info=True)
 
     def _on_agydive_session_enter(self, mode: str, silent: bool) -> None:
-        self.logger.info("Entered full AgyDive mode (mode=%s silent=%s) — disabling wake gate", mode, silent)
-        if self.voice is not None and hasattr(self.voice, "set_wake_enabled"):
-            try:
-                self.voice.set_wake_enabled(False)
-            except Exception:
-                pass
+        self.logger.info(
+            "Entered full AgyDive mode (mode=%s silent=%s) — keeping wake gate=%s",
+            mode,
+            silent,
+            self.cfg.wake_enabled,
+        )
         if not silent:
             if self.voice is not None and hasattr(self.voice, "suppress_echo"):
                 try:
